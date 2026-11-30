@@ -11,6 +11,8 @@
 # - release.yml creates releases as drafts and attests them with attest-build-provenance at the commit the launcher was checked with
 # - the launcher updates from the fork (releases.rs REPO) and verifies the attestation before installing (update.rs, attest.rs)
 # - Zonith's setup is downloaded only from an immutable release whose attestation verifies (zonith.rs, zonith_cmds.rs)
+# - the Android app updates from the fork (Releases.kt REPO) only to an APK signed with its own key (Updater.kt), and a published
+#   APK is never debug-signed (release.yml)
 set -euo pipefail
 
 rev=${1:?usage: check-guards.sh <commit> <fork owner/name>}
@@ -36,6 +38,9 @@ att=$(file launcher/src-tauri/src/attest.rs)
 zon=$(file launcher/src-tauri/src/zonith.rs | tr -d ' \t\r\n')
 zcmd=$(file launcher/src-tauri/src/zonith_cmds.rs | tr -d ' \t\r\n')
 file game-build/scripts/fetch-windows-tools.ps1 >/dev/null
+android=game-build/android/app/src/main/java/org/recompia/pkp/update
+apk_rel=$(file "$android/Releases.kt")
+apk_upd=$(file "$android/Updater.kt")
 
 # no earlier release of this project as a base
 if grep -niE 'dittobyte|featurejosh|BASE_RELEASE|BASE_REPO' <<<"$wf"; then
@@ -71,5 +76,12 @@ grep -qF 'zonith::verify_origin(l,|sum|crate::attest::verify_release(&agent,zoni
     fail "zonith_cmds.rs no longer verifies the Zonith setup's attestation before downloading it"
 grep -qF 'RELEASES_URL:&str=concat!("https://api.github.com/repos/",zonith_repo!()' <<<"$zon" ||
     fail "zonith.rs RELEASES_URL is no longer the attested repository's (zonith_repo!)"
+
+# Android: the fork's releases, signed with the fork's key
+repo=$(grep -oE '^ *const val REPO = "[^"]+"' <<<"$apk_rel" | sed -E 's/.*"([^"]+)"/\1/' || true)
+[ "$(lower "$repo")" = "$(lower "$fork")" ] || fail "the Android app updates from '${repo:-?}' (Releases.kt REPO), not the fork $fork"
+grep -qF 'apkContentsSigners' <<<"$apk_upd" || fail "Updater.kt no longer checks the update's signing key against the installed app's"
+grep -qF 'a published APK is never signed with the debug key' <<<"$wf" ||
+    fail "release.yml no longer refuses to publish an APK without the fork's signing secrets"
 
 echo "guards.ok $rev"
