@@ -74,7 +74,6 @@ constexpr uint64_t kRunActors = 0x1a88, kRunActorCount = 0x1a90;   // the event'
 constexpr uint64_t kRunRequests = 0x1ab0;     // u32: 0x476100 refuses the start at 4 or more
 constexpr size_t kMax = 8;
 
-constexpr uint64_t kStageOf = 0x11ac38;      // (quest id) -> u8 the quest's area (its row +0xad)
 constexpr double kSettle = 5.0;              // a lost scene's condition held this long: the game's own record had its chance
 constexpr double kPressWait = 300.0;         // a press is looked at within this long (the first safe moment after kSettle; a
                                              // press no record took opens the PC's menu first)
@@ -321,7 +320,7 @@ bool scenes_say_lost(const Lost& l) {
 // The row's whole condition but the press itself (the authority, in the group's world): the quest waits, in its own area, at the
 // level, and the scenes say lost.
 bool holds(::Ctx* c, const Lost& l, uint8_t here) {
-    if (quest_state(l.quest) != 3 || (guest::call(c, base() + kStageOf, l.quest) & 0xff) != here) return false;
+    if (quest_state(l.quest) != 3 || (guest::call(c, base() + layout::kQuestStage, l.quest) & 0xff) != here) return false;
     if (l.level && (guest::call(c, base() + layout::kLevelOf, here) & 0xff) < l.level) return false;
     if (l.when == When::InBox && !in_box(l)) return false;
     return scenes_say_lost(l);
@@ -406,6 +405,11 @@ void tick(::Ctx* c, bool in_game) {
     }
     // Saves where the scene was lost already (the authority: the group's quest).
     if (link::is_authority()) rescue(c, here, now);
+}
+
+void ask_scene(::Ctx* c, uint32_t scene, const char* why) {
+    if (scene - 1 >= kSceneMax || played(scene)) return;
+    remember(c, scene, why);
 }
 
 void on_object_used(uint16_t object, uint16_t use) {

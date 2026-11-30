@@ -211,6 +211,7 @@ void on_member(const ch::MemberEvent& e) {
         levels::on_session_change();
         storyflags::on_session_change();
         skits::on_session_change();
+        builddone::on_session_change();
         NXLOG_I(kTag, "Co-op: %s the session's channel as node %d%s", e.joined ? "in" : "out of", e.node, e.authority ? " (the authority)" : "");
         if (e.joined && e.authority != (role() == CoopRole::Host))
             NXLOG_W(kTag, "Co-op: this process is %s of the session, but its launch role is %s", e.authority ? "the authority" : "a member",

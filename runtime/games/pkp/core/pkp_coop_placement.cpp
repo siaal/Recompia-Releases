@@ -31,7 +31,6 @@ constexpr uint64_t kPlacedNotice = 0x13596c;      // (scheduler, object, x, y, z
 constexpr uint64_t kPlaceReturn = 0x593d5c;       // 0x593120's `bl 0x13596c` returns here
 constexpr uint64_t kObjectAt = 0x14ebb8;          // (world, x, y, z) -> the placed-object record anchored at that cell, or 0
 constexpr uint64_t kObjectWord = 0x4;             // placed-object record: u32, bits 0..11 the object id, bits 30..31 its direction
-constexpr uint64_t kScheduler = 0xd8;             // game state: the contents scheduler
 constexpr uint64_t kFirstOf = 0x28cc60;           // (actor manager, data id) -> the first live actor of that data id, or 0
 constexpr uint32_t kTangrowth = 0x2c;             // data id 44, for the log
 constexpr uint32_t kObjectMax = 0xfff;
@@ -59,7 +58,7 @@ State& st() {
 
 uint64_t scheduler() {
     const uint64_t game = guest::rd<uint64_t>(base() + layout::kGameState);
-    return guest::ok(game, kScheduler + 8) ? guest::rd<uint64_t>(game + kScheduler) : 0;
+    return guest::ok(game, layout::kContentsScheduler + 8) ? guest::rd<uint64_t>(game + layout::kContentsScheduler) : 0;
 }
 uint8_t stage() {
     const uint64_t game = guest::rd<uint64_t>(base() + layout::kGameState);

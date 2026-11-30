@@ -117,6 +117,8 @@ constexpr List kLists[] = {
 constexpr size_t kListCount = sizeof kLists / sizeof kLists[0];
 constexpr const List& kGateList = kLists[4];
 static_assert(kGateList.set == Set::AreaGate);
+constexpr const List& kBuildingList = kLists[3];
+static_assert(kBuildingList.set == Set::Building);
 
 struct ListState {
     std::bitset<kIds> seen;      // per id: set at the last read (and sent, once baseline_sent)
@@ -354,6 +356,12 @@ void on_session_change() {
 void on_member_joined() { st().send_all = true; }
 
 void reset() { st() = State{}; }
+
+bool building_built(uint32_t id) {
+    const List& l = kBuildingList;
+    const uint64_t root = save_root();
+    return root && id >= l.first && id <= l.last && has(root, l, id);
+}
 
 }  // namespace nxrt::games::pkp::coop::unlocks
 

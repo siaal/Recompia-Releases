@@ -113,7 +113,6 @@ constexpr uint64_t kResident = 0x286de4;    // (&u16 actor id) -> a resident who
 constexpr uint64_t kDataIdOf = 0x27d848;    // (&u16 actor id) -> u16 the character's data id
 constexpr uint64_t kFirstOf = 0x28cc60;     // (player manager, data id) -> the first live resident of that data id, or 0
 constexpr uint64_t kActorId = 0x27fe;       // resident actor + : u16 its actor id
-constexpr uint64_t kScheduler = 0xd8;       // game state + : the contents scheduler
 constexpr uint64_t kItemDefault = 0x3483c58;   // GOT: the item table's default record (a row with no record of its own)
 constexpr uint64_t kItemKind = 0x3a;        // item record + : u8 its kind; 7 = food (0x597988)
 constexpr uint8_t kFood = 7;
@@ -263,7 +262,7 @@ bool posted_recently(uint16_t arg, uint16_t value) {
 // The authority: the game's own notice (and for kind 29 the feed) for its copy of the character. False when it has none.
 bool post(::Ctx* c, const Event& e) {
     const uint64_t gm = game_state();
-    const uint64_t sched = guest::ok(gm, kScheduler + 8) ? guest::rd<uint64_t>(gm + kScheduler) : 0;
+    const uint64_t sched = guest::ok(gm, layout::kContentsScheduler + 8) ? guest::rd<uint64_t>(gm + layout::kContentsScheduler) : 0;
     if (sched && e.kind == kEndedKind) {   // no character: the event's own notifier (on_notice remembers the post)
         const Ender& n = kEnders[e.arg];
         behalf::begin(e.origin, e.taken);

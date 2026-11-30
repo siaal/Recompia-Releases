@@ -76,7 +76,6 @@ constexpr const char* kStateNames[] = {"start", "wait", "setup", "script", "end-
 constexpr uint64_t kTripRequest = 0x3bb600;   // GM: u32 phase, u32 kind (0x92210(this, slot): phase <= 4 and (slot != 0 or kind != 0xf))
 constexpr uint64_t kBusBusy = 0x688;          // *(GM + layout::kStateEvent): u8, 0x117624's answer
 constexpr uint64_t kStoryOn = 0x8c;           // GM: u8 bit 0, the contents gate of 0x1353a0
-constexpr uint64_t kContents = 0xd8;          // GM: SC
 constexpr uint64_t kPlayedFlags = 0x4a2cec;   // save root: the played-scene bits (0x117650)
 constexpr uint32_t kSceneCount = 0xbb7;       // scenes 1..0xbb7 (0x12b544, 0x47e140)
 constexpr uint64_t kSecondPlayer = 0x38, kActorIdOf = 0x27fe;   // player manager +0x38 the second player; player: u16 actor id
@@ -85,14 +84,10 @@ constexpr uint64_t kVtHasPart = 0x1e0, kVtPart = 0x3f0;   // actor vtable slots 
 constexpr uint64_t kUiBusy = 0xa89bd8;        // (slot) -> bool: a leaf (loads only, no call, no store)
 
 // ---- contents scheduler (SC) ----
-constexpr uint64_t kEntries = 0x180, kEntrySize = 0x25c8, kEntryContent = 4;   // content entry i < 0x2d: +4 u16 content id
-constexpr uint32_t kEntryCount = 0x2d;
-constexpr uint64_t kLists = 0x786b8, kListSize = 0x4208;   // 39 trigger lists; 0..2 the polled ones
 constexpr uint32_t kListCount = 39;
-constexpr uint64_t kListHead = 0x10, kListCount32 = 0x24, kLnNext = 0x10;   // list: first node, u32 count; node: +0 record, +0x10 next
 // script record (0x50): +0 u32 entry, +4 u32 record id, +8 s32 script id, +0xc u8 bits 0..1 disabled, +0x10 u32 mode (1 stays),
 // +0x22 u16 times run, +0x2c u16 bits, +0x48 its progress in the saved record (+0xc u8 state 1 running 2 done)
-constexpr uint64_t kCrEntry = 0, kCrId = 4, kCrScript = 8, kCrBits = 0xc, kCrMode = 0x10, kCrRuns = 0x22, kCrFlags = 0x2c,
+constexpr uint64_t kCrScript = 8, kCrBits = 0xc, kCrMode = 0x10, kCrRuns = 0x22, kCrFlags = 0x2c,
                    kCrProgress = 0x48, kProgState = 0xc;
 constexpr uint64_t kNoticeKind = 0x11aae0;
 
@@ -498,7 +493,7 @@ void on_record_removal(::Ctx* c) {
     State& s = st();
     const uint64_t list = c->x[0], rec = c->x[1];
     const uint32_t w2 = static_cast<uint32_t>(c->x[2]);
-    if (!guest::ok(rec, 0x50) || !guest::ok(list, kListCount32 + 4)) return;
+    if (!guest::ok(rec, 0x50) || !guest::ok(list, layout::kContentsListCount + 4)) return;
     // 0x132f00: +0xc bits 0..1 keep it; mode 1 stays unless w2 bit 0; else it leaves the list if it is in it
     const uint8_t bits = guest::rd<uint8_t>(rec + kCrBits);
     const uint32_t mode = guest::rd<uint32_t>(rec + kCrMode);
@@ -507,27 +502,29 @@ void on_record_removal(::Ctx* c) {
     else if (!(w2 & 1) && mode == 1) result = "kept (mode 1)";
     else {
         bool found = false;
-        uint64_t n = guest::rd<uint32_t>(list + kListCount32) ? guest::rd<uint64_t>(list + kListHead) : 0;
-        for (int i = 0; n && i < 4096 && guest::ok(n, kLnNext + 8); ++i) {
+        uint64_t n = guest::rd<uint32_t>(list + layout::kContentsListCount) ? guest::rd<uint64_t>(list + layout::kContentsListFirst) : 0;
+        for (int i = 0; n && i < 4096 && guest::ok(n, layout::kContentsNodeNext + 8); ++i) {
             if (guest::rd<uint64_t>(n) == rec) {
                 found = true;
                 break;
             }
-            n = guest::rd<uint64_t>(n + kLnNext);
+            n = guest::rd<uint64_t>(n + layout::kContentsNodeNext);
             if (n == list) break;
         }
         if (!found) result = "not in its list";
     }
     const uint64_t gm = game_state();
-    const uint64_t sc = gm ? guest::deref(gm + kContents) : 0;
-    const uint32_t entry = guest::rd<uint32_t>(rec + kCrEntry);
-    const uint16_t content = sc && entry < kEntryCount ? at<uint16_t>(sc + kEntries + entry * kEntrySize + kEntryContent) : 0;
+    const uint64_t sc = gm ? guest::deref(gm + layout::kContentsScheduler) : 0;
+    const uint32_t entry = guest::rd<uint32_t>(rec + layout::kContentsRecEntry);
+    const uint64_t entry_at = sc + layout::kContentsEntries + entry * layout::kContentsEntrySize;
+    const uint16_t content = sc && entry < layout::kContentsEntryCount ? at<uint16_t>(entry_at + layout::kContentsEntryId) : 0;
     std::string where = fmt("0x%" PRIx64, list);
-    if (sc && list >= sc + kLists && list < sc + kLists + kListCount * kListSize && (list - sc - kLists) % kListSize == 0)
-        where = fmt("SC+0x%" PRIx64 " (list %" PRIu64 "%s)", list - sc, (list - sc - kLists) / kListSize, list - sc - kLists < 3 * kListSize ? ", polled" : "");
+    const uint64_t lists = sc + layout::kContentsLists, step = layout::kContentsListSize;
+    if (sc && list >= lists && list < lists + kListCount * step && (list - lists) % step == 0)
+        where = fmt("SC+0x%" PRIx64 " (list %" PRIu64 "%s)", list - sc, (list - lists) / step, list - lists < 3 * step ? ", polled" : "");
     const uint64_t prog = guest::rd<uint64_t>(rec + kCrProgress);
     const int pstate = guest::ok(prog, kProgState + 1) ? guest::rd<uint8_t>(prog + kProgState) : -1;
-    const uint32_t rid = guest::rd<uint32_t>(rec + kCrId);
+    const uint32_t rid = guest::rd<uint32_t>(rec + layout::kContentsRecId);
 
     std::lock_guard<std::mutex> lk(s.m);
     const double now = qpc::seconds();

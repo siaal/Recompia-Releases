@@ -48,8 +48,7 @@ constexpr uint64_t kRefused = 0x2229a8;    // midhook: the refusal (answer 0xf2)
 // The request record and the kit.
 constexpr uint64_t kRecCell = 0x258, kRecKind = 0x2be, kRecState = 0x367;
 constexpr uint64_t kSenderSlot = 8;        // 0x221d00's sp + : u8 the requester's Link Play index
-constexpr uint64_t kBuild = 0x51, kBefore = 0x52, kSlot = 0x59;
-constexpr uint64_t kRecordBase = 0xa316c8, kRecordStride = 0x30;   // the stage data's facility records (layout::kCharaStatusRoot)
+constexpr uint64_t kBefore = 0x52;
 constexpr uint8_t kStart = 6, kScreen = 3, kMaxSlot = 0xf;
 
 struct Pending {
@@ -77,24 +76,24 @@ void say_request(journal::Rec& r, uint64_t rec, uint8_t sender) {
 
 // The facility record byte the save holds for the kit, or -1 when it has none.
 int record_byte(uint64_t obj) {
-    const uint8_t slot = guest::rd<uint8_t>(obj + kSlot);
+    const uint8_t slot = guest::rd<uint8_t>(obj + layout::kBuildSlot);
     if (slot > kMaxSlot) return -1;
     const uint64_t data = guest::deref(guest::deref(base() + layout::kCharaStatusRoot));
-    const uint64_t a = data ? data + kRecordBase + slot * kRecordStride : 0;
+    const uint64_t a = data ? data + layout::kBuildRecords + slot * layout::kBuildRecordSize + layout::kBuildRecordState : 0;
     return a && guest::ok(a, 1) ? guest::rd<int8_t>(a) : -1;
 }
 
 int on_apply(::Ctx* c) {
     State& s = st();
     s.p = Pending{};
-    if (!authority() || c->x[30] != base() + kApplyReturn || !guest::ok(c->x[0], kSlot + 1)) return 0;
+    if (!authority() || c->x[30] != base() + kApplyReturn || !guest::ok(c->x[0], layout::kBuildSlot + 1)) return 0;
     const uint8_t sender = static_cast<uint8_t>(c->x[2]);
     if (sender == static_cast<uint8_t>(guest::call(c, base() + layout::kOwnIndexOf, 0))) return 0;
     s.p.obj = c->x[0];
     s.p.rec = c->x[19];   // 0x221d00's request, callee-saved
     s.p.state = static_cast<uint8_t>(c->x[1]);
     s.p.sender = sender;
-    s.p.before = guest::rd<int8_t>(c->x[0] + kBuild);
+    s.p.before = guest::rd<int8_t>(c->x[0] + layout::kBuildState);
     return 0;
 }
 
@@ -121,10 +120,10 @@ int on_done() {
     const Pending p = s.p;
     s.p = Pending{};
     if (!p.obj) return 0;
-    const int8_t after = guest::rd<int8_t>(p.obj + kBuild);
+    const int8_t after = guest::rd<int8_t>(p.obj + layout::kBuildState);
     journal::Rec r(journal::Area::Sync, "build start");
     say_request(r, p.rec, p.sender);
-    r.out("build %d -> %d, slot %u record %d", p.before, after, static_cast<unsigned>(guest::rd<uint8_t>(p.obj + kSlot)),
+    r.out("build %d -> %d, slot %u record %d", p.before, after, static_cast<unsigned>(guest::rd<uint8_t>(p.obj + layout::kBuildSlot)),
           record_byte(p.obj));
     if (p.state != kStart) {
         r.note("not a start: the game's own route");

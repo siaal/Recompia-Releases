@@ -154,7 +154,7 @@ constexpr uint64_t kGmStage = 0x18, kGmQuestLists = 0x3b9328;   // GM + : this a
 constexpr uint64_t kListC = 0x0, kListCIds = 0x4, kListA = 0x60, kListAEntries = 0x64, kListB = 0x1b8, kListBIds = 0x1bc;   // QL +
 constexpr uint64_t kListAEntry = 8, kListATimer = 4;   // A's entry {u32 id (low u16), f32 timer} (0x11b600, 0x119640 writes timer 0)
 constexpr uint32_t kListCap = 0x28;
-constexpr uint64_t kPrereqOf = 0x114e40, kStageOf = 0x11ac38, kUnlockFollowUps = 0x11c220;
+constexpr uint64_t kPrereqOf = 0x114e40, kUnlockFollowUps = 0x11c220;
 constexpr uint64_t kClearLists = 0x11933c, kListStage = 0x119640, kStoryBusy = 0x1186ec;
 constexpr unsigned kPrereqs = 5;
 constexpr unsigned kPrereqDepth = 4;     // prerequisites of prerequisites looked through, at most
@@ -342,7 +342,7 @@ const uint16_t* prereqs_of(::Ctx* c, uint32_t i) {
     if (!s.prereq_read[i]) {
         const uint32_t id = i + 1;
         for (unsigned k = 0; k < kPrereqs; ++k) s.prereq[i][k] = static_cast<uint16_t>(guest::call(c, base() + kPrereqOf, id, k));
-        s.prereq_read[i] = (guest::call(c, base() + kStageOf, id) & 0xff) != 0;
+        s.prereq_read[i] = (guest::call(c, base() + layout::kQuestStage, id) & 0xff) != 0;
     }
     return s.prereq[i];
 }
@@ -389,7 +389,7 @@ Why why_not(::Ctx* c, uint64_t words, uint64_t ql, uint32_t i, uint8_t state, ui
     const uint32_t id = i + 1;
     *prereq_open = 0;
     if (listed(ql, id, state)) return Why::Listed;
-    if ((guest::call(c, base() + kStageOf, id) & 0xff) != area_stage()) return Why::Stage;
+    if ((guest::call(c, base() + layout::kQuestStage, id) & 0xff) != area_stage()) return Why::Stage;
     const uint16_t* pre = prereqs_of(c, i);
     for (unsigned k = 0; k < kPrereqs; ++k)
         if (quest_id(pre[k]) && state_at(words, pre[k] - 1u) != kClosed) {
@@ -412,7 +412,7 @@ void log_why(::Ctx* c, uint32_t i, uint8_t state, Why why, uint16_t prereq, uint
             break;
         case Why::Stage:
             NXLOG_I(kTag, "Co-op story: quest %u is not listed here: its stage is %u, this area's %u", id,
-                    static_cast<unsigned>(guest::call(c, base() + kStageOf, id) & 0xff), area_stage());
+                    static_cast<unsigned>(guest::call(c, base() + layout::kQuestStage, id) & 0xff), area_stage());
             break;
         case Why::Prereq:
             NXLOG_I(kTag, "Co-op story: quest %u is not listed here: its prerequisite %u is at state %u here (%u on the group)", id, prereq,

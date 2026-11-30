@@ -73,6 +73,8 @@
 //   pkp_coop_drop.cpp     a dropped player is waited for: the group holds while it comes back through the normal join
 //   pkp_coop_stage.cpp    co-op stage mode: the game's Cloud Island test answers yes at the rows of pkp_coop_stage_table.inc, so
 //                         every process uses Cloud Island's record set for those families, kept the group's (seeded, saved, carried)
+//   pkp_coop_builddone.cpp a member's building completion made the host's "building completed" notice on the authority; the stuck
+//                         chains of saves that lost it repaired
 // The parts run on the game thread (the game's own code at a hook site, or the game-frame tick) unless a comment says otherwise. Each
 // part keeps its own state; pkp_coop.cpp resets them all when the feature is removed.
 #pragma once
@@ -270,6 +272,8 @@ void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the lists are read again, all of them sent
 void on_member_joined();    // another member joined: all lists are sent again
 void reset();
+// The building's history bit (m_buildingHistory bit 0, built once) in the copy the game reads here; false for an id outside 0..0x7f.
+bool building_built(uint32_t id);
 }  // namespace unlocks
 
 namespace tutorials {
@@ -496,6 +500,8 @@ void tick(::Ctx* c, bool in_game);
 // The authority's contents got an "object used" notice (0x135d80: object kind, use category), its own player's or a member's
 // (pkp_coop_feed.cpp): a lost scene whose record waited on that use is looked at once, after the game's own records had their chance.
 void on_object_used(uint16_t object, uint16_t use);
+// A scene a lost record would have queued (pkp_coop_builddone.cpp's stuck chains): asked for with the same retry as a refused one.
+void ask_scene(::Ctx* c, uint32_t scene, const char* why);
 void reset();
 }  // namespace contents
 
@@ -936,6 +942,16 @@ namespace buildstart {
 int on_site(::Ctx* c, uint64_t site);
 void reset();
 }  // namespace buildstart
+// ---- a member's building completion, the host's notice on the authority (pkp_coop_builddone.cpp) ----
+namespace builddone {
+// The hook site (pkp_coop.cpp): midhook 0x86322c, 0x862ee0's commit (SetBuildState; x0 obj, w1 state, w2 sender), before
+// buildstart's. On the authority in a session a member's commit is journalled and a completion (state 0xc) queued. Returns 0.
+int on_commit(::Ctx* c);
+// Posts the queued completions' notices at a safe moment; once per area entry, the stuck chains (once a frame, the authority).
+void tick(::Ctx* c, bool in_game);
+void on_session_change();   // this process joined or left: the queue dropped, the next area entry checked again
+void reset();
+}  // namespace builddone
 // ---- a story follow on a member (pkp_coop_follow.cpp) ----
 namespace follow {
 // The hook site (pkp_coop.cpp): entry 0x2a1ed4, the contents' "follow this player" attach (command 0xdac mode 3, through 0x117b18).
