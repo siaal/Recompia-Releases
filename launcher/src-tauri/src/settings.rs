@@ -218,7 +218,8 @@ pub fn ensure_play_paths(dir: &Path, exefs: &str, romfs: &str, romfs_base: &str,
 }
 
 /// Re-checks `[fs] aoc_dir` the way exefs and romfs are: a value that names a folder that is gone (the dump was moved or deleted
-/// after Set up) is reset to this dump's add-on folder (`aoc_dir`, kept relative) when it has one. When the dump has none the value
+/// after Set up, or moved into the game folder) is reset to this dump's add-on folder (`aoc_dir`, kept relative) when it has one.
+/// When the scan found none, the folder is derived from what still exists (`derived_aoc_dir`). When nothing holds add-ons the value
 /// is left as it is (an empty value would read as "none chosen" and block a later dump's add-ons), so the next check with add-ons
 /// in the chosen files resets it. An existing folder and an empty value stay as they are. Returns the notice for the player when
 /// the folder is missing.
@@ -232,11 +233,43 @@ fn recheck_aoc_dir(dir: &Path, ini: &mut Ini, aoc_dir: &str) -> Option<String> {
     if (if cur_path.is_absolute() { cur_path.to_path_buf() } else { dir.join(cur_path) }).is_dir() {
         return None;
     }
-    if aoc_dir.is_empty() {
-        return Some("The add-on content folder was not found, so add-on areas, creatures and shop items stay locked. Choose game files that include the add-ons on the Set up page.".to_string());
+    if !aoc_dir.is_empty() {
+        ini.set("fs", "aoc_dir", &portable(dir, aoc_dir));
+        return Some("The add-on content folder was not found, so it now points at the add-ons in your chosen game files.".to_string());
     }
-    ini.set("fs", "aoc_dir", &portable(dir, aoc_dir));
-    Some("The add-on content folder was not found, so it now points at the add-ons in your chosen game files.".to_string())
+    if let Some(found) = derived_aoc_dir(dir, ini) {
+        ini.set("fs", "aoc_dir", &portable(dir, &found));
+        return Some("The add-on content folder was not found, so it now points at the add-ons found next to your game files.".to_string());
+    }
+    Some("The add-on content folder was not found, so add-on areas, creatures and shop items stay locked. Choose game files that include the add-ons on the Set up page.".to_string())
+}
+
+/// An add-on folder found from the paths pkp.ini still names (read after exefs and romfs were re-checked), first that holds
+/// add-ons: `<game folder>/aoc`, `<game folder>/nup_dump/aoc` (the .nup unpacker's), then `aoc` of the dump above the current
+/// `[fs] exefs` and `[fs] romfs` (`<dump>/updates/<version>/exefs` has its add-ons at `<dump>/aoc`).
+fn derived_aoc_dir(dir: &Path, ini: &Ini) -> Option<String> {
+    let has = |p: &Path| !crate::dump::add_on_ids(p).is_empty();
+    for p in [dir.join("aoc"), dir.join("nup_dump").join("aoc")] {
+        if has(&p) {
+            return Some(crate::dump::fwd(&p));
+        }
+    }
+    for key in ["exefs", "romfs"] {
+        let cur = ini.get("fs", key).unwrap_or_default();
+        if cur.trim().is_empty() {
+            continue;
+        }
+        let p = Path::new(cur.trim());
+        let full = if p.is_absolute() { p.to_path_buf() } else { dir.join(p) };
+        if !full.is_dir() {
+            continue;   // a .nup package, or gone
+        }
+        let (found, _) = crate::dump::add_ons_near(&full);
+        if !found.is_empty() {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The folder add-ons (DLC) are unpacked into: the one `[fs] aoc_dir` names, else `<dir>/aoc`, which is then written to pkp.ini.
@@ -406,5 +439,37 @@ aoc_dir =
 ");
         assert!(recheck_aoc_dir(&dir, &mut ini, &dump).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn add_on(aoc: &Path) {
+        fs::create_dir_all(aoc.join("0400A3A01EE4D001").join("romfs")).unwrap();
+    }
+
+    fn derive(name: &str, layout: impl Fn(&Path), exefs: &str) -> Option<String> {
+        let dir = std::env::temp_dir().join(format!("pkp-aoc-derive-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        layout(&dir);
+        let mut ini = Ini::parse(&format!("[fs]\nexefs = {exefs}\nromfs = gone/romfs\naoc_dir = D:/gone/nup_dump/aoc\n"));
+        let notice = recheck_aoc_dir(&dir, &mut ini, "");
+        assert!(notice.is_some(), "the player is told either way");
+        let out = ini.get("fs", "aoc_dir");
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn a_stale_add_on_folder_is_derived_from_what_still_exists() {
+        // the add-ons next to the game, or the .nup unpacker's folder in it
+        assert_eq!(derive("game", |d| add_on(&d.join("aoc")), "x/exefs").as_deref(), Some("aoc"));
+        assert_eq!(derive("nup", |d| add_on(&d.join("nup_dump/aoc")), "x/exefs").as_deref(), Some("nup_dump/aoc"));
+        // the dump moved into the game folder: exefs names <dump>/updates/<v>/exefs, the add-ons are at <dump>/aoc
+        let moved = |d: &Path| {
+            fs::create_dir_all(d.join("moved/updates/655360/exefs")).unwrap();
+            add_on(&d.join("moved/aoc"));
+        };
+        assert_eq!(derive("moved", moved, "moved/updates/655360/exefs").as_deref(), Some("moved/aoc"));
+        // nothing holds add-ons: the value stays, so a later dump with add-ons resets it
+        assert_eq!(derive("none", |d| fs::create_dir_all(d.join("aoc/notanid/romfs")).unwrap(), "x/exefs").as_deref(), Some("D:/gone/nup_dump/aoc"));
     }
 }

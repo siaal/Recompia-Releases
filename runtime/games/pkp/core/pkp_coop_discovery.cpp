@@ -20,15 +20,31 @@
 //                                    world's habitat records; a record that is not there queues nothing). Its two callers run
 //                                    kHabitatSeen + kHabitatFind first; kHabitatFound (0x957588) is that whole sequence.
 // Rules. Every process reads both lists each frame and shares what became set (DexKnown, HabitatKnown), and the whole lists every
-// kAllEvery seconds and when it or another member joins, through the authority (a union: a member that is behind never takes one
-// away). The two scene sites are hooked on the process where the game queues them, and sent (DexScene, HabitatScene). A receiver
-// plays a scene at a safe moment (in the group's world, can walk, talks to no one) only when the entry is new here: for the Pokedex,
-// only when the actor is the same creature here (actors are the world's, replicated by the game); otherwise a line in the message
-// log says what was found. A bit that arrives without a scene is set kSettle seconds later through the game's own setter, so a scene
-// on its way (or the game's own registration here) wins.
+// kAllEvery seconds and when it joins and at a member's pull, through the authority (a union: a member that is behind never takes one
+// away). The two scene sites are hooked on the process where the game queues them; the game's own scene plays there, on the player
+// who found it, and is sent on. The authority plays no member's scene (PLAN.md slice 4a): its slot 0 is the story's runner, and a
+// member's "new habitat" scene there held it for minutes (event 3707, RE-Q2d-Q4-Q11.md Q4); it takes the bits only, from the lists.
+// The other members still play it:
+//   DexScene     shared: the authority passes it on and plays none; a member plays it only when the actor is the same creature
+//                here (actors are the world's, replicated by the game).
+//   HabitatFind  a member's scene, to the authority, with the finder's stage. The authority passes it on unchecked.
+//   HabitatScene the authority's own scene, or a member's passed on (the finder skips its own). Its placed index is the finder's:
+//                0x45f2a0 takes its box from the world habitat record at that index (*(main + 0x3561900) + 0x328e68 + placed *
+//                0x478) and checks only that some record is there (0x989e90), not that it is this habitat, so a wrong index queues
+//                event 0xe7b at another box and holds the runner (event 3707, RE Q4). So each receiver plays it only when it is in
+//                the finder's stage and its own placed-habitat table names the same habitat at that index (save root +
+//                kPlacedHabitats + (placed + 1) * kPlacedRow, u16 +kPlacedRowHabitat: the row 0x959d00 reads its (habitat, placed =
+//                row - 1) from before 0x95820c; rows 0..0x400), tested when it arrives and again just before the call; otherwise
+//                it takes the bits only. The finder writes its own row too: 0x9598c0, the other caller of 0x45f2a0, takes (habitat
+//                u16 rec+8, placed u32 rec+4, flag 1) from a list of its own and never reads the table, so the finder's line shows
+//                whether that path's index agrees with the table.
+// A receiver plays a scene at a safe moment (in the group's world, can walk, talks to no one) only when the entry is new here;
+// otherwise a line in the message log says what was found. A bit that arrives without a scene is set kSettle seconds later through
+// the game's own setter, so a scene on its way (or the game's own registration here) wins.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
+#include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_tables.h"
 
@@ -69,6 +85,8 @@ constexpr uint64_t kHabitatSeen = 0xa9802c;       // (hab): bit 1
 constexpr uint64_t kHabitatFoundFn = 0x957588;    // (_, 0, hab, placed habitat, flag): seen + find + the scene, as the game's build
 constexpr uint64_t kHabitatListOn = 0xbba2c;      // () -> bit 0: the habitat list is on (permission bit 25)
 constexpr uint32_t kPlacedMax = 0x3ff;            // placed habitat index 0..0x3ff
+constexpr uint64_t kPlacedHabitats = 0xa44a98;    // save root +: the placed-habitat rows (row = placed + 1), 0x959d00's table
+constexpr uint64_t kPlacedRow = 0x28, kPlacedRowHabitat = 0x1c;   // row size; the row's habitat id (u16: 0x45f2a0 takes w1 & 0xffff)
 
 constexpr double kAllEvery = 30.0;
 constexpr double kSettle = 8.0;
@@ -82,7 +100,7 @@ struct DexScene {
 };
 struct HabScene {
     uint16_t hab, placed;
-    uint8_t flag, origin;
+    uint8_t flag, origin, stage;
 };
 
 struct State {
@@ -118,6 +136,19 @@ uint64_t save_root() {
 uint8_t dex_bits(uint64_t root, uint32_t no) { return guest::rd<uint8_t>(root + kDexHistory + no) & kDexBits; }
 uint8_t hab_bits(uint64_t root, uint32_t hab) {
     return guest::rd<uint8_t>(root + kHabitatHistory + hab * kHabitatStride) & kHabitatBits;
+}
+
+// The habitat this process's placed-habitat table names at a placed index (0: none, or the row is not readable).
+uint16_t placed_habitat(uint64_t root, uint32_t placed) {
+    const uint64_t row = root + kPlacedHabitats + (placed + 1ull) * kPlacedRow + kPlacedRowHabitat;
+    return root && placed <= kPlacedMax && guest::ok(row, 2) ? guest::rd<uint16_t>(row) : 0;
+}
+
+// Why a finder's scene must not play here (nullptr: it may): another stage, or another habitat at its placed index.
+const char* scene_mismatch(uint64_t root, const HabScene& h) {
+    if (h.stage != session::area_stage()) return "found in another stage";
+    if (placed_habitat(root, h.placed) != h.hab) return "another habitat at its placed index here";
+    return nullptr;
 }
 
 bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
@@ -196,7 +227,10 @@ void send_scenes() {
     s.dex_out.erase(s.dex_out.begin(), s.dex_out.begin() + static_cast<std::ptrdiff_t>(sent));
     sent = 0;
     for (const HabScene& h : s.hab_out) {
-        if (!link::share(wire::Type::HabitatScene, wire::Writer(link::self()).u16(h.hab).u16(h.placed).u8(h.flag).take())) break;
+        wire::Writer w(link::self());
+        w.u16(h.hab).u16(h.placed).u8(h.flag).u8(h.stage);
+        if (link::is_authority()) link::to_members(wire::Type::HabitatScene, w.u8(link::self()).take());
+        else if (!link::to_authority(wire::Type::HabitatFind, w.take())) break;
         ++sent;
     }
     s.hab_out.erase(s.hab_out.begin(), s.hab_out.begin() + static_cast<std::ptrdiff_t>(sent));
@@ -224,8 +258,14 @@ bool play_scene(::Ctx* c, uint64_t root) {
         const HabScene h = s.hab_in.front();
         s.hab_in.erase(s.hab_in.begin());
         if (hab_bits(root, h.hab) & kHabitatShown) return false;   // its scene was shown here meanwhile (the game's own test, 0x95820c)
-        if (!(guest::call(c, base() + kHabitatListOn, 0) & 1)) {
-            s.hab_want[h.hab] |= kHabitatFound | kHabitatShown;   // the list is off here: found quietly later
+        const char* mismatch = scene_mismatch(root, h);   // the table or the stage changed while it waited
+        if (mismatch || !(guest::call(c, base() + kHabitatListOn, 0) & 1)) {
+            if (mismatch)
+                journal::Rec(journal::Area::Discovery, "habitat scene")
+                    .in("n%u hab=%u placed=%u stage=%u here-stage=%u here-row-hab=%u (at play)", h.origin, h.hab, h.placed, h.stage,
+                        session::area_stage(), placed_habitat(root, h.placed))
+                    .refused("%s: the bits only", mismatch);
+            s.hab_want[h.hab] |= kHabitatFound | kHabitatShown;   // the list is off here, or the scene does not fit: found quietly
             s.hab_at[h.hab] = 0.0;
             s.hab_origin[h.hab] = h.origin;
             return false;
@@ -291,8 +331,10 @@ void apply_bits(::Ctx* c, uint64_t root) {
         if (want & kHabitatShown) guest::call(c, base() + kHabitatSeen, hab);
         if (want & kHabitatFound) {
             guest::call(c, base() + kHabitatFind, hab);
-            if (s.line_origin < 0) s.line_origin = s.hab_origin[hab];
-            ++s.hab_lines;
+            if (s.hab_origin[hab] != link::self()) {   // the digest's keep after a load is this player's own: no player line
+                if (s.line_origin < 0) s.line_origin = s.hab_origin[hab];
+                ++s.hab_lines;
+            }
         }
         s.hab_seen[hab] |= hab_bits(root, hab);
         ++done;
@@ -320,7 +362,8 @@ void apply_bits(::Ctx* c, uint64_t root) {
             if (!s.dex_refused.test(no)) NXLOG_W(kTag, "Co-op discovery: Pokedex no. %u: the game set 0x%x of 0x%x here", no, now_bits & want, want);
             s.dex_refused.set(no);
         }
-        if (fresh && (now_bits & kDexMet)) {
+        if (fresh && (now_bits & kDexMet) && s.dex_origin[no] != link::self()) {
+
             if (s.line_origin < 0) s.line_origin = s.dex_origin[no];
             ++s.dex_lines;
         }
@@ -359,8 +402,13 @@ int on_habitat_scene(::Ctx* c) {
     const uint16_t hab = static_cast<uint16_t>(c->x[1]);
     const uint32_t placed = static_cast<uint32_t>(c->x[2]);
     if (static_cast<uint16_t>(hab - 1) >= kHabitatMax || placed > kPlacedMax) return 0;
-    if (s.hab_out.size() < kSceneQueue) s.hab_out.push_back({hab, static_cast<uint16_t>(placed), static_cast<uint8_t>(c->x[3] & 1), link::self()});
-    NXLOG_I(kTag, "Co-op discovery: new habitat scene of habitat %u (placed %u) here, sent to the group", hab, placed);
+    const uint8_t flag = static_cast<uint8_t>(c->x[3] & 1), stage = session::area_stage();
+    if (s.hab_out.size() < kSceneQueue) s.hab_out.push_back({hab, static_cast<uint16_t>(placed), flag, link::self(), stage});
+    const uint64_t root = save_root();
+    journal::Rec(journal::Area::Discovery, "habitat scene")
+        .in("found here: hab=%u placed=%u flag=%u stage=%u here-row-hab=%u ret=0x%llx", hab, placed, flag, stage,
+            placed_habitat(root, placed), static_cast<unsigned long long>(c->x[30] - base()))
+        .out("played here; sent to the group");
     return 0;
 }
 
@@ -400,17 +448,48 @@ void on_dex_scene_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     if (!r.ok() || !root || !shared_here() || static_cast<uint16_t>(creature - 1) >= kCreatureMax || no < 1 || no > kDexMax || actor > 0xffff)
         return;
     if (dex_bits(root, no) & kDexMet) return;   // registered here already: no scene
+    if (link::is_authority()) {   // it played on its finder; the bits come with DexKnown
+        journal::Rec(journal::Area::Discovery, "dex scene")
+            .in("n%u creature=%u no=%u actor=0x%x", origin, creature, no, actor)
+            .out("data only here: the scene played on its finder");
+        return;
+    }
     if (s.dex_in.size() < kSceneQueue) s.dex_in.push_back({actor, creature, no, origin});
 }
 
-void on_habitat_scene_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
+void on_habitat_scene_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     State& s = st();
     const uint16_t hab = r.u16(), placed = r.u16();
-    const uint8_t flag = r.u8();
+    const uint8_t flag = r.u8(), stage = r.u8(), finder = r.u8();
     const uint64_t root = save_root();
     if (!r.ok() || !root || !shared_here() || hab < 1 || hab > kHabitatMax || placed > kPlacedMax || flag > 1) return;
+    if (link::is_authority() || finder == link::self()) return;   // the authority plays none; the finder played its own
     if (hab_bits(root, hab) & kHabitatShown) return;   // its scene was shown here already (the game plays it only while bit 1 is clear)
-    if (s.hab_in.size() < kSceneQueue) s.hab_in.push_back({hab, placed, flag, origin});
+    const HabScene h{hab, placed, flag, finder, stage};
+    journal::Rec rec(journal::Area::Discovery, "habitat scene");
+    rec.in("n%u hab=%u placed=%u flag=%u stage=%u here-stage=%u here-row-hab=%u", finder, hab, placed, flag, stage,
+           session::area_stage(), placed_habitat(root, placed));
+    if (const char* mismatch = scene_mismatch(root, h)) {
+        rec.refused("%s: the bits only (HabitatKnown)", mismatch);
+        return;
+    }
+    if (s.hab_in.size() >= kSceneQueue) {
+        rec.refused("scene queue full: the bits only (HabitatKnown)");
+        return;
+    }
+    s.hab_in.push_back(h);
+    rec.out("queued, plays at a safe moment");
+}
+
+void on_habitat_find_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
+    const uint16_t hab = r.u16(), placed = r.u16();
+    const uint8_t flag = r.u8(), stage = r.u8();
+    if (!r.ok() || !link::is_authority() || hab < 1 || hab > kHabitatMax || placed > kPlacedMax || flag > 1) return;
+    link::to_members(wire::Type::HabitatScene,
+                     wire::Writer(link::self()).u16(hab).u16(placed).u8(flag).u8(stage).u8(origin).take());
+    journal::Rec(journal::Area::Discovery, "habitat scene")
+        .in("n%u hab=%u placed=%u flag=%u stage=%u", origin, hab, placed, flag, stage)
+        .out("played on its finder; data only here; passed on, each member checks its own table");
 }
 
 void tick(::Ctx* c, bool in_game) {
@@ -437,7 +516,41 @@ void on_session_change() {
     std::copy(std::begin(creatures), std::end(creatures), s.creature_of);
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
+
+// The digest's repairs (pkp_coop_digest.cpp): the entries go to the same wants DexKnown / HabitatKnown fill, set kSettle seconds later
+// through the game's own setters.
+size_t repair_dex(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t root = save_root();
+    if (!root || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        if (e.id < 1 || e.id > kDexMax) continue;
+        const uint8_t before = s.dex_want[e.id];
+        want_bits(s.dex_want, s.dex_at, s.dex_origin, e.id, static_cast<uint8_t>(e.value & kDexBits), dex_bits(root, e.id),
+                  static_cast<uint8_t>(origin));
+        queued += s.dex_want[e.id] != before;
+    }
+    return queued;
+}
+
+size_t repair_habitats(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t root = save_root();
+    if (!root || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        if (e.id < 1 || e.id > kHabitatMax) continue;
+        const uint8_t before = s.hab_want[e.id];
+        want_bits(s.hab_want, s.hab_at, s.hab_origin, e.id, static_cast<uint8_t>(e.value & kHabitatBits), hab_bits(root, e.id),
+                  static_cast<uint8_t>(origin));
+        queued += s.hab_want[e.id] != before;
+    }
+    return queued;
+}
 
 void reset() { st() = State{}; }
 

@@ -19,8 +19,24 @@
 // the group is told (TipClosed): every process closes that tip's widget and clears the id if it still holds it. The history's bit 0
 // is shared as a union (TutorialKnown) the way the unlock lists are, set through the game's own setter (quiet: it shows nothing).
 // A baseline is taken in the first frame of each stage, so a stage load's own reset of W is not taken for a close.
+//
+// The Spectator Mode tips (modding-docs coop-v2/sync-overhaul/RE-NS-spectator.md). Tip ids are rows of the tip text bank (2324),
+// and the tips 0x1cb..0x1cd say this town or area is in Spectator Mode ("You cannot use moves or items right now because this area
+// is in Spectator Mode." is 0x1cd). A member got 0x1cd on every area load: the tip is shown with mark 0, so the history's bit 0
+// stays clear and nothing stops it the next time. The caller that passes it is not settled (no immediate 0x1cb..0x1cd at any call
+// site; five callers pass a computed id from data: the tip tick 0x10d16c, contents action 0x836 0x12b94c, script command 5
+// 0x43253c, 0x481b40, 0x98f980, and 0xf95188 for the message box). Every member counts as player 1, and co-op has no Spectator
+// Mode (the mask hooks give every process player 1's mask at each stage entry), so in a session the line is false:
+//   0xa8cc30(flag, id, duration, mark)   the tip queue (0xf6acc0); returns at its entry when flag & 0xff != 0
+//   0xa8a8b0(flag, id, w2, mark)         the tip message box; returns 0 at its entry when flag & 0xff != 0
+// Both entries (entry hooks), in a session, on every process: ids 0x1cb..0x1cd return at once with w0 = 0, the game's own
+// "not shown" path, so a waiting caller (script command 5) goes on as for a skipped tip. The history is left alone. Every other id,
+// 0x1ce ("You can use moves ...", true in co-op) included, goes to the game; outside a session the game shows them all. Each drop
+// writes a j.tip line with the caller (lr), the running event, the stage and the session bits, once per kTipLogGap per caller and
+// id (the tip tick asks every frame), so the next log names the caller.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
+#include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
 
 #include <bitset>
@@ -44,6 +60,11 @@ constexpr uint64_t kTipId = kEffectRecord + 0x18e;   // u16: the tip that waits
 constexpr uint64_t kTipClose = 0xa8cd70;      // (disabled flag 0, id): closes the tip with that id (shown or queued)
 constexpr uint64_t kTipClear = 0x5fa260;      // (W): the stored id = 0
 
+constexpr uint32_t kSpectatorFirst = 0x1cb;  // the Spectator Mode tips 0x1cb..0x1cd (bank 2324)
+constexpr uint32_t kSpectatorLast = 0x1cd;
+constexpr double kTipLogGap = 30.0;           // a drop's line, once per this long per caller and id
+constexpr size_t kTipCallers = 16;
+
 constexpr double kAllEvery = 30.0;
 constexpr double kSettle = 2.0;
 constexpr unsigned kApplyPerTick = 16;
@@ -66,6 +87,15 @@ struct State {
         uint8_t origin;
     };
     std::vector<In> in;                // tips closed elsewhere, to close here
+    // The Spectator Mode tips: the last line per caller and id, and the drops since.
+    struct Drop {
+        uint32_t id = 0;
+        uint64_t lr = 0;
+        double at = 0.0;
+        uint32_t more = 0;
+    };
+    Drop drops[kTipCallers] = {};
+    size_t drop_next = 0;
 };
 State& st() {
     static State s;
@@ -84,6 +114,36 @@ uint8_t area_stage() {
 }
 
 bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
+
+// A Spectator Mode tip's line: once per kTipLogGap per caller and id, with the drops in between counted.
+void log_spectator(::Ctx* c, uint32_t id, uint64_t via, bool dropped) {
+    State& s = st();
+    const uint64_t lr = c->x[30] - base();
+    const double now = qpc::seconds();
+    State::Drop* d = nullptr;
+    for (State::Drop& x : s.drops)
+        if (x.at != 0.0 && x.id == id && x.lr == lr) d = &x;
+    if (d && now - d->at < kTipLogGap) {
+        ++d->more;
+        return;
+    }
+    const uint32_t more = d ? d->more : 0;   // an evicted slot's count is another caller's
+    if (!d) {
+        d = &s.drops[s.drop_next];
+        s.drop_next = (s.drop_next + 1) % kTipCallers;
+    }
+    *d = State::Drop{id, lr, now, 0};
+    const uint16_t event = contents::current_event(c);
+    const uint8_t bits = session_bits();
+    journal::Rec rec(journal::Area::Tip, "spectator tip");
+    rec.in("id=0x%x via=0x%llx lr=0x%llx event=%d stage=%u role=0x%02x (%s%s%s)", id, static_cast<unsigned long long>(via),
+           static_cast<unsigned long long>(lr), event ? static_cast<int>(event) : -1, area_stage(), bits,
+           bits & layout::kSessionOnline ? "online" : "offline", bits & layout::kSessionHost ? "+host" : "",
+           bits & layout::kSessionVisitor ? "+visitor" : "");
+    if (more) rec.note("%u more from this caller since the last line", more);
+    if (dropped) rec.out("dropped").expect("player 1's area, no Spectator Mode in co-op");
+    else rec.out("game (no co-op session)");
+}
 bool in_world() { return role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor); }
 bool safe_now(bool in_game) { return in_world() && session::can_walk(in_game) && !talk::talking(); }
 
@@ -179,6 +239,16 @@ void apply_closed(::Ctx* c, uint64_t root) {
 
 }  // namespace
 
+int on_tip_show(::Ctx* c, uint64_t site) {
+    const uint32_t id = static_cast<uint32_t>(c->x[1]) & 0xffff;
+    if (id < kSpectatorFirst || id > kSpectatorLast) return 0;
+    const bool up = link::in_session();
+    log_spectator(c, id, site, up);
+    if (!up) return 0;   // solo and vanilla Link Play keep Spectator Mode
+    c->x[0] = 0;         // the game's "not shown"
+    return 1;
+}
+
 void on_known_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint16_t n = r.u16();
@@ -223,8 +293,40 @@ void on_session_change() {
     st() = State{};
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
+
+// The digest's repair (pkp_coop_digest.cpp): the ids wait in the same queue TutorialKnown fills, set kSettle seconds later through
+// the game's own setter.
+size_t repair(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t root = save_root();
+    if (!root || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        if (!valid(e.id) || !e.value || has(root, e.id) || s.pending.test(e.id)) continue;
+        s.pending.set(e.id);
+        s.origin[e.id] = static_cast<uint8_t>(origin);
+        s.at[e.id] = qpc::seconds();
+        ++queued;
+    }
+    return queued;
+}
 
 void reset() { st() = State{}; }
 
 }  // namespace nxrt::games::pkp::coop::tutorials
+
+// The digests' reader (pkp_coop_digest.cpp): the tips the save has shown (bit 0).
+namespace nxrt::games::pkp::coop::digest {
+
+bool tutorials(Entries& out) {
+    const uint64_t root = coop::tutorials::save_root();
+    if (!root) return false;
+    for (uint32_t id = 1; id <= coop::tutorials::kIdMax; ++id)
+        if (coop::tutorials::has(root, id)) out.push_back({id, 1});
+    return true;
+}
+
+}  // namespace nxrt::games::pkp::coop::digest

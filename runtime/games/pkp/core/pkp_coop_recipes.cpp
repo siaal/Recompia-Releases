@@ -18,12 +18,12 @@
 //                                    player manager's +0x30 character (local_player()), as 0x3bcb38 passes it.
 // Rules on a receiver: another member's known recipe is learned here through kLearn, at a safe moment (in the group's world, can
 // walk, talks to no one), kSettle seconds after it arrived and only if bit 1 is still clear: the game's own path may teach it here
-// meanwhile (quest effect 3 runs on every process, through the story's catch-up of the same step; an item give through the catch-up's
+// meanwhile (quest effect 3 runs on every process, a member's through its live step of the same quest, pkp_coop_story_steps.cpp; an item give through the catch-up's
 // items), and it must win, since its learn on a known id shows "already known" instead of its scene. A few at a time are taught with the game's own notice, one per safe moment (the notice is an event, so the next
 // one waits for it to close); a larger batch (a join's whole list) is taught quietly, kApplyPerTick a frame, with one line in the
 // message log when it is done.
 // Each process reads bit 1 of every record each frame and sends the ids that became known (one that could not be sent goes at the
-// next frame), and its whole known list every kAllEvery seconds and when it or another member joins, through the authority.
+// next frame), and its whole known list every kAllEvery seconds and when it joins and at a member's pull, through the authority.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
@@ -138,11 +138,14 @@ void apply(::Ctx* c, uint64_t recs) {
         s.pending.reset(id);
         if (known(recs, id)) continue;   // the game's own path taught it meanwhile: a loud learn would show "already known"
         ++taught;
-        const uint64_t learned = guest::call_n<8>(c, base() + kLearn, {player, id, loud ? 0u : 1u, 0, 0, 0, 0, 0});
+        const bool own = s.origin[id] == link::self();   // the digest's keep after a load: quiet, and no player line
+        const bool loud_id = loud && !own;
+        const uint64_t learned = guest::call_n<8>(c, base() + kLearn, {player, id, loud_id ? 0u : 1u, 0, 0, 0, 0, 0});
         if (s.have_seen) s.seen.set(id);   // ours now: not sent back as a change
-        NXLOG_I(kTag, "Co-op recipes: recipe %u from node %u learned here%s%s", id, s.origin[id], loud ? " (the game's notice)" : "",
+        NXLOG_I(kTag, "Co-op recipes: recipe %u from node %u learned here%s%s", id, s.origin[id], loud_id ? " (the game's notice)" : "",
                 learned & 1 ? "" : ", the game says it was known");
-        if (!loud) {
+        if (!loud_id && !own) {
+
             if (s.quiet_origin < 0) s.quiet_origin = s.origin[id];
             ++s.quiet_count;
         }
@@ -191,7 +194,25 @@ void on_session_change() {
     s.quiet_origin = -1;
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
+
+// The digest's repair (pkp_coop_digest.cpp): the ids wait in the same queue RecipeKnown fills, taught kSettle seconds later.
+size_t repair(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t recs = records();
+    if (!recs || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        if (e.id < 1 || e.id > kIdMax || !e.value || known(recs, e.id) || s.pending.test(e.id)) continue;
+        s.pending.set(e.id);
+        s.origin[e.id] = static_cast<uint8_t>(origin);
+        s.at[e.id] = qpc::seconds();
+        ++queued;
+    }
+    return queued;
+}
 
 void reset() { st() = State{}; }
 

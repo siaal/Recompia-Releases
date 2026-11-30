@@ -50,6 +50,13 @@ Paths& paths() {
 
 stdfs::path in_save(const char* name) { return paths().save / name; }
 stdfs::path slot_path(const stdfs::path& root, const std::string& rel) { return root / save_files::from_u8(rel); }
+// A copy's file on disk: a world file in the account folder (or its mirror in incoming/), the group-state file in the save folder
+// (or incoming/).
+stdfs::path file_path(bool incoming, const std::string& rel) {
+    const Paths& p = paths();
+    if (rel == kGroupFile) return (incoming ? p.save / kIncoming : p.save) / kGroupFile;
+    return slot_path(incoming ? p.incoming : p.account, rel);
+}
 std::string backup_of(const std::string& rel) { return "B00" + rel.substr(3); }   // "G00/x" -> "B00/x"
 
 bool iequal(std::string_view a, std::string_view b) {
@@ -167,7 +174,7 @@ bool read_ready(Ready* r) {
             r->stamp.saved_at = std::strtoull(val.c_str(), nullptr, 10);
         } else if (key == "by") {
             r->by = val;
-        } else if ((key == "all" || key == "recv") && world_name(val, false)) {
+        } else if ((key == "all" || key == "recv") && copy_name(val)) {
             (key == "all" ? r->all : r->received).push_back(val);
         }
     }
@@ -179,9 +186,9 @@ bool run_moves(const Ready& r, std::string* why) {
     const Paths& p = paths();
     std::error_code ec;
     for (const std::string& n : r.received) {
-        const stdfs::path from = slot_path(p.incoming, n), to = slot_path(p.account, n);
+        const stdfs::path from = file_path(true, n), to = file_path(false, n);
         if (!stdfs::exists(from, ec)) continue;   // moved already
-        if (stdfs::exists(to, ec) && !move_over(to, slot_path(p.account, backup_of(n)), why)) return false;
+        if (world_name(n, false) && stdfs::exists(to, ec) && !move_over(to, slot_path(p.account, backup_of(n)), why)) return false;
         if (!move_over(from, to, why)) return false;
     }
     for (const Seen& s : scan()) {
@@ -204,6 +211,10 @@ bool world_name(std::string_view rel, bool backup_too) {
            std::isdigit(static_cast<unsigned char>(file[7])) && iequal(file.substr(8), ".BIN");
 }
 
+stdfs::path group_path() { return paths().save / kGroupFile; }
+
+bool copy_name(std::string_view rel) { return rel == kGroupFile || world_name(rel, false); }
+
 void install() {
     Paths& p = paths();
     p.save = save_files::save_dir();
@@ -224,6 +235,14 @@ std::vector<Seen> scan() {
         out.push_back(Seen{rel, static_cast<uint64_t>(it->file_size(e2)), unix_mtime(it->path())});
     }
     std::sort(out.begin(), out.end(), [](const Seen& a, const Seen& b) { return a.name < b.name; });
+    return out;
+}
+
+std::vector<Seen> scan_saves() {
+    std::vector<Seen> out = scan();
+    const stdfs::path cmn = paths().account / "G00" / "CMNDAT.BIN";
+    std::error_code ec;
+    if (stdfs::is_regular_file(cmn, ec)) out.push_back(Seen{"G00/CMNDAT.BIN", static_cast<uint64_t>(stdfs::file_size(cmn, ec)), unix_mtime(cmn)});
     return out;
 }
 
@@ -252,7 +271,7 @@ bool read(Snapshot* out, std::string* why) {
         *why = "no world files";
         return false;
     }
-    if (before.size() > kMaxFiles) {
+    if (before.size() + 1 > kMaxFiles) {   // room for the group-state file
         *why = "more world files than a copy carries";
         return false;
     }
@@ -274,6 +293,18 @@ bool read(Snapshot* out, std::string* why) {
         *why = "the game saved while the copy was read";
         *out = Snapshot{};
         return false;
+    }
+    // The group-state file: written on the game thread just before a save point's read (pkp_coop_savecopy.cpp), not during it.
+    std::error_code ec;
+    if (stdfs::is_regular_file(group_path(), ec)) {
+        std::vector<uint8_t> b;
+        if (!read_file(group_path(), &b) || b.empty() || b.size() > kMaxFileBytes) {
+            *why = std::string(kGroupFile) + " could not be read";
+            *out = Snapshot{};
+            return false;
+        }
+        out->files.push_back(File{kGroupFile, b.size(), hash(b.data(), b.size())});
+        out->bytes.push_back(std::move(b));
     }
     return true;
 }
@@ -350,11 +381,11 @@ void drop_incoming() {
 }
 
 bool incoming_create(const std::string& name, std::string* why) {
-    if (!world_name(name, false)) {
-        *why = "not a world file name";
+    if (!copy_name(name)) {
+        *why = "not a file of a copy";
         return false;
     }
-    const stdfs::path p = slot_path(paths().incoming, name);
+    const stdfs::path p = file_path(true, name);
     std::error_code ec;
     stdfs::create_directories(p.parent_path(), ec);
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
@@ -364,7 +395,7 @@ bool incoming_create(const std::string& name, std::string* why) {
 }
 
 bool incoming_append(const std::string& name, const uint8_t* p, size_t n, std::string* why) {
-    std::ofstream f(slot_path(paths().incoming, name), std::ios::binary | std::ios::app);
+    std::ofstream f(file_path(true, name), std::ios::binary | std::ios::app);
     f.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
     f.flush();
     if (f) return true;
@@ -374,19 +405,18 @@ bool incoming_append(const std::string& name, const uint8_t* p, size_t n, std::s
 
 bool apply(const Stamp& s, const std::string& by, const std::vector<File>& all, const std::vector<std::string>& received,
            bool* ready, std::string* why) {
-    const Paths& p = paths();
     *ready = false;
     Ready r{s, by, {}, received};
     for (const File& f : all) {
-        if (!world_name(f.name, false)) {
-            *why = f.name + " is not a world file name";
+        if (!copy_name(f.name)) {
+            *why = f.name + " is not a file of a copy";
             return false;
         }
         r.all.push_back(f.name);
         const bool got = std::find(received.begin(), received.end(), f.name) != received.end();
         std::vector<uint8_t> b;
-        if (!read_file(slot_path(got ? p.incoming : p.account, f.name), &b) || b.size() != f.size || hash(b.data(), b.size()) != f.hash ||
-            !header_ok(b.data(), b.size())) {
+        if (!read_file(file_path(got, f.name), &b) || b.size() != f.size || hash(b.data(), b.size()) != f.hash ||
+            (world_name(f.name, false) && !header_ok(b.data(), b.size()))) {
             *why = f.name + (got ? " did not arrive whole" : " on this PC is not the copy's");
             return false;
         }

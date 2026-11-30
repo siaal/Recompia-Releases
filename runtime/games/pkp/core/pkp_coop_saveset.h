@@ -15,6 +15,8 @@
 //                     part is kept in step during a session by the co-op parts (quests, records, unlocks ...), not by the save copy.
 //   S00/SYDAT.BIN     the player's own: user id and name, controls, options.
 // So the group's world is the set of G00 world files (world_name); the B00 world files are this PC's previous copy of it.
+// A copy also carries the group-state file (kGroupFile, pkp_coop_groupfile.cpp): the group record of the same save point, our own
+// file beside stamp.json, never in the account folder (copy_name: a world file or it).
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -61,6 +63,11 @@ struct Snapshot {
 // rel ('/' separated, relative to the account folder) is a world file: "G00/" (or "B00/" with backup_too) then "STGDATnn.BIN" or
 // "SCSHDAT.BIN", any case.
 bool world_name(std::string_view rel, bool backup_too);
+// The group-state file's name in a copy's file list, and its place: <save dir>/group.bin (a received one: incoming/group.bin).
+constexpr const char* kGroupFile = "group.bin";
+std::filesystem::path group_path();
+// rel is a file of a copy: a G00 world file or the group-state file.
+bool copy_name(std::string_view rel);
 
 // Fixed at install: the co-op folder ([fs] save_dir) and the account folder in it. Every other call works on these.
 void install();
@@ -68,10 +75,12 @@ std::filesystem::path account_dir();
 
 // The world files of G00/ as they are on disk, in name order (none when the folder is missing).
 std::vector<Seen> scan();
-// Reads the G00 world files whole. False (why says it) when a commit of the game is pending, a file changes while read, or one is
-// not a game save file (header_ok).
+// scan() and G00/CMNDAT.BIN: what a save point changes (a save of the story alone writes CMNDAT and no world file).
+std::vector<Seen> scan_saves();
+// Reads the G00 world files whole, then the group-state file when there is one. False (why says it) when a commit of the game is
+// pending, a world file changes while read, or one is not a game save file (header_ok).
 bool read(Snapshot* out, std::string* why);
-// The hashes of the G00 world files (read and hashed), for this PC's copy.
+// The hashes of a copy's files (read and hashed), for this PC's copy.
 bool hashes(std::vector<File>* out, std::string* why);
 
 // crc32 in the high half, adler32 in the low (miniz): a transfer check, not a signature.
@@ -97,7 +106,8 @@ bool incoming_create(const std::string& name, std::string* why);
 bool incoming_append(const std::string& name, const uint8_t* p, size_t n, std::string* why);
 // Checks every received file (size, hash, header), then makes the copy whole on disk: incoming/ready.json (the copy's stamp, its
 // writer and every file of it) first; then, file by file, the old G00 file goes to B00 (this PC's previous copy) and the received
-// one takes its place; G00 world files the copy does not have go to B00 too; stamp.json last; then incoming/ is emptied. A process
+// one takes its place (the group-state file replaces this PC's, with no backup); G00 world files the copy does not have go to B00
+// too; stamp.json last; then incoming/ is emptied. A process
 // stopped half way leaves ready.json, and finish() at the next start completes the same steps (each one can run twice). `received`:
 // the files whose bytes are in incoming/; the others of `all` must be in G00 as they are. False with *ready false: nothing was moved
 // (incoming/ may be dropped); with *ready true: the copy is ready but its moves did not all run (incoming/ must stay: finish()).

@@ -18,13 +18,44 @@
 // game's own tests compare it with this process's user id (save root + 0x13d3a89). Outside Cloud Island only the host's game
 // writes parents, and a member reads its copy of the host's records, so on a member every creature of the group's town reads as
 // somebody else's. The party's answer: a creature that has parents is the group's (owns).
+//
+// Where the players are (RE: modding-docs coop-v2/sync-overhaul/RE-Q12-Q15-triggers.md 1.2). The contents conditions that ask where
+// "the player" is read the player manager's +0x30, this process's own player, so on the authority a member standing at the spot was
+// never seen. Every session player's character is in the player manager's four slots on the authority (player_characters()), each
+// with its world position at +0x20c0 (the vtable's slot 2 returns it), kept current by the game's own replication.
+//   A cell is the game's own, as 0x117838 makes it: x = (pos.x + 102400) / 100, y = pos.y / 100, z = (pos.z + 102400) / 100, each
+//   cut toward zero and kept as an s16.
+//   0x117838(&u16 cell[3]) -> 1: this process's own player's cell, 0 while there is no player or event slot 0 (or, with slot 0 idle,
+//   the next one, 0x46a620) plays one of 0xe90, 0xe99, 0xeb1, 0xeb2, 0x1070. 0x1106f0 makes the same test. That refusal is the
+//   process's own scene, not a player's place: every answer below keeps it by calling 0x117838 first (positions_open).
+//   A box (conditions 0xbb8, quest condition 5): u16 min x, y, z and max x, y, z; an axis whose min or max is negative as an s16 is
+//   not tested; otherwise min <= cell < max.
+//   0x1106f0(w0 data id, s0 radius) -> 1: the first live creature of that data id (0x28cc60 on the player manager) is within the
+//   radius of the own player (squared distances of the vtable slot 2 positions). Conditions 0xc80 (0x1257cc) and 0xc81 (0x129e90).
+//   0x128aa4 (condition 0xb62): the box of six s32 offsets (+8 .. +0x1c) around the own cell, then 0x128b80(u32 +0x20 the placed
+//   kind, &u16 box[6]) -> 1: a placed thing of that kind in it.
+//   0x1280b4 (condition 0xa41, no arguments): 0x24dd18(player, &u16 cell[3]) then 0x97b4f4(the area map, &cell) -> 1: the cell is in
+//   the "kind 5 owner" area. The area map: **(main+0x3483bc8) + 0x2f42e0.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
+#include <cmath>
+
 namespace nxrt::games::pkp::coop::party {
 
 namespace {
+
+constexpr uint64_t kOwnCell = 0x117838;      // (&u16 cell[3]) -> 1: the own player's cell (0: none, or event slot 0 refuses)
+constexpr uint64_t kFirstOf = 0x28cc60;      // (player manager, data id) -> the first live creature of that data id, or 0
+constexpr uint64_t kPositionSlot = 0x10;     // actor vt + : -> its world position (3 floats)
+constexpr uint64_t kPlacedIn = 0x128b80;     // (kind, &u16 box[6]) -> 1: a placed thing of that kind in the box
+constexpr uint64_t kCellOf = 0x24dd18;       // (actor, &u16 cell[3]): the actor's cell
+constexpr uint64_t kOwnerArea = 0x97b4f4;    // (the area map, &u16 cell[3]) -> 1: the cell is in the "kind 5 owner" area
+constexpr uint64_t kAreaMapRoot = 0x3483bc8, kAreaMapOff = 0x2f42e0;
+constexpr uint32_t kDataIdMaxNear = 0x3ff;   // 0x1106f0: a data id is 1..this
+constexpr uint32_t kPlacedKindMax = 0xfff;   // 0x128aa4: a kind is 1..this
+constexpr float kCellOrigin = 102400.0f, kCellSize = 100.0f;
 
 constexpr uint64_t kResident = 0x286de4;    // (&u16 actor id) -> bool: a town creature (its index is none of the special ones)
 constexpr uint64_t kDataIdOf = 0x27d848;    // (&u16 actor id) -> u16 the character's data id
@@ -61,7 +92,115 @@ bool any_follower(Fn&& fn) {
     return false;
 }
 
+// The character's world position (false: not readable).
+bool position_of(uint64_t ch, float (&p)[3]) {
+    return guest::read(ch + layout::kPosition, p, sizeof p);
+}
+
+// The character's cell, as 0x117838 makes the own player's.
+bool cell_of(uint64_t ch, int16_t (&cell)[3]) {
+    float p[3];
+    if (!position_of(ch, p)) return false;
+    cell[0] = static_cast<int16_t>(static_cast<int32_t>(std::trunc((p[0] + kCellOrigin) / kCellSize)));
+    cell[1] = static_cast<int16_t>(static_cast<int32_t>(std::trunc(p[1] / kCellSize)));
+    cell[2] = static_cast<int16_t>(static_cast<int32_t>(std::trunc((p[2] + kCellOrigin) / kCellSize)));
+    return true;
+}
+
+// The game lets a condition read a player's place now: 0x117838 answers (an own player, and event slot 0 does not refuse).
+bool positions_open(::Ctx* c) {
+    const uint64_t sp = guest::scratch(c);
+    guest::wr<uint64_t>(sp + 0x10, 0);
+    return guest::call(c, base() + kOwnCell, sp + 0x10, 0, 0, 0, 0, sp) & 1;
+}
+
+// Calls fn(character, it is this process's own) for every session player here, own first (player_characters walks from the
+// manager's +0x30); stops at the first true and returns it.
+template <class Fn>
+bool any_player(Fn&& fn) {
+    uint64_t chars[kPlayerCharacters];
+    const size_t n = player_characters(chars);
+    const uint64_t own = local_player();
+    for (size_t i = 0; i < n; ++i)
+        if (fn(chars[i], chars[i] == own)) return true;
+    return false;
+}
+
 }  // namespace
+
+bool box_holds(const int16_t (&box)[6], const int16_t (&cell)[3]) {
+    for (int a = 0; a < 3; ++a) {
+        const int16_t lo = box[a], hi = box[a + 3];
+        if (lo < 0 || hi < 0) continue;   // the axis is not tested
+        if (cell[a] < lo || cell[a] >= hi) return false;
+    }
+    return true;
+}
+
+bool anyone_in_box(const int16_t (&box)[6]) {
+    int16_t cell[3];
+    return any_player([&](uint64_t ch, bool) { return cell_of(ch, cell) && box_holds(box, cell); });
+}
+
+bool teammate_in_box(const int16_t (&box)[6], int16_t (&cell)[3]) {
+    return any_player([&](uint64_t ch, bool own) { return !own && cell_of(ch, cell) && box_holds(box, cell); });
+}
+
+bool near_creature(::Ctx* c, uint32_t data, float radius, bool* own) {
+    if (((data - 1) & 0xffff) >= kDataIdMaxNear) return false;
+    const uint64_t pm = guest::deref(base() + layout::kPlayerManager);
+    const uint64_t npc = pm ? guest::call(c, base() + kFirstOf, pm, data) : 0;
+    if (!guest::ok(npc, 8) || !positions_open(c)) return false;
+    const uint64_t vt = guest::rd<uint64_t>(npc);
+    if (!guest::ok(vt + kPositionSlot, 8)) return false;
+    const uint64_t at = guest::call(c, guest::rd<uint64_t>(vt + kPositionSlot), npc);
+    float q[3];
+    if (!guest::read(at, q, sizeof q)) return false;
+    const float r2 = radius * radius;
+    return any_player([&](uint64_t ch, bool mine) {
+        float p[3];
+        if (!position_of(ch, p)) return false;
+        const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+        if (!(dx * dx + dy * dy + dz * dz <= r2)) return false;
+        *own = mine;
+        return true;
+    });
+}
+
+bool placed_near(::Ctx* c, uint64_t cond, bool* own) {
+    uint32_t w[7];   // +8 .. +0x20: the six offsets, then the kind
+    if (!guest::read(cond + 8, w, sizeof w)) return false;
+    const uint32_t kind = w[6];
+    if (((kind - 1) & 0xffff) >= kPlacedKindMax || !positions_open(c)) return false;
+    const uint64_t sp = guest::scratch(c);
+    return any_player([&](uint64_t ch, bool mine) {
+        int16_t cell[3];
+        if (!cell_of(ch, cell)) return false;
+        // 0x128aa4's box: cell + offsets +8, +0xc, +0x10 (min x, y, z), then +0x14, +0x18, +0x1c (max x, y, z), as u16.
+        const uint16_t box[6] = {static_cast<uint16_t>(cell[0] + w[0]), static_cast<uint16_t>(cell[1] + w[1]),
+                                 static_cast<uint16_t>(cell[2] + w[2]), static_cast<uint16_t>(cell[0] + w[3]),
+                                 static_cast<uint16_t>(cell[1] + w[4]), static_cast<uint16_t>(cell[2] + w[5])};
+        for (int i = 0; i < 6; ++i) guest::wr<uint16_t>(sp + 0x10 + i * 2, box[i]);
+        if (!(guest::call(c, base() + kPlacedIn, kind, sp + 0x10, 0, 0, 0, sp) & 1)) return false;
+        *own = mine;
+        return true;
+    });
+}
+
+bool in_owner_area(::Ctx* c, bool* own) {
+    const uint64_t root = guest::deref(guest::deref(base() + kAreaMapRoot));
+    if (!root) return false;
+    const uint64_t map = root + kAreaMapOff;
+    const uint64_t sp = guest::scratch(c);
+    return any_player([&](uint64_t ch, bool mine) {
+        guest::wr<uint32_t>(sp + 0x10, 0);
+        guest::wr<uint16_t>(sp + 0x14, 0);
+        guest::call(c, base() + kCellOf, ch, sp + 0x10, 0, 0, 0, sp);
+        if (!(guest::call(c, base() + kOwnerArea, map, sp + 0x10, 0, 0, 0, sp) & 1)) return false;
+        *own = mine;
+        return true;
+    });
+}
 
 bool follows(::Ctx* c, uint32_t data, bool* own) {
     const bool any = ((data - 1) & 0xffff) >= kDataIdMax;

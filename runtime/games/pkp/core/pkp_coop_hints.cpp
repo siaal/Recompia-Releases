@@ -177,7 +177,8 @@ void tick(::Ctx*, bool in_game) {
 }
 
 void on_session_change() { st() = State{}; }
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+bool whole_due() { return st().send_all; }
 void reset() { st() = State{}; }
 
 }  // namespace nxrt::games::pkp::coop::hints

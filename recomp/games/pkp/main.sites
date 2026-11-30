@@ -282,10 +282,13 @@ entryhook 0x71003bcbc0
 #   Seamless co-op, the story lines (pkp_coop_story.cpp): step action 6 0x710010c270 (the town register and house arrival; no direct
 #   callers, row 6 of the step-action table 0x710322d658 that 0x710010afc0 calls through)
 entryhook 0x710010c270
-#   Seamless co-op, abilities taken away (pkp_coop_story.cpp): quest effect 0x19's handler 0x71001227fc (+4 value 0 clears the bit
-#   of +2) and the story-line step action 0x710010c0d0 (record *(x1 + 8): +6 value 0 clears the bit of +4)
-entryhook 0x71001227fc
+#   Seamless co-op, the abilities (pkp_coop_abilities.cpp): script command 0x710012c35c (x0 = its words: +4 u32 the id, +8 u32 1 sets /
+#   2 clears; a member's is asked of the authority) and the story-line step actions 0x710010c0d0 (record *(x1 + 8): +4 the id, +6
+#   value 0 clears) and 0x710010c33c (row 8 of the step-action table 0x710322d658: the next id of a tier ladder); a member's write
+#   is held over the group record
+entryhook 0x710012c35c
 entryhook 0x710010c0d0
+entryhook 0x710010c33c
 #   Seamless co-op, the requests (pkp_coop_requests.cpp): the bind gate of the unique request manager ("can this creature have requests
 #   here", the only caller 0x710061d068), which refuses every visitor
 entryhook 0x710011435c
@@ -315,6 +318,17 @@ entryhook 0x7100fb9ea0
 #   Seamless co-op, group travel (pkp_coop_travel.cpp): the area-move filer by destination index (event callbacks 0x52 / 0x53, a
 #   travel object's step 0x71007cbc88), the moves that run no poll of their own
 entryhook 0x71000bda20
+#   the poll's end 0x71005820bc (the game's result of an area poll, every process) and the solo result 0x710046a788 of a poll
+#   that did not open (why it did not)
+entryhook 0x71005820bc
+entryhook 0x710046a788
+#   Seamless co-op, the area entry (pkp_coop_entry.cpp): the stage play start 0x71000b4240 (x0 = the game state), loader state 0x13:
+#   game thread, once per stage entry on every process, after the loads and before the first contents tick. Also hooks the trip
+#   act step 0x71000bcde0, declared below with the journal's travel watchers
+entryhook 0x71000b4240
+#   Seamless co-op, the group record (pkp_coop_group.cpp): loader state 0xc's step 0x71000b2874 (game thread, after the CMNDAT read,
+#   before the stage start), where the authority applies its record
+entryhook 0x71000b2874
 #   Seamless co-op, the save: the three save writers (the journal logs them): the save request 0x7100241324, where co-op stage mode's
 #   authority copies its Cloud fields into its own records (pkp_coop_stage.cpp); 0x7100245200 and 0x71005a8a34 reserved (no handler yet)
 entryhook 0x7100241324
@@ -387,6 +401,12 @@ midhook 0x7100652940
 #   Seamless co-op, contents scenes (pkp_coop_contents.cpp): a content record's "play scene" command 0x710012b544 (cmd; scene u16 at
 #   cmd +4), which queues the scene through 0x71002e6ce0 and does not see the queue refuse it
 entryhook 0x710012b544
+#   Seamless co-op, a gate a content refused (pkp_coop_travel.cpp): the refusal scenes above, then the group's poll; also hooks the
+#   gate press 0x71007b0420 (declared with journal travel below) and the chain end 0x710047bd00 (declared above)
+#   Seamless co-op, tips: the two tip displays; the Spectator Mode tips 0x1cb..0x1cd of bank 2324 are false in co-op
+#   (pkp_coop_tutorials.cpp); the journal logs each drop's caller (once per 30 s per caller and id)
+entryhook 0x7100a8cc30
+entryhook 0x7100a8a8b0
 #   Seamless co-op, the role answers (pkp_coop_role.cpp): one midhook per row of runtime/games/pkp/core/pkp_coop_role_table.inc, at the
 #   instruction after a `bl` to IsVisitor 0x71000376c4 or IsHost 0x71000a40bc (the getters themselves are not hooked: a thousand and more
 #   call sites each, many every frame), or at the `tbz / tbnz` of an inline read of the session bits (GM+0x90); ascending
@@ -459,12 +479,20 @@ midhook 0x7100fab940
 #   this player's bag: quest condition 0x11 at 0x710011d118, contents conditions 0x7da / 0x7e4 at 0x7100126e44 / 0x7100126f58,
 #   the request checker's two counts for request type 0xd at 0x7100614028 / 0x7100614560), an entry hook per predicate row (the
 #   game's own-creature test 0x7100284ef4: x0 the creature's component, x30 the caller), a midhook per leader row (the compare
-#   of a creature's leader with this player in the move-in talk option, 0x71004dbcbc: w8 the leader, w9 this player)
+#   of a creature's leader with this player in the move-in talk option, 0x71004dbcbc: w8 the leader, w9 this player), a midhook per
+#   where row (after the `bl 0x7100117838` that wrote this player's cell: quest condition 5 at 0x710011cdec, contents condition
+#   0xbb8 at 0x7100129d54), and the authority's "where the players are" leaves: the near predicate 0x71001106f0 (w0 the data id,
+#   s0 the radius, x30 the caller) and the condition handlers 0x71001280b4 (0xa41) and 0x7100128aa4 (0xb62)
+entryhook 0x71001106f0
+midhook 0x710011cdec
 midhook 0x710011d118
 midhook 0x7100126e44
 midhook 0x7100126f58
 entryhook 0x71001273a0
 entryhook 0x7100127480
+entryhook 0x71001280b4
+entryhook 0x7100128aa4
+midhook 0x7100129d54
 entryhook 0x7100284ef4
 midhook 0x710049abd0
 midhook 0x710049b584
@@ -613,7 +641,7 @@ entryhook 0x7100132f00
 entryhook 0x71001353a0
 # the contents condition evaluator's default case (`ldr w8, [x19]`, x20 = the condition's words): a kind it has no case for
 midhook 0x7100125e7c
-#   Seamless co-op, a record run for a member whose own copy ran (pkp_coop_behalf.cpp, pkp_coop_feed.cpp): the scheduler's run
+#   Seamless co-op, a record the authority runs for a member's notice (pkp_coop_behalf.cpp, pkp_coop_feed.cpp): the scheduler's run
 #   queue insert 0x71001350c0 (x1 the run slot), a queued record's run 0x7100131200 (x0 the run slot), and the content actions on
 #   the acting player besides play scene: the warps 0x710012af00 / 0x710012b108 and the push 0x710012dbb8
 entryhook 0x71001350c0
@@ -621,6 +649,14 @@ entryhook 0x7100131200
 entryhook 0x710012af00
 entryhook 0x710012b108
 entryhook 0x710012dbb8
+#   Seamless co-op, a member does not step the story (pkp_coop_memberhold.cpp): the content matcher 0x7100133020 (x0 the trigger
+#   list, x1 the run slot), the stage start's contents arm 0x710011a2c0 (x0 the quest lists; its only call is 0x71000b2b84), the
+#   quest pump 0x710011b600 (x0 the quest lists) and the flagged quests' walk of list C 0x7100119f60 (x0 the quest lists; calls
+#   0x71000b2b78, 0x710011b628)
+entryhook 0x7100133020
+entryhook 0x710011a2c0
+entryhook 0x710011b600
+entryhook 0x7100119f60
 # event runner state 4 (x0 runner): the end writes of an event (played bit, rows, story bus, notices)
 entryhook 0x710047e140
 # ---- end of journal events ----
@@ -682,6 +718,9 @@ entryhook 0x710010afc0
 entryhook 0x710010d260
 #   a closed quest's follow-ups into list C 0x710011c220 (QL, w1 the closed quest; caller the pump 0x710011b600)
 entryhook 0x710011c220
+#   the story update 0x71000ba660's "slot 0 is busy" test, `tbnz w0, #0, 0x71000ba764` right after `bl 0x71001186ec` (w0 = 0):
+#   set, the quest pump 0x710011b600 is skipped this frame
+midhook 0x71000ba728
 # ---- end of journal quests ----
 
 # ---- journal items (pkp_journal_items.cpp) ----
@@ -761,7 +800,7 @@ entryhook 0x71003bcca8
 entryhook 0x71002f5860
 entryhook 0x71005c04d4
 # ---- end of journal services ----
-#   Seamless co-op, the ability check (pkp_coop_story.cpp): in 0x7100113f10(id, member), the `tbz w8, #2, 0x7100114048` (w8 = GM+0x90)
+#   Seamless co-op, the ability check (pkp_coop_abilities.cpp): in 0x7100113f10(id, member), the `tbz w8, #2, 0x7100114048` (w8 = GM+0x90)
 #   of the member-0xff branch, where a visitor goes on to read the host's join-time member record (0x71000b19d8) instead of its own bits
 midhook 0x71001140e8
 #   Seamless co-op, a member's talk gift (pkp_coop_friendship.cpp): in the host's talk-end apply 0x71002197a0, the `and w3, w0, #0x1`

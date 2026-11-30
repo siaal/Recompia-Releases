@@ -67,7 +67,7 @@
 // menu, autosave or load) and talks to no one, once the character table is read, at most kApplyPerTick ids a frame (a member's
 // whole list comes at a join), a creature's ids in the order of its #1081 row.
 // Each process reads its records every frame and sends a change when it sees one (one that could not be sent goes at the next
-// frame), and its whole list of taken-on and finished requests every kAllEvery seconds and when it or another member joins,
+// frame), and its whole list of taken-on and finished requests every kAllEvery seconds and when it joins and at a member's pull,
 // through the authority to every member.
 // General requests are the game's own (one entry on the host, kind 6 replays its steps on every member, the bubble included), with
 // two exceptions. The reward of the completion 0x6218e0(.., w2 rewards, w3 replay): 0x3bcdc0(0, &h, entry +0x14 item, +0x16 count)
@@ -535,7 +535,9 @@ void on_session_change() {
     s.send_all = true;
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
 
 void reset() { st() = State{}; }
 

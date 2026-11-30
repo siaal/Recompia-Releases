@@ -21,6 +21,7 @@ T(CoopEntriesOne, "{0} 님이 도감 1개를 채웠습니다. 당신의 도감�
 T(CoopEntriesMany, "{0} 님이 도감 {1}개를 채웠습니다. 당신의 도감에도 있어요!")
 T(CoopHabitatsOne, "{0} 님이 서식지 1개를 찾았습니다. 당신의 목록에도 있어요!")
 T(CoopHabitatsMany, "{0} 님이 서식지 {1}개를 찾았습니다. 당신의 목록에도 있어요!")
+T(CoopSceneOnHost, "방금 한 행동의 장면은 {0} 님의 화면에서 재생돼요.")
 T(CoopBuyRetry, "동료의 구매를 아직 추가하지 못했습니다 (가방이 가득?). 곧 다시 시도합니다.")
 T(CoopBuyFailed, "동료의 구매를 추가하지 못했습니다.")
 T(CoopBought, "동료가 {0}을(를) 샀습니다. 당신도 받았어요!")

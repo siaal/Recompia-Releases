@@ -531,6 +531,7 @@ export default {
   'The shader files are being repacked. Wait for it to finish, or stop it in Settings.': 'File shader sedang dikemas ulang. Tunggu hingga selesai, atau hentikan di Pengaturan.',
   'The add-on content folder was not found, so add-on areas, creatures and shop items stay locked. Choose game files that include the add-ons on the Set up page.': 'Folder konten tambahan tidak ditemukan, sehingga area, makhluk, dan item toko tambahan tetap terkunci. Pilih file game yang menyertakan konten tambahan di halaman Siapkan.',
   'The add-on content folder was not found, so it now points at the add-ons in your chosen game files.': 'Folder konten tambahan tidak ditemukan, sehingga kini diarahkan ke konten tambahan di file game pilihan Anda.',
+  'The add-on content folder was not found, so it now points at the add-ons found next to your game files.': 'Folder konten tambahan tidak ditemukan, sehingga kini diarahkan ke konten tambahan yang ditemukan di samping file game Anda.',
   'The launcher settings folder is not known.': 'Folder pengaturan launcher tidak diketahui.',
   'That link cannot be opened from here.': 'Tautan itu tidak dapat dibuka dari sini.',
   'Could not open {1}: {2}': 'Tidak dapat membuka {1}: {2}',

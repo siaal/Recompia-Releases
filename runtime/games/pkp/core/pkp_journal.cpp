@@ -19,7 +19,7 @@ namespace {
 constexpr size_t kRing = 64;
 constexpr size_t kListLine = 1600;   // bytes of items per list line, under log.h's 2000-byte cut with the prefix and parts
 constexpr const char* kTags[] = {"j.session", "j.sync", "j.quest", "j.talk", "j.event", "j.role",
-                                 "j.item", "j.box", "j.travel", "j.discovery", "j.service", "j.interact"};
+                                 "j.item", "j.box", "j.travel", "j.discovery", "j.service", "j.interact", "j.tip"};
 static_assert(sizeof kTags / sizeof kTags[0] == static_cast<size_t>(Area::Count), "one tag per area");
 
 std::atomic<Who (*)()> g_who{nullptr};

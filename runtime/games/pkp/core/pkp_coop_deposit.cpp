@@ -48,7 +48,7 @@
 //     session -> the same as a refusal (the items stay; logged).
 //   - the save: the own store is CMNDAT, which a visitor writes only at its autosave, while the bag record is on disk within
 //     seconds. So after every screen close (items may have gone from the bag into the store) and after an accept's clear, the game
-//     save is asked for as the take-out asks it (takeout::owe_save): a quit in between can neither lose the items nor bring paid
+//     save is owed as for a take-out (savenow::owe, pkp_coop_savenow.cpp): a quit in between can neither lose the items nor bring paid
 //     ones back for longer than the save takes.
 //   - the stage: the authority's DepositState with no verdict (every kStateEvery and when its drop's stage changed) sets this
 //     member's drop at that cell to the authority's stage, while no use or ask of this member's is on it. The save's record follows
@@ -404,7 +404,7 @@ void use_tick(::Ctx* c) {
             return;
         case Use::Open:
             if (!guest::rd<uint8_t>(g + layout::kDropScreen)) {   // the close ran: the screen may have moved items into the own store
-                takeout::owe_save();
+                savenow::owe();
                 end_use(c, nullptr);
             }
             return;
@@ -467,7 +467,7 @@ void apply_answer(::Ctx* c, const Answer& v) {
                 guest::wr<uint8_t>(slot + kSlotCount, static_cast<uint8_t>(held - it.count));
             }
         }
-        takeout::owe_save();   // the paid items leave the saved store too
+        savenow::owe();   // the paid items leave the saved store too
         set_stage(c, a.lo, a.hi, v.stage);
         queue_scenes(c, a.stage);
         NXLOG_I(kTag, "Co-op deposit: the authority took this member's deposit (ask %llx): the drop is at stage %u, %u slots paid",

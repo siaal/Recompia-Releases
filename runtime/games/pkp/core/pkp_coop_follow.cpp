@@ -198,10 +198,10 @@ struct Players {
 };
 Players players(uint32_t index, uint16_t actor) {
     Players p;
-    const uint64_t pm = player_manager();
-    if (!guest::ok(pm + layout::kManagerPlayer, kPlayerSlots * 8)) return p;
-    for (uint64_t i = 0; i < kPlayerSlots; ++i) {
-        const uint64_t ch = guest::rd<uint64_t>(pm + layout::kManagerPlayer + i * 8);
+    uint64_t chars[kPlayerCharacters];
+    const size_t n = player_characters(chars);
+    for (size_t i = 0; i < n; ++i) {
+        const uint64_t ch = chars[i];
         if (!guest::ok(ch + kActorId, 2) || !guest::ok(ch + kNetIndex, 1)) continue;
         const uint16_t id = guest::rd<uint16_t>(ch + kActorId);
         const uint8_t net = guest::rd<uint8_t>(ch + kNetIndex);

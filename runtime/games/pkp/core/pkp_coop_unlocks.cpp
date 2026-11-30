@@ -48,8 +48,8 @@
 // quiet, with that line.
 // An area gate's door that is already loaded keeps its closed box until the next area load (0x7abe60 builds the open one from the
 // bit); its next press enters all the same (0x7b0c50 -> 0x7b0d80).
-// Each process reads its lists each frame and sends what grew, and every list every kAllEvery seconds and when it or another member
-// joins, through the authority.
+// Each process reads its lists each frame and sends what grew, and every list every kAllEvery seconds and when it joins and at a member's
+// pull, through the authority.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
@@ -278,16 +278,19 @@ void apply(::Ctx* c, uint64_t root) {
         const bool loud = l.loud && loud_ok;
         for (uint32_t id = 0; id < kIds && budget; ++id) {
             if (!ls.pending.test(id) || now - ls.at[id] < kSettle) continue;
-            if (loud && loud_done) break;   // one event a safe moment
+            const bool own = ls.origin[id] == link::self();   // the digest's keep after a load: quiet, and no player line
+            const bool loud_id = loud && !own;
+            if (loud_id && loud_done) break;   // one event a safe moment
             ls.pending.reset(id);
-            if (!set_entry(c, root, l, id, loud)) continue;
+            if (!set_entry(c, root, l, id, loud_id)) continue;
             --budget;
             if (s.have_seen) ls.seen.set(id);   // ours now: not sent back as a change
             const bool set_now = has(root, l, id);
-            NXLOG_I(kTag, "Co-op unlocks: %s %u from node %u set here%s%s", l.one, id, ls.origin[id], loud ? " (the game's event)" : "",
+            NXLOG_I(kTag, "Co-op unlocks: %s %u from node %u set here%s%s", l.one, id, ls.origin[id], loud_id ? " (the game's event)" : "",
                     set_now ? "" : ", the game did not set it");
-            if (!set_now) continue;
-            if (loud) {
+            if (!set_now || own) continue;
+            if (loud_id) {
+
                 loud_done = true;
                 notice::post(strings::fmt(base(), l.shared, notice::name_of(ls.origin[id])));
             } else {
@@ -318,7 +321,7 @@ void on_known_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     if (!root) return;
     size_t k = 0;
     while (k < kListCount && kLists[k].wire_id != list) ++k;
-    if (k == kListCount) return;   // a list of a newer build
+    if (k == kListCount) return;   // no such list
     const List& l = kLists[k];
     if (l.authority_only && origin != link::authority()) return;
     ListState& ls = s.lists[k];
@@ -353,7 +356,35 @@ void on_session_change() {
     s.batch_origin = -1;
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
+
+// The digest's repair (pkp_coop_digest.cpp): each entry waits in its list's queue as an UnlockKnown entry does, set kSettle seconds
+// later; a list taken only from the authority (the areas) takes none from anyone else. An entry of this process's own (origin self:
+// the keep after a load) is set quietly and has no player line, since nobody shared it.
+
+size_t repair(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t root = save_root();
+    if (!root || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        const uint32_t list = e.id >> 16, id = e.id & 0xffff;
+        size_t k = 0;
+        while (k < kListCount && kLists[k].wire_id != list) ++k;
+        if (k == kListCount || !e.value) continue;
+        const List& l = kLists[k];
+        if (l.authority_only && origin != link::authority()) continue;
+        ListState& ls = s.lists[k];
+        if (!shared(l, id) || has(root, l, id) || ls.pending.test(id)) continue;
+        ls.pending.set(id);
+        ls.origin[id] = static_cast<uint8_t>(origin);
+        ls.at[id] = qpc::seconds();
+        ++queued;
+    }
+    return queued;
+}
 
 void reset() { st() = State{}; }
 
@@ -365,16 +396,26 @@ bool building_built(uint32_t id) {
 
 }  // namespace nxrt::games::pkp::coop::unlocks
 
-// The digests' reader (pkp_coop_digest.cpp): every shared list's set ids, as (list << 16) | id.
+// The digests' readers (pkp_coop_digest.cpp): every shared list's set ids, as (list << 16) | id. The lists any member shares are
+// domain "unlocks" (union); the lists taken from the authority alone (the areas) are domain "areas" (from host): a member's own
+// visited areas, from its solo play, are never the group's, so they would keep a union domain differing for good.
 namespace nxrt::games::pkp::coop::digest {
 
-bool unlocks(Entries& out) {
+namespace {
+bool read_lists(Entries& out, bool authority_only) {
     const uint64_t root = coop::unlocks::save_root();
     if (!root) return false;
-    for (const coop::unlocks::List& l : coop::unlocks::kLists)
+    for (const coop::unlocks::List& l : coop::unlocks::kLists) {
+        if (l.authority_only != authority_only) continue;
         for (uint32_t id = l.first; id <= l.last; ++id)
             if (coop::unlocks::shared(l, id) && coop::unlocks::has(root, l, id)) out.push_back({static_cast<uint32_t>(l.wire_id) << 16 | id, 1});
+    }
     return true;
 }
+}  // namespace
+
+bool unlocks(Entries& out) { return read_lists(out, false); }
+
+bool areas(Entries& out) { return read_lists(out, true); }
 
 }  // namespace nxrt::games::pkp::coop::digest

@@ -31,9 +31,7 @@
 //   - a member's view of every listed challenge the host has done (+0xd 3 or 4, or in the host's ChallengesClaimed set: a goal the
 //     host claimed before this member joined may have had no goal update here) is its own: +0xc 4 when the ledger has it, else 3,
 //     every frame (the PC reads it while open). The host's own claim no longer pays the members;
-//   - the authority still sends the ids claimed in its save (ChallengesClaimed): members on older builds pay themselves from it (their
-//     ledger keeps that to once). This build only reads it as "the host has done it", so a challenge an older build paid stays
-//     claimed (its ledger has it), and one it did not is claimable here;
+//   - the authority sends the ids claimed in its save (ChallengesClaimed); a member reads it only as "the host has done it";
 //   - Cloud Island (stage 0x11) keeps its own challenges: nothing is sent, paid or changed there.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
@@ -57,7 +55,7 @@ constexpr uint8_t kViewFrom = 2;          // mirror +0xc below this (0 none, 1 o
                                           // except 0 on a goal the host claimed (no goal update came here)
 
 struct State {
-    // the authority (for members on older builds)
+    // the authority
     std::bitset<kIdMax + 1> sent;      // claimed at the last send
     bool send_all = true;
     double all_at = 0.0;
@@ -153,7 +151,7 @@ int on_claim_visitor(::Ctx* c) {
     return 0;
 }
 
-// Older builds pay from it; here it only says which challenges the host has done (a member claims its own).
+// It says which challenges the host has done (a member claims its own).
 void on_claimed_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     State& s = st();
     const uint16_t n = r.u16();
@@ -185,7 +183,10 @@ void on_session_change() {
     s.host_claimed.reset();
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+// Cloud Island sends nothing (in_play), so nothing is owed there.
+bool whole_due() { return st().send_all && in_play(); }
 
 void reset() { st() = State{}; }
 

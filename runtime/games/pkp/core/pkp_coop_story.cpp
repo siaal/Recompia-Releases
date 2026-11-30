@@ -16,8 +16,11 @@
 // setters and runs the quest's effect commands. In 2.0.1 the state setter has three callers, all inside those pump steps.
 // Whoever moves a quest on moves it on for everyone: every process shares its quests' states (the low byte of each quest word, save
 // root + layout::quest_word(id); the DLC ids 801..1000 have their own run, as the game keeps them), all of them when it joins a
-// session or another member does, then every state that rose since the last look.
-// A process behind a received state catches up through its own pump: it sets the quest's flag in its own state, the pump makes the
+// session (the authority also at a member's pull), then every state that rose since the last look.
+// A member does not step the story (slice 5): its pump, content matcher and stage-start contents arm are held
+// (pkp_coop_memberhold.cpp), and its quests move to the received states through pkp_coop_story_steps.cpp (target(): the effects a
+// member needs, then the state, written here by write_state). The catch-up below is the authority's.
+// An authority behind a received state catches up through its own pump: it sets the quest's flag in its own state, the pump makes the
 // step (state write, effects), and the next frame sets it again until the state is reached. So a step only one player could make (a
 // quest active for one of them, a condition met in one process: the grass built by another player, a talk started by another) is
 // still made on every process, with that process's own effects and rewards. Sharing flag sets instead (as before) lost every step
@@ -47,19 +50,23 @@
 //   0x538750() clear, and not GM+0x98 with the player manager's +0x30 vt+0x148 true): the rebuild runs only when that gate is open,
 //   and the lists are put back as they were if it left all three empty.
 // - Why a stalled quest is not listed (its stage, a prerequisite, a full list) is logged once per reason.
-// The safety net (StoryDigest): every kDigestEvery seconds the authority sends every member its whole story (every quest's state and
-// the ability bits). A member behind it catches up as above; a member ahead of it sends each quest it is ahead on again, once per
-// state (a rise lost on the way is sent once more; one the authority's pump cannot step yet is not sent every digest); ability bits
-// are merged both ways. Received states are taken only in the range a quest can have (2..4 shared, 0..4 in a digest). So two saves
-// that drifted apart for any reason are brought together within
-// seconds, and a member who joins late gets the abilities unlocked before it came.
+// The safety net (StoryDigest): every kDigestEvery seconds the authority sends every member its whole story (every quest's state). A
+// member behind it takes it as above (its steps); a member ahead of it keeps its own state (it shares none, pkp_coop_quests.cpp).
+// The quest states stay this share and are not a group record field: the record's apply raw-writes its fields into the authority's
+// own save at every load and at the group-state file's seed, and a quest state written there with no step run would skip the
+// steps' world effects on the authority (IMPL-5-members.md). Received states are taken only in the
+// range a quest can have (2..4 shared, 0..4 in a digest). So two saves that drifted apart for any reason are brought together within
+// seconds. The abilities the steps write are a field of the group record (pkp_coop_abilities.cpp), not of the digest.
 //
 // Effects. A quest step's effect commands go through 0x11b214(cmd), one command each (u8 kind at +0; kinds 1..0x39 act, any other
-// returns with nothing done). Every process runs them, since every process runs the pump. Personal kinds (the player's abilities,
-// bag, name, profile: 0x01 0x02 0x03 0x19 0x1e 0x1f 0x30), the quest music 0x07, the time of day (0x0a, and 0x09 for zone 0) and the
-// story kinds (quest flags and states: 0x04 0x14 0x15 0x27 0x29 0x2d) run on every process; every other kind changes the shared world,
-// which the game's own replication brings from the authority to the members, so on a member in the session it returns at once, as an
-// unknown kind does.
+// returns with nothing done). The authority runs every kind through its pump; a member runs the sets of the steps it takes
+// (pkp_coop_story_steps.cpp), and of those only the kinds a member needs (RE-Q9-Q10-pump.md section 6): the personal kinds 0x02
+// 0x03 0x1e 0x1f 0x30 (its own bytes, popups and the skill switch), the quest music 0x07, the time of day (0x0a, and 0x09 for zone 0)
+// and the story bytes 0x04 0x14 0x27 0x29. A replayed step (an older step than the quest's last, or any step before the member
+// caught up) leaves out the popup kinds whose bytes the union parts carry (0x02 moves, 0x03 recipes, 0x30 tips) and the music.
+// Every other kind returns at once on a member in the host's world, as an unknown kind does: the world kinds (the game's own
+// replication brings the authority's world), the abilities 0x01 / 0x19 and the stage flags 0x2d (group record fields; 0x2d writes
+// the running process's stage GM+0x18, not the quest's), and 0x15 (it closes another quest: states come from the authority).
 // 0x07 (0x1222d4): +4 nonzero plays BGM +2 through the BGM player *(main+0x3561910)+0x10 (0xf9774, +6 its flag), 0 stops it
 // (0xf99e0); both only play locally and keep the stage's music id in this process's m_contentsBGM (save root +0x4a36e0 + stage).
 // 0x0a and 0x09 zone 0 write only this process's clock override, CMNDAT bytes at save root +0x4a4402 (phase), +0x4a4403 (zone),
@@ -77,36 +84,19 @@
 // the release on the authority's time takes over (its kind 0x23 at the release, then from its resync once ability 18, granted by the
 // same step, lets it run). Replayed steps run them too: only quests 8, 9 and 17 have them, stepped in id order, so a member far behind
 // ends released, as the host is.
-// The music only for a live step: a step the catch-up replays (a process behind runs every old step through its own pump) plays no
-// music, so a member several quests behind neither hears each old step's music nor is left with an old quest's. A member makes every
-// step through the catch-up now (it moves no quest by itself, pkp_coop_quests.cpp), so the step that reaches the group's state of its
-// quest (the target is the state the step leads to) counts as live and plays; only a step with more of that quest's steps after it is
-// a replay.
+// The music only for a live step: a step replayed (the authority's catch-up runs every old step through its own pump; a member's
+// steps say which are replays, steps::live) plays no music, so a process several quests behind neither hears each old step's music
+// nor is left with an old quest's. On the authority the step that reaches the group's state of its quest (the target is the state
+// the step leads to) counts as live and plays; only a step with more of that quest's steps after it is a replay.
 // The music a member is left with is the authority's, though: a muted step can be the one that ends an earlier step's music
 // (Kyogre's: quest 122's close plays track 117, quest 61's start plays 119, quest 110's start stops it), and a member that saved
 // while the wrong track played keeps it in its save (m_contentsBGM is CMNDAT, read when the area starts). So the authority sends
 // its area's m_contentsBGM with every digest (AreaMusic), and a member in the same area whose own differs plays or stops it with
 // 0x1222d4's own calls (0xf9774 / 0xf99e0, which also write m_contentsBGM) once no quest music step has run here for kMusicSettle.
 //
-// Abilities (unlocks such as the creature list and its menu entries). The bits live at save root + 0x4a26a8 (id 1..0xf9: byte id >> 3, bit
-// id & 7) and have four writers: the quest effects 0x01 (0x121bb8) and 0x19 (0x1227fc), event command 0x10c0d0 and script command
-// 0x12c35c (the creature list talk sets ids 17 and 76 through one of the latter two). So the bits themselves are
-// watched, not a writer: once a frame in the session, every bit that turned on here since the last look is shared as an effect 0x19
-// "set" command, and a receiver whose bit is off runs 0x1227fc with it. The first look in a session only takes the baseline; what a
-// member had before joining reaches the others through the digest (below), which merges the bits both ways.
-// Some steps take an ability away (quest 664's effect 0x19 clears 99): 0x1227fc with its +4 value 0 and the story-line step action
-// 0x10c0d0 (record *(x1 + 8)) with its +6 value 0 clear the bit. The union above would bring such a bit back from any process that
-// still has it, so a cleared id is kept in a set for the co-op run (entry hooks on both clears, in a session only), shared
-// (AbilityCleared) and cleared on every member, and never shared or applied again: not as a bit that turned on, not by the digest's
-// merge (a member that still has it clears it instead), not from an ability command. The set is sent again whole when this process
-// joins or another member does. A later step can give it back (quest 680 sets 99 again): a set the game makes here (0x1227fc with
-// +4 nonzero, 0x10c0d0 with +6 nonzero, a slot of effect 0x01 at the dispatcher) takes the id out of this process's set; co-op's own
-// applies never set an id in the set, so every set those hooks see is the game's. Every process runs that step through its own pump
-// (the catch-up), so each takes the id out of its own set. A clear the catch-up replays (a process behind runs quest 664 long after
-// the others passed 680) is not kept or shared: only a live one is. The set lives in memory only and only for the session (emptied
-// when this process joins or leaves one); the event command 0x12c35c (value 2 clears) is not watched.
-// The game's ability check 0x113f10 makes a visitor read some abilities from the host's join-time record instead of these bits; on a
-// co-op member it reads its own (on_ability_check), so the group's abilities count there as they do offline.
+// Abilities (the bits at save root + 0x4a26a8 that effects 0x01 and 0x19 write) are a group record field (pkp_coop_abilities.cpp):
+// a member does not run those kinds, so an old clear a member steps late (quest 664 after the group passed 680) takes nothing from
+// the group.
 //
 // Wild appearances. A wild creature that comes to a habitat once (Bulbasaur to the first tall grass after Squirtle: quest 7 waits
 // for it to move in, then its close removes the entry with effect 0x33) is armed in m_sEventPopWildPokemon (stage data +0x972ba0,
@@ -142,7 +132,8 @@ constexpr uint64_t kSpectatorReg = 3, kSpecialReg = 4, kPatternReg = 13;
 constexpr uint64_t kAuthorityPattern = 0x7fffffffull;   // bits 0..30: the offline single player's permissions, story on
 constexpr uint64_t kMemberPattern = 0x7f7fffffull;      // the same without bit 23: no shop visitor lock
 
-constexpr uint64_t kStory = 0x4a26a0, kAbilities = layout::kSaveAbilities;         // save root +
+constexpr uint64_t kStory = 0x4a26a0;   // save root +: m_story S
+constexpr uint64_t kStoryRead = 0x28;   // the bytes from kStory the game's functions given story() may reach (S's head, to 0x4a26c8)
 constexpr uint64_t kFlagOf = 0x5d86e4;   // (S, id); set through quests::set_flag (0x5d8774); the state is read from the quest words
 constexpr uint64_t kPumpStateWrites[] = {0x11bcc0, 0x11bda8, 0x11c00c};             // return sites of the state setter's callers
 constexpr uint32_t kQuestMax = layout::kQuestWordCount;   // ids 1..1000; word of id at save root + layout::quest_word(id), state in its low byte
@@ -156,6 +147,11 @@ constexpr uint64_t kListAEntry = 8, kListATimer = 4;   // A's entry {u32 id (low
 constexpr uint32_t kListCap = 0x28;
 constexpr uint64_t kPrereqOf = 0x114e40, kUnlockFollowUps = 0x11c220;
 constexpr uint64_t kClearLists = 0x11933c, kListStage = 0x119640, kStoryBusy = 0x1186ec;
+// The stage start's contents arm 0x11a2c0(QL) (its only caller is 0xb2920's tail): for each quest of list B (state 3 here), the
+// quest's content (0x11a920) is armed fresh (0x11c4a0(SC, cid, 0)) unless a saved record slot or an active entry already holds it,
+// so it can be called again. The cancel 0x11c3a0(QL, id): the quest's content entry is cancelled (0x11ca60) and its talk records
+// cleared (0x3ad540); nothing happens for a content with no entry (RE-Q2d-Q4-Q11.md, Q2d).
+constexpr uint64_t kContentsArm = 0x11a2c0, kContentsCancel = 0x11c3a0;
 constexpr unsigned kPrereqs = 5;
 constexpr unsigned kPrereqDepth = 4;     // prerequisites of prerequisites looked through, at most
 constexpr double kRebuildGap = 60.0;     // the stage start's list rebuild, at most once per this many seconds
@@ -164,21 +160,21 @@ constexpr uint64_t kGmStory = 0x8c, kGmLinkWait = 0x98, kPlayerMgr = 0x3561928, 
 constexpr uint64_t kStoryOff = 0x538750;
 constexpr uint32_t kFirstTalk = 2;   // a new world: quest 1 closes on entering the first room, quest 2 at the first talk (run P0RE-2)
 
-constexpr uint8_t kEveryProcessEffects[] = {0x01, 0x02, 0x03, 0x19, 0x1e, 0x1f, 0x30,    // personal
-                                            0x07,                                         // quest music (local)
-                                            0x0a,                                         // time of day (own clock override)
-                                            0x04, 0x14, 0x15, 0x27, 0x29, 0x2d};   // story
+constexpr uint8_t kMemberEffects[] = {0x02, 0x03, 0x1e, 0x1f, 0x30,   // personal
+                                      0x07,                           // quest music (local)
+                                      0x0a,                           // time of day (own clock override)
+                                      0x04, 0x14, 0x27, 0x29};        // story bytes
+constexpr uint8_t kReplaySkipped[] = {0x02, 0x03, 0x30, 0x07};   // a replayed step: popups whose bytes the union parts carry, the music
 constexpr uint8_t kQuestMusicEffect = 0x07, kTimeZoneEffect = 0x09;   // 0x09 runs on a member for zone 0 (u8 +2) only
+constexpr uint64_t kSetState = 0x5d865c;   // (S, id, state): the state setter the pump's steps call
+constexpr uint64_t kRunSet = 0x11c0a4;     // (QL, id, set: 1 A at the close, 0 B at the complete): a step's effect commands
 constexpr uint64_t kAreaMusic = 0x4a36e0;              // save root + stage: m_contentsBGM, the area's quest music (0: none)
 constexpr uint64_t kBgmPlayer = 0x3561910, kBgmPlayerObj = 0x10;   // 0x1222d4's music player: *(main + kBgmPlayer) + kBgmPlayerObj
 constexpr uint64_t kBgmPlay = 0xf9774, kBgmStop = 0xf99e0;          // (player, track u8, flag) / (player), as 0x1222d4 calls them
 constexpr double kMusicSettle = 3.0;   // a member takes the authority's music once no quest music step ran here for this long
 constexpr uint8_t kEffectFirst = 0x01, kEffectLast = 0x39;
 
-constexpr uint8_t kAbilitySet = 0x01, kAbilityToggle = 0x19;
-constexpr uint64_t kAbilitySetFn = 0x121bb8, kAbilityToggleFn = 0x1227fc;
-constexpr unsigned kAbilitySlots = 8;   // command 0x01: u16 ids at +2, +4, .. +0x10
-constexpr unsigned kAbilityBytes = wire::kAbilityBytes;
+
 constexpr double kDigestEvery = 5.0;                 // the authority's whole story to every member
 constexpr double kStall = 1.0, kStallSkip = 5.0, kStallSkipMax = 120.0;   // a catch-up flag the pump leaves: passed over
 constexpr double kNoticeGap = 4.0;                   // at most one "moved the story on" line per this many seconds
@@ -187,22 +183,11 @@ constexpr uint64_t kWildPopEffectFn = 0x123008;   // effect 0x33's handler: the 
 constexpr uint8_t kWildPopEffect = 0x33;
 constexpr size_t kWildPopQueue = 16;   // a member's appearances waiting for the channel
 
-// The abilities a line names (pkp_strings_table.h); any other is "something new".
-struct AbilityName {
-    uint16_t id;
-    strings::Str name;
-};
-constexpr AbilityName kAbilityNames[] = {{17, strings::Str::CoopAbilityCreatureList}, {76, strings::Str::CoopAbilityCreatureList},
-                                         {10, strings::Str::CoopAbilityWater}, {55, strings::Str::CoopAbilityWater},
-                                         {101, strings::Str::CoopAbilityWater}};
-
 struct State {
     uint8_t sent[kQuestMax] = {};      // per quest (id - 1): the state last shared from here
     uint8_t target[kQuestMax] = {};    // per quest: the highest state another member has, which this process catches up to
     uint8_t logged[kQuestMax] = {};    // per quest: the target the catch-up was last logged for
-    uint8_t resent[kQuestMax] = {};    // per quest: the state sent again because a digest showed the authority behind it; each state
-                                       // is sent again once, so a quest the authority cannot step does not resend every digest
-    bool send_all = true;              // the next look shares every started quest (joined, or another member joined)
+    bool send_all = true;              // the next look shares every started quest (joined, or a member pulled)
     double stall_until[kQuestMax] = {};   // per quest: passed over by the catch-up until then
     uint8_t stalls[kQuestMax] = {};       // per quest: how often the pump left its flag (the skip doubles each time)
     uint16_t prereq[kQuestMax][kPrereqs] = {};   // per quest: its prerequisites (0x114e40), once read
@@ -215,12 +200,11 @@ struct State {
     uint8_t stepping_state = 0;
     double stepping_since = 0.0;
     double digest_at = 0.0, story_line_at = -1e9;
-    std::string last_ability_line;
     bool logged_state = false;
-    bool logged_check = false;               // the ability check's first member answer was logged
-    alignas(8) uint8_t command[0x20] = {};   // a received ability command, guest-readable
-    uint8_t seen[kAbilityBytes] = {};        // the ability bits at the last look; a bit on now and off here turned on since
-    bool have_seen = false;                  // false until the first look of a session (the baseline)
+    uint8_t entry_states[kQuestMax] = {};    // the quest states at the start of this area entry's hook (entry_mark)
+    bool entry_marked = false;
+    bool own_write = false;                  // write_state's setter call runs (a member's step: not a stray write)
+    bool digest_taken = false;               // a StoryDigest (the authority's whole story) was taken this session
     struct WildPop {
         uint16_t habitat, creature;
         int16_t delay;
@@ -228,9 +212,6 @@ struct State {
     };
     std::vector<WildPop> wild_pops;          // a member's appearances not sent yet (the channel was not up)
     alignas(8) uint8_t pop_command[wire::kEffectSize] = {};   // a received appearance as an effect 0x33 command, guest-readable
-    uint8_t cleared[kAbilityBytes] = {};     // the abilities a step took away in this co-op run (bit per id): never given back
-    std::vector<uint8_t> cleared_new;        // cleared here and not sent yet
-    bool cleared_send_all = false;           // the next send is the whole set (joined, or another member joined)
     double music_at = -1e9;                  // the last quest music step (0x07) seen here, run or muted
     uint8_t music_flag[256] = {};            // the authority: per area, the play flag of the last 0x07 seen there (+1; 0 = none)
     struct Music {                           // a member: the authority's area music, as its last AreaMusic said
@@ -246,7 +227,7 @@ State& st() {
 
 uint64_t save_root() {
     const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
-    return guest::ok(r, kAbilities + kAbilityBytes) ? r : 0;
+    return guest::ok(r, kStory + kStoryRead) ? r : 0;
 }
 uint64_t story() {
     const uint64_t r = save_root();
@@ -264,30 +245,7 @@ uint8_t state_at(uint64_t words, uint32_t i) { return static_cast<uint8_t>(guest
 
 bool quest_flag(::Ctx* c, uint64_t s, uint32_t id) { return guest::call(c, base() + kFlagOf, s, id) & 1; }
 
-bool ability_id(uint16_t v) { return static_cast<uint8_t>(v - 1) < 0xf9; }
-bool ability_cleared(uint16_t v) { return st().cleared[(v & 0xff) >> 3] & (1u << (v & 7)); }
-// Puts the id in the cleared set; true when it was not in it yet.
-bool mark_cleared(uint16_t v) {
-    uint8_t& byte = st().cleared[(v & 0xff) >> 3];
-    const uint8_t bit = static_cast<uint8_t>(1u << (v & 7));
-    if (byte & bit) return false;
-    byte |= bit;
-    return true;
-}
-bool ability_on(uint64_t root, uint16_t v) {
-    return guest::rd<uint8_t>(root + kAbilities + ((v & 0xff) >> 3)) & (1u << (v & 7));
-}
-// The command would change an ability bit on this process.
-bool ability_changes(uint64_t root, const uint8_t* cmd) {
-    uint16_t v[kAbilitySlots];
-    std::memcpy(v, cmd + 2, sizeof v);
-    if (cmd[0] == kAbilityToggle) return ability_id(v[0]) && ability_on(root, v[0]) != (v[1] != 0);
-    for (uint16_t id : v)
-        if (ability_id(id) && !ability_on(root, id)) return true;
-    return false;
-}
-
-// Shares the quests whose state rose here since the last look (every started one after a join), as (u16 id, u8 state) pairs.
+// Shares the quests whose state rose here since the last look (every started one after a join or a pull), as (u16 id, u8 state) pairs.
 void share_states() {
     if (quests::member_rules()) return;   // a member's quests move only on the authority's states (pkp_coop_quests.cpp)
     State& s = st();
@@ -308,12 +266,11 @@ void share_states() {
         pairs.push_back(state);
         ++n;
         if (!all)
-            NXLOG_I(kTag, "Co-op story: quest %u %s state %u here, shared", id, s.resent[i] == state ? "still ahead of the authority at" : "reached",
-                    state);
+            NXLOG_I(kTag, "Co-op story: quest %u reached state %u here, shared", id, state);
     }
     if (!n) return;
     link::share(wire::Type::StoryStates, wire::Writer(link::self()).u16(n).bytes(pairs.data(), pairs.size()).take());
-    if (all) NXLOG_I(kTag, "Co-op story: the states of %u started quests shared (a join)", static_cast<unsigned>(n));
+    if (all) NXLOG_I(kTag, "Co-op story: the states of %u started quests shared (the whole state)", static_cast<unsigned>(n));
 }
 
 // The game's own session is up, and on a member it is in the host's world: the condition the world effects' skip uses too.
@@ -448,6 +405,44 @@ bool stage_listing_open(::Ctx* c) {
     return !(guest::call(c, guest::rd<uint64_t>(vt + kPmBusySlot), obj) & 1);
 }
 
+// The stage start's own list rebuild: 0x11933c clears the four lists, 0x119640(QL, this area) lists again (the caller checked its
+// gate, stage_listing_open). When it left all three lists empty that had something, the lists are put back as they were (returns
+// false).
+// 0x119640 starts every quest it puts in A with timer 0: a quest that was in A already keeps the timer it had (the catch-up runs on
+// the host too, so every started quest's wait would start over otherwise).
+bool rebuild_lists(::Ctx* c, uint64_t ql) {
+    uint8_t saved[kListsSize];
+    std::memcpy(saved, reinterpret_cast<const void*>(ql), sizeof saved);
+    const uint32_t before = list_counts(ql);
+    guest::call(c, base() + kClearLists, ql);
+    guest::call(c, base() + kListStage, ql, area_stage());
+    if (before && !list_counts(ql)) {
+        std::memcpy(reinterpret_cast<void*>(ql), saved, sizeof saved);
+        return false;
+    }
+    uint32_t old_a = 0;
+    std::memcpy(&old_a, saved + kListA, sizeof old_a);
+    old_a = std::min(old_a, kListCap);
+    const uint32_t new_a = std::min(guest::rd<uint32_t>(ql + kListA), kListCap);
+    unsigned kept = 0;
+    for (uint32_t k = 0; k < new_a; ++k) {
+        const uint64_t entry = ql + kListAEntries + k * kListAEntry;
+        const uint16_t quest = static_cast<uint16_t>(guest::rd<uint32_t>(entry));
+        for (uint32_t j = 0; j < old_a; ++j) {
+            uint32_t old_id = 0;
+            float timer = 0.0f;
+            std::memcpy(&old_id, saved + kListAEntries + j * kListAEntry, sizeof old_id);
+            if (static_cast<uint16_t>(old_id) != quest) continue;
+            std::memcpy(&timer, saved + kListAEntries + j * kListAEntry + kListATimer, sizeof timer);
+            guest::wr<float>(entry + kListATimer, timer);
+            ++kept;
+            break;
+        }
+    }
+    if (kept) NXLOG_I(kTag, "Co-op story: %u started quests kept their timers through the rebuild", kept);
+    return true;
+}
+
 // A stalled quest whose stage is this area's and whose prerequisites are all closed, but which is in no list: put in the list as the
 // game does (0x11c220 for each closed prerequisite; the stage start's rebuild when that does not do it). Only when the pump could
 // run now. True when it is listed afterwards.
@@ -472,39 +467,11 @@ bool list_quest(::Ctx* c, uint64_t words, uint64_t ql, uint32_t i, uint8_t state
     if (now - s.rebuilt_at < kRebuildGap || s.rebuilt_for[i] == state || !stage_listing_open(c)) return false;
     s.rebuilt_at = now;
     s.rebuilt_for[i] = state;
-    uint8_t saved[kListsSize];
-    std::memcpy(saved, reinterpret_cast<const void*>(ql), sizeof saved);
-    const uint32_t before = list_counts(ql);
-    guest::call(c, base() + kClearLists, ql);
-    guest::call(c, base() + kListStage, ql, area_stage());
-    if (before && !list_counts(ql)) {   // 0x119640 listed nothing after all: the lists as they were
-        std::memcpy(reinterpret_cast<void*>(ql), saved, sizeof saved);
+    if (!rebuild_lists(c, ql)) {
         NXLOG_W(kTag, "Co-op story: the quest list rebuild for quest %u listed nothing; the lists were put back", id);
         return false;
     }
-    // 0x119640 starts every quest it puts in A with timer 0: a quest that was in A already keeps the timer it had (the catch-up runs
-    // on the host too, so every started quest's wait would start over otherwise).
-    uint32_t old_a = 0;
-    std::memcpy(&old_a, saved + kListA, sizeof old_a);
-    old_a = std::min(old_a, kListCap);
-    const uint32_t new_a = std::min(guest::rd<uint32_t>(ql + kListA), kListCap);
-    unsigned kept = 0;
-    for (uint32_t k = 0; k < new_a; ++k) {
-        const uint64_t entry = ql + kListAEntries + k * kListAEntry;
-        const uint16_t quest = static_cast<uint16_t>(guest::rd<uint32_t>(entry));
-        for (uint32_t j = 0; j < old_a; ++j) {
-            uint32_t old_id = 0;
-            float timer = 0.0f;
-            std::memcpy(&old_id, saved + kListAEntries + j * kListAEntry, sizeof old_id);
-            if (static_cast<uint16_t>(old_id) != quest) continue;
-            std::memcpy(&timer, saved + kListAEntries + j * kListAEntry + kListATimer, sizeof timer);
-            guest::wr<float>(entry + kListATimer, timer);
-            ++kept;
-            break;
-        }
-    }
     const bool ok = listed(ql, id, state);
-    if (kept) NXLOG_I(kTag, "Co-op story: %u started quests kept their timers through the rebuild", kept);
     NXLOG_W(kTag, "Co-op story: this area's quest lists rebuilt as at a stage start, for quest %u at state %u: %s", id, state,
             ok ? "listed now" : "still not listed");
     return ok;
@@ -531,11 +498,12 @@ void retry_on_prereq_close(::Ctx* c, uint64_t words, double now) {
 }
 
 // Moves the lowest quest that is behind another member's state one pump step on (its flag set in this process's own state), and
-// waits for the pump to make that step before it flags another.
+// waits for the pump to make that step before it flags another. Not on a member: its pump is held, its steps are its own path
+// (pkp_coop_story_steps.cpp).
 void catch_up(::Ctx* c) {
     State& s = st();
     const uint64_t words = quest_words(), story_obj = story();
-    if (!words || !story_obj || !story_shared_here()) return;
+    if (!words || !story_obj || !story_shared_here() || quests::member_rules()) return;
     const double now = qpc::seconds();
     retry_on_prereq_close(c, words, now);
     for (uint32_t q = 0; q < kQuestMax; ++q) {
@@ -594,142 +562,8 @@ void send_digest() {
     link::to_members(wire::Type::StoryDigest, wire::Writer(link::self())
                                                   .u16(static_cast<uint16_t>(kQuestMax))
                                                   .bytes(states, kQuestMax)
-                                                  .bytes(reinterpret_cast<const uint8_t*>(root + kAbilities), kAbilityBytes)
                                                   .take());
     send_music();
-}
-
-const char* ability_name(uint16_t id) {
-    for (const AbilityName& a : kAbilityNames)
-        if (a.id == id) return strings::get(base(), a.name);
-    return nullptr;
-}
-
-// A line naming what another member's player unlocked; the same line twice in a row (the creature list is two ids) is said once.
-void ability_line(uint8_t origin, uint16_t id) {
-    State& s = st();
-    const char* name = ability_name(id);
-    const std::string who = notice::name_of(origin);
-    const std::string text = name ? strings::fmt(base(), strings::Str::CoopAbilityNamed, who, name)
-                                  : strings::fmt(base(), strings::Str::CoopAbilityNew, who);
-    if (text == s.last_ability_line) return;
-    s.last_ability_line = text;
-    notice::post(text);
-}
-
-// The ability bit applied here as received, through the quest effect 0x19 (set): marked seen, so it is not sent back.
-void apply_ability(::Ctx* c, uint64_t root, uint16_t id) {
-    State& s = st();
-    std::memset(s.command, 0, sizeof s.command);
-    s.command[0] = kAbilityToggle;
-    const uint16_t args[2] = {id, 1};
-    std::memcpy(s.command + 2, args, sizeof args);
-    guest::call(c, base() + kAbilityToggleFn, reinterpret_cast<uint64_t>(s.command));
-    if (s.have_seen && ability_on(root, id)) s.seen[(id & 0xff) >> 3] |= static_cast<uint8_t>(1u << (id & 7));
-}
-
-// The ability bit cleared here through the quest effect 0x19 (+4 value 0), as the step that took it away did. The id is already in
-// the set, so the clear hook does not take it for a new one.
-void clear_ability(::Ctx* c, uint16_t id) {
-    State& s = st();
-    std::memset(s.command, 0, sizeof s.command);
-    s.command[0] = kAbilityToggle;
-    const uint16_t args[2] = {id, 0};
-    std::memcpy(s.command + 2, args, sizeof args);
-    guest::call(c, base() + kAbilityToggleFn, reinterpret_cast<uint64_t>(s.command));
-}
-
-// A pump step the catch-up is replaying here: a quest whose flag is set and whose state is still below another member's. The pump runs
-// a step's effects before it writes the state and clears the flag (0x11bd3c, and 0x11b600's close path), so while such a step runs
-// the quest is still behind here: every other member made that step already, and is past what it did. Every catch-up step counts,
-// the group's latest too (unlike catch_up_step, the music's test): a member steps only through the catch-up, and the authority,
-// whose step is the live one, keeps and shares that clear itself (members share no states, so it replays nothing). A member one step
-// behind on quest 664 may be in a group long past 680, which gave the ability back; keeping that clear would take it from all.
-bool replaying(::Ctx* c) {
-    const State& s = st();
-    const uint64_t words = quest_words(), story_obj = story();
-    if (!words || !story_obj) return false;
-    for (uint32_t i = 0; i < kQuestMax; ++i)
-        if (s.target[i] > state_at(words, i) && quest_flag(c, story_obj, i + 1)) return true;
-    return false;
-}
-
-// A clear seen at one of the two clear paths (raw: the id as the command holds it; the game uses its low byte). Only a live clear is
-// kept and shared: one a catch-up replays (an old step, quest 664 on a process still behind) is a step the others made long ago,
-// and a later step (quest 680) may have given the id back for them; sharing it would take the ability from the whole group.
-void note_clear(::Ctx* c, uint16_t raw, const char* by) {
-    const uint16_t id = raw & 0xff;
-    if (!ability_id(id) || ability_cleared(id)) return;
-    if (replaying(c)) {
-        NXLOG_I(kTag, "Co-op story: ability %u cleared here (%s) by a step the catch-up replays; not shared", id, by);
-        return;
-    }
-    mark_cleared(id);
-    st().cleared_new.push_back(static_cast<uint8_t>(id));
-    NXLOG_I(kTag, "Co-op story: ability %u cleared here (%s); it stays off for the group", id, by);
-}
-
-// A set the game made here of an id in the set (a later step gives it back): out of the set, so it is shared and merged again.
-void note_grant(uint16_t raw, const char* by) {
-    State& s = st();
-    const uint16_t id = raw & 0xff;
-    if (!ability_id(id) || !ability_cleared(id)) return;
-    s.cleared[id >> 3] &= static_cast<uint8_t>(~(1u << (id & 7)));
-    s.cleared_new.erase(std::remove(s.cleared_new.begin(), s.cleared_new.end(), static_cast<uint8_t>(id)), s.cleared_new.end());
-    NXLOG_I(kTag, "Co-op story: ability %u given back here (%s); shared again", id, by);
-}
-
-// The ids cleared here since the last send (the whole set after a join), once the channel can carry them.
-void send_cleared() {
-    State& s = st();
-    if (!link::in_session()) return;
-    std::vector<uint8_t> ids;
-    if (s.cleared_send_all) {
-        for (uint16_t id = 1; id <= 0xf9; ++id)
-            if (ability_cleared(id)) ids.push_back(static_cast<uint8_t>(id));
-    } else {
-        ids = s.cleared_new;
-    }
-    if (ids.empty()) {
-        s.cleared_send_all = false;
-        return;
-    }
-    if (!link::share(wire::Type::AbilityCleared,
-                     wire::Writer(link::self()).u16(static_cast<uint16_t>(ids.size())).bytes(ids.data(), ids.size()).take()))
-        return;   // kept for the next frame
-    s.cleared_new.clear();
-    s.cleared_send_all = false;
-}
-
-void share_ability(uint16_t id) {
-    uint8_t cmd[wire::kEffectSize] = {kAbilityToggle};
-    const uint16_t args[2] = {id, 1};
-    std::memcpy(cmd + 2, args, sizeof args);
-    link::share(wire::Type::Ability, wire::Writer(link::self()).bytes(cmd, sizeof cmd).take());
-}
-
-// Shares every ability bit that turned on here since the last look, as an effect 0x19 "set" command (u16 id at +2, u16 1 at +4).
-void share_new_abilities() {
-    State& s = st();
-    const uint64_t root = save_root();
-    if (!root || !link::in_session()) return;
-    uint8_t now[kAbilityBytes];
-    std::memcpy(now, reinterpret_cast<const void*>(root + kAbilities), sizeof now);
-    if (!s.have_seen) {
-        std::memcpy(s.seen, now, sizeof now);
-        s.have_seen = true;
-        return;
-    }
-    for (unsigned byte = 0; byte < kAbilityBytes; ++byte) {
-        const uint8_t turned_on = now[byte] & ~s.seen[byte];
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            const uint16_t id = static_cast<uint16_t>(byte * 8 + bit);
-            if (!(turned_on & (1u << bit)) || !ability_id(id) || ability_cleared(id)) continue;
-            share_ability(id);
-            NXLOG_I(kTag, "Co-op story: ability %u turned on here, shared", id);
-        }
-    }
-    std::memcpy(s.seen, now, sizeof now);
 }
 
 }  // namespace
@@ -748,6 +582,7 @@ int on_mask_pattern(::Ctx* c) {
 int on_quest_state(::Ctx* c) {
     State& s = st();
     const uint64_t from = c->x[30] - base();
+    if (s.own_write) return 0;   // a member's step (write_state)
     for (uint64_t site : kPumpStateWrites)
         if (from == site) return 0;
     if (!s.logged_state && c->x[0] == story()) {
@@ -782,10 +617,10 @@ namespace {
 // A pump step the catch-up replays here, for the quest music: a quest whose flag is set and whose state is more
 // than one step below another member's. The pump runs a step's effects before it writes the state and clears the flag (0x11bd3c,
 // and 0x11b600's close path), so while such a step runs the quest is still at the state the step starts from. A step to the group's
-// state of the quest (target == state + 1) is the group's latest: on a member it is the live step (members step only through the
-// catch-up), and it plays. The quest the catch-up is stepping decides; a quest passed over earlier keeps its flag, and is looked at
-// only when the stepping one is not being stepped (no flag, or moved on), so one stalled quest far behind does not mute every live
-// step. The ability clears keep their own, stricter test (replaying()).
+// state of the quest (target == state + 1) is the group's latest: it is the live step, and it plays (the authority's catch-up only:
+// a member's steps say it themselves, steps::live). The quest the catch-up is stepping decides; a quest passed over earlier keeps
+// its flag, and is looked at only when the stepping one is not being stepped (no flag, or moved on), so one stalled quest far behind
+// does not mute every live step.
 bool catch_up_step(::Ctx* c) {
     const State& s = st();
     const uint64_t words = quest_words(), story_obj = story();
@@ -852,33 +687,41 @@ int on_quest_effect(::Ctx* c) {
     if (!guest::ok(c->x[0], 1)) return 0;
     const uint8_t kind = guest::rd<uint8_t>(c->x[0]);
     if (kind < kEffectFirst || kind > kEffectLast) return 0;
-    if (kind == kAbilitySet && link::in_session() && guest::ok(c->x[0], 2 + kAbilitySlots * 2))
-        for (unsigned k = 0; k < kAbilitySlots; ++k) note_grant(guest::rd<uint16_t>(c->x[0] + 2 + k * 2), "quest effect 0x01");
+
     const bool member = role() == CoopRole::Visit && (session_bits() & layout::kSessionVisitor);
     if (kind == kQuestMusicEffect) {
         st().music_at = qpc::seconds();
         if (guest::ok(c->x[0], 8)) st().music_flag[area_stage()] = guest::rd<uint16_t>(c->x[0] + 6) ? 2 : 1;
     }
-    if (kind == kQuestMusicEffect && link::in_session() && catch_up_step(c)) {
-        NXLOG_I(kTag, "Co-op story: effect 0x07 of a step the catch-up replays; its music not played here");
-        journal::Rec(journal::Area::Quest, "effect-decision").in("kind=0x07").out("skipped: a step the catch-up replays (old music)");
-        return 1;
-    }
-    bool every_process = false;
-    for (uint8_t every : kEveryProcessEffects) every_process |= kind == every;
-    every_process |= kind == kTimeZoneEffect && guest::ok(c->x[0], 3) && guest::rd<uint8_t>(c->x[0] + 2) == 0;
-    if (!member || every_process) {
+    if (!member) {
+        if (kind == kQuestMusicEffect && link::in_session() && catch_up_step(c)) {
+            NXLOG_I(kTag, "Co-op story: effect 0x07 of a step the catch-up replays; its music not played here");
+            journal::Rec(journal::Area::Quest, "effect-decision").in("kind=0x07").out("skipped: a step the catch-up replays (old music)");
+            return 1;
+        }
         if (link::in_session()) {
             NXLOG_I(kTag, "Co-op story: effect 0x%02x run here", kind);
-            journal::Rec(journal::Area::Quest, "effect-decision")
-                .in("kind=0x%02x member=%u", kind, member ? 1u : 0u)
-                .out("run here: %s",
-                     member ? "a personal, music, time of day or story kind (every process)" : "the authority runs every kind");
+            journal::Rec(journal::Area::Quest, "effect-decision").in("kind=0x%02x member=0", kind).out("run here: the authority runs every kind");
         }
         return 0;
     }
-    NXLOG_I(kTag, "Co-op story: world effect 0x%02x left to the authority", kind);
-    journal::Rec(journal::Area::Quest, "effect-decision").in("kind=0x%02x member=1", kind).out("skipped: a world effect, the authority's");
+    const bool replay = steps::running() && !steps::live();
+    bool needed = kind == kTimeZoneEffect && guest::ok(c->x[0], 3) && guest::rd<uint8_t>(c->x[0] + 2) == 0;
+    for (uint8_t k : kMemberEffects) needed |= kind == k;
+    bool replay_skip = false;
+    for (uint8_t k : kReplaySkipped) replay_skip |= replay && kind == k;
+    if (needed && !replay_skip) {
+        NXLOG_I(kTag, "Co-op story: effect 0x%02x run here", kind);
+        journal::Rec(journal::Area::Quest, "effect-decision")
+            .in("kind=0x%02x member=1 step=%s", kind, !steps::running() ? "none" : replay ? "replay" : "live")
+            .out("run here: a personal, music, time of day or story kind a member needs");
+        return 0;
+    }
+    NXLOG_I(kTag, "Co-op story: effect 0x%02x not run here%s", kind, replay_skip ? " (a replayed step)" : ", left to the authority");
+    journal::Rec(journal::Area::Quest, "effect-decision")
+        .in("kind=0x%02x member=1 step=%s", kind, !steps::running() ? "none" : replay ? "replay" : "live")
+        .out("%s", replay_skip ? "skipped: a replayed step's popup or music (the union parts carry its bytes)"
+                               : "skipped: a world kind, a group record field or another quest's close: the authority's");
     return 1;   // x0 is still the command, as on the game's own "nothing to do" return
 }
 
@@ -899,44 +742,6 @@ int on_town_action(::Ctx* c) {
     }
     c->x[0] = 1;   // the game's own return (every path returns 1): the line steps on as before
     return 1;
-}
-
-int on_ability_effect(::Ctx* c) {
-    // A clear (+4 value 0) or a set is noted; the effect itself runs as the game has it.
-    if (!link::in_session() || !guest::ok(c->x[0], 6)) return 0;
-    if (guest::rd<uint16_t>(c->x[0] + 4) == 0) note_clear(c, guest::rd<uint16_t>(c->x[0] + 2), "quest effect 0x19");
-    else note_grant(guest::rd<uint16_t>(c->x[0] + 2), "quest effect 0x19");
-    return 0;
-}
-
-int on_ability_step(::Ctx* c) {
-    // 0x10c0d0's own guards: the record *(x1 + 8) is there, its id (+4, low byte) in range; +6 value 0 is the clear, else a set.
-    if (!link::in_session() || !guest::ok(c->x[1] + 8, 8)) return 0;
-    const uint64_t rec = guest::rd<uint64_t>(c->x[1] + 8);
-    if (!rec || !guest::ok(rec, 8)) return 0;
-    if (guest::rd<int16_t>(rec + 6) == 0) note_clear(c, guest::rd<uint16_t>(rec + 4), "story step");
-    else note_grant(guest::rd<uint16_t>(rec + 4), "story step");
-    return 0;
-}
-
-int on_ability_check(::Ctx* c) {
-    // The ability check 0x113f10(id, member) (121 callers, 0x377cc(id) = (id, 0xff) has 652 more): row flag bit 0 answers 1, offline
-    // (GM+0x90 bit 0 clear) or a visitor whose host index 0x27eae0() is above 3 reads this save's own bits (save root + 0x4a26a8),
-    // flag bit 1 on Cloud Island answers 1, an explicit member 0..3 reads that member's record (its own bits for this player's index).
-    // Member 0xff with flag bit 2 reaches this `tbz w8, #2, 0x114048` (w8 = GM+0x90): set, a visitor reads the host's member record
-    // R+0x14c2a40 + host index * 0xb8 + 0x51 + id / 8 (0xb19d8), a snapshot the host builds at session start and sends only at a join,
-    // so an ability the group got after the join stayed off there (a teammate's PC menu lacked the Environment Level panel, ability
-    // 133). A co-op member's own bits are the group's (the ability share and the digest's merge above): bit 2 cleared, the check takes
-    // the own-bits branch, as offline. w8 is reloaded at 0x114048, nothing else reads it. Every other case never reaches this site.
-    if (role() != CoopRole::Visit || !link::in_session() || !(c->x[8] & layout::kSessionVisitor)) return 0;
-    c->x[8] &= ~static_cast<uint64_t>(layout::kSessionVisitor);
-    State& s = st();
-    if (!s.logged_check) {
-        s.logged_check = true;
-        NXLOG_I(kTag, "Co-op story: the ability check (ability %u) answers from this member's own bits, not the host's join-time record",
-                static_cast<unsigned>(c->x[19] & 0xff));
-    }
-    return 0;
 }
 
 int on_wild_pop(::Ctx* c) {
@@ -1001,55 +806,22 @@ void on_states_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
 void on_digest_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint16_t n = r.u16();
-    uint8_t states[kQuestMax], bits[kAbilityBytes];
+    uint8_t states[kQuestMax];
     if (!r.ok() || n != kQuestMax) return;
     r.bytes(states, kQuestMax);
-    r.bytes(bits, kAbilityBytes);
-    const uint64_t words = quest_words(), root = save_root();
-    if (!r.ok() || !words || !root || !story_shared_here()) return;
-    unsigned behind = 0, ahead = 0;
+    const uint64_t words = quest_words();
+    if (!r.ok() || !words || !story_shared_here()) return;
+    s.digest_taken = true;
+    unsigned behind = 0;
     for (uint32_t i = 0; i < kQuestMax; ++i) {
         if (states[i] > kClosed) continue;
-        const uint8_t here = state_at(words, i);
-        if (states[i] > here && states[i] > s.target[i]) {
+        if (states[i] > state_at(words, i) && states[i] > s.target[i]) {
             s.target[i] = states[i];
             ++behind;
         }
-        // Ahead of the authority: this state is sent once more (share_states), in case the first send was lost. A state the
-        // authority still lacks after that is one its pump cannot step yet; sending it again each digest would not change that.
-        if (here > states[i] && here > kListed && here > s.resent[i]) {
-            s.resent[i] = here;
-            s.sent[i] = 0;
-            ++ahead;
-        }
     }
-    unsigned got = 0, gave = 0, dropped = 0;
-    for (unsigned byte = 0; byte < kAbilityBytes; ++byte) {
-        const uint8_t mine = guest::rd<uint8_t>(root + kAbilities + byte);
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            const uint16_t id = static_cast<uint16_t>(byte * 8 + bit);
-            if (!ability_id(id)) continue;
-            const bool there = bits[byte] & (1u << bit), here = mine & (1u << bit);
-            if (ability_cleared(id)) {   // taken away in this run: never given back, and off here too
-                if (here && !there) {
-                    clear_ability(c, id);
-                    ++dropped;
-                }
-                continue;
-            }
-            if (there && !here) {
-                apply_ability(c, root, id);
-                ++got;
-            } else if (here && !there) {
-                share_ability(id);
-                ++gave;
-            }
-        }
-    }
-    if (behind || ahead || got || gave || dropped)
-        NXLOG_I(kTag, "Co-op story: the authority's story (node %u): %u quests behind it here, %u ahead (sent again); abilities %u taken, "
-                "%u sent, %u cleared here (taken away in this run)", origin, behind, ahead, got, gave, dropped);
-    if (behind || got) {
+    if (behind) NXLOG_I(kTag, "Co-op story: the authority's story (node %u): %u quests behind it here", origin, behind);
+    if (behind) {
         const double now = qpc::seconds();
         if (now - s.story_line_at >= kNoticeGap) {
             s.story_line_at = now;
@@ -1059,60 +831,12 @@ void on_digest_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
     catch_up(c);
 }
 
-void on_cleared_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
-    const uint16_t n = r.u16();
-    const uint64_t root = save_root();
-    unsigned turned_off = 0;
-    for (uint16_t k = 0; k < n && r.ok(); ++k) {
-        const uint8_t id = r.u8();
-        if (!r.ok() || !ability_id(id)) continue;
-        mark_cleared(id);
-        if (root && ability_on(root, id)) {
-            clear_ability(c, id);
-            ++turned_off;
-            NXLOG_I(kTag, "Co-op story: ability %u was taken away on node %u; cleared here too", id, origin);
-        }
-    }
-    if (n && !turned_off) NXLOG_I(kTag, "Co-op story: %u cleared abilities from node %u, all already off here", n, origin);
-}
-
 void on_music_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     const uint8_t stage = r.u8(), track = r.u8(), flag = r.u8();
     if (!r.ok() || link::is_authority()) return;
     State::Music& m = st().music;
     if (m.have && m.stage == stage && m.track == track) return;   // the same as before: taken already, or waiting
     m = State::Music{true, stage, track, flag, false};
-}
-
-void on_ability_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
-    State& s = st();
-    std::memset(s.command, 0, sizeof s.command);
-    r.bytes(s.command, wire::kEffectSize);
-    const uint64_t root = save_root();
-    if (!r.ok() || !root || (s.command[0] != kAbilitySet && s.command[0] != kAbilityToggle)) return;
-    uint16_t ids[kAbilitySlots];
-    std::memcpy(ids, s.command + 2, sizeof ids);
-    // An id taken away in this run is never applied again: a set command's slot is emptied (id 0 fails the game's own range test),
-    // a toggle that sets it is dropped.
-    if (s.command[0] == kAbilityToggle) {
-        if (ids[1] != 0 && ability_cleared(ids[0])) return;
-    } else {
-        for (uint16_t& id : ids)
-            if (ability_id(id) && ability_cleared(id)) id = 0;
-        std::memcpy(s.command + 2, ids, sizeof ids);
-    }
-    if (!ability_changes(root, s.command)) return;
-    bool off_before[kAbilitySlots] = {};
-    for (unsigned k = 0; k < kAbilitySlots; ++k) off_before[k] = ability_id(ids[k]) && !ability_on(root, ids[k]);
-    guest::call(c, base() + (s.command[0] == kAbilitySet ? kAbilitySetFn : kAbilityToggleFn), reinterpret_cast<uint64_t>(s.command));
-    // Received: only the bits this command turned on are marked seen (not sent back); a bit that turned on here the same frame still is.
-    const unsigned slots = s.command[0] == kAbilityToggle ? 1 : kAbilitySlots;
-    for (unsigned k = 0; k < slots; ++k) {
-        if (!off_before[k] || !ability_on(root, ids[k])) continue;
-        if (s.have_seen) s.seen[(ids[k] & 0xff) >> 3] |= static_cast<uint8_t>(1u << (ids[k] & 7));
-        ability_line(origin, ids[k]);
-    }
-    NXLOG_I(kTag, "Co-op story: ability command 0x%02x from node %u applied here", s.command[0], origin);
 }
 
 // A member's wild appearances to the authority, once the channel can carry them.
@@ -1136,10 +860,8 @@ static void send_wild_pops() {
 void tick(::Ctx* c) {
     take_music(c);
     send_wild_pops();
-    send_cleared();
     catch_up(c);
     share_states();
-    share_new_abilities();
     send_digest();
 }
 
@@ -1147,7 +869,6 @@ void on_session_change() {
     State& s = st();
     std::memset(s.target, 0, sizeof s.target);
     std::memset(s.logged, 0, sizeof s.logged);
-    std::memset(s.resent, 0, sizeof s.resent);
     std::fill(std::begin(s.stall_until), std::end(s.stall_until), 0.0);
     std::memset(s.stalls, 0, sizeof s.stalls);
     std::memset(s.closed_prereqs, 0, sizeof s.closed_prereqs);
@@ -1156,19 +877,13 @@ void on_session_change() {
     s.stepping = 0;
     s.digest_at = 0.0;
     s.send_all = true;
-    s.have_seen = false;
-    // The set belongs to this session: joined or left, it starts empty, so a set from another group (or another save) never strips
-    // an ability here or there. On a rejoin of the same group the others send theirs again (on_member_joined).
-    std::memset(s.cleared, 0, sizeof s.cleared);
-    s.cleared_new.clear();
-    s.cleared_send_all = false;
     s.music = State::Music{};
+    s.digest_taken = false;
 }
 
-void on_member_joined() {
-    st().send_all = true;
-    st().cleared_send_all = true;
-}
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
 
 bool world_started() {
     const uint64_t words = quest_words();
@@ -1176,11 +891,77 @@ bool world_started() {
     return st().target[i] >= kClosed || (words && state_at(words, i) >= kClosed);
 }
 
+void entry_mark() {
+    State& s = st();
+    const uint64_t words = quest_words();
+    s.entry_marked = words != 0;
+    if (!words) return;
+    for (uint32_t i = 0; i < kQuestMax; ++i) s.entry_states[i] = state_at(words, i);
+}
+
+Rearm entry_rearm(::Ctx* c) {
+    State& s = st();
+    Rearm out;
+    const uint64_t words = quest_words(), ql = quest_lists();
+    const uint64_t gm = guest::rd<uint64_t>(base() + layout::kGameState);
+    const uint64_t sc = guest::ok(gm + layout::kContentsScheduler, 8) ? guest::rd<uint64_t>(gm + layout::kContentsScheduler) : 0;
+    const bool marked = s.entry_marked;
+    s.entry_marked = false;
+    if (!marked || !words || !ql || !guest::ok(sc, 4)) return out;
+    out.active = guest::rd<uint32_t>(sc);
+    std::vector<uint32_t> left;   // left state 3 (kComplete): their content's entry is cancelled
+    for (uint32_t i = 0; i < kQuestMax; ++i) {
+        const uint8_t was = s.entry_states[i], now = state_at(words, i);
+        if (was == now) continue;
+        ++out.changed;
+        if (was == kComplete) left.push_back(i + 1);
+    }
+    if (!out.changed || !link::is_authority()) return out;
+    out.rebuilt = stage_listing_open(c) && rebuild_lists(c, ql);
+    guest::call(c, base() + kContentsArm, ql);
+    const uint32_t armed_to = guest::rd<uint32_t>(sc);   // read before the cancels, which can lower it
+    out.armed = armed_to > out.active ? armed_to - out.active : 0;
+    for (const uint32_t id : left) guest::call(c, base() + kContentsCancel, ql, id);
+    out.left = static_cast<uint32_t>(left.size());
+    out.active = guest::rd<uint32_t>(sc);
+    return out;
+}
+
+uint8_t target(uint32_t id) { return id - 1u < kQuestMax ? st().target[id - 1] : 0; }
+
+int quest_state(uint32_t id) {
+    const uint64_t words = quest_words();
+    return words && id - 1u < kQuestMax ? state_at(words, id - 1) : -1;
+}
+
+bool digest_taken() { return st().digest_taken; }
+
+bool pump_open(::Ctx* c) { return !(guest::call(c, base() + kStoryBusy, 0) & 1) && stage_listing_open(c); }
+
+void run_set(::Ctx* c, uint32_t id, bool close) {
+    if (const uint64_t ql = quest_lists()) guest::call(c, base() + kRunSet, ql, id, close ? 1 : 0);
+}
+
+bool write_state(::Ctx* c, uint32_t id, uint8_t state) {
+    State& s = st();
+    const uint64_t story_obj = story();
+    if (!story_obj || id - 1u >= kQuestMax) return false;
+    s.own_write = true;
+    guest::call(c, base() + kSetState, story_obj, id, state);
+    s.own_write = false;
+    return quest_state(id) == state;
+}
+
+bool relist(::Ctx* c) {
+    const uint64_t ql = quest_lists();
+    return ql && stage_listing_open(c) && rebuild_lists(c, ql);
+}
+
 void reset() { st() = State{}; }
 
 }  // namespace nxrt::games::pkp::coop::story
 
-// The digests' readers (pkp_coop_digest.cpp): quest states and ability bits as the save has them now.
+// The digests' reader (pkp_coop_digest.cpp): the quest states as the save has them now.
 namespace nxrt::games::pkp::coop::digest {
 
 bool quest_states(Entries& out) {
@@ -1188,14 +969,6 @@ bool quest_states(Entries& out) {
     if (!words) return false;
     for (uint32_t i = 0; i < coop::story::kQuestMax; ++i)
         if (const uint8_t v = coop::story::state_at(words, i)) out.push_back({i + 1, v});
-    return true;
-}
-
-bool abilities(Entries& out) {
-    const uint64_t root = coop::story::save_root();
-    if (!root) return false;
-    for (uint32_t id = 1; id < 0x100; ++id)
-        if (coop::story::ability_on(root, static_cast<uint16_t>(id))) out.push_back({id, 1});
     return true;
 }
 

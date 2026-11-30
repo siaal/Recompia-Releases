@@ -80,7 +80,7 @@
 // it says it is in the world (DropHere ready, or kArrivalMax) the simulation runs on every process again (the join's sync, its
 // arrival and the warp next to the host need the game's step; never pause the arriving process or the one it arrives in), the input
 // stays held and the countdown says it is joining. Its DropHere with an awaited key ends that wait: the bag and the catch-up are the
-// join's own (pkp_coop_bags.cpp and the other parts' on_member_joined).
+// join's own (pkp_coop_bags.cpp, and the member's pull after its entry: pkp_coop_entry.cpp).
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"

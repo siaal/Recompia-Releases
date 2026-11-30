@@ -1,9 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 (build X: Xerus)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). Everyone in a co-op session needs this version: an older build cannot join a newer one.
+
+### Highlights
+- Co-op story rebuilt: the host is the one source of the story for the whole group, so the dex, habitats, missions, abilities and story steps are the same for every player
+- What a teammate does is kept until the host's world has made it happen, instead of being lost
+- A teammate's discovery scenes and the story scenes they start play on their own screen
+- Fixed the temple request, the area gate's "more for you to do", co-op travel, the Spectator Mode message and locked add-on content
+- Older co-op saves stuck in the story are repaired when the host loads them
+
+### Changed
+- Co-op: nothing shared is applied while an area loads, and after every area move each teammate asks the host for the group's state
+- Co-op: the dex, habitats, recipes, unlocks, played scenes and tips are checked against the host every 30 s and after every area move, and what is missing on either side is filled in; the rest of the shared save is compared and logged
+- Co-op: what a teammate does that the host's world must make happen (talks, finished scenes, presses, feeding, first talks with a new creature, quest steps, finished requests) is now kept until the host has made it happen, even across area moves, instead of being lost when the host was in another area or busy for too long
+- Co-op: the town's records, each area's story progress, the mission list, the trainer level and the story flags are the host's on every teammate, are put back after every area move, and are kept with the shared save for the next session
+- Co-op: abilities, story lines and area levels are now the host's on every teammate too; what a teammate's own talks and scenes change there is made by the host, so an ability the story took away no longer comes back from another player
+- Co-op: a teammate's discovery and habitat scenes play on their own screen; the host only takes the data, so the host is no longer held in a teammate's scene, and story steps a teammate causes no longer wait for the host to be able to walk
+- Co-op: story steps that wait for the player to stand somewhere (in an area, near a creature, near something placed) now go ahead when any player is there, not only the host
+- Co-op: a story scene started by a teammate's talk plays on that teammate's screen instead of the host's; when a scene has to stay on the host, the teammate is told
+- Co-op: only the host steps the story; teammates no longer run story records or quest steps of their own, they follow the host's quest states, so a teammate's copy can no longer run a step twice or step ahead of the group
 
 ### Fixed
+- Co-op: a story scene that cannot start on a teammate (such as a legendary creature's scene) is no longer asked for again and again on that teammate; the host starts it, also on saves where its first chance was missed
+- Co-op: a building kit bought from the shop is saved right after it is placed, so it is no longer lost when the session ends before the next save
+- Fixed the "Spectator Mode" message appearing for teammates on every area load in co-op
+- Fixed "It seems like there's still more for you to do" stopping the host at an area gate while a teammate could pass: after the scene the whole group is asked about the gate, and the trainer level is now the group's
+- Fixed co-op area travel failing when a teammate had left or the group vote had only one player: the vote now reads the game's own result and leaves out players who are gone
+- Fixed add-on content (shop items, add-on areas and creatures) staying locked after the game folder moved: the launcher now finds the add-ons next to your game files again
 - Fixed the story stopping in co-op when a teammate (not the host) finished a building whose completion the story waits for: the host's game now hears about every teammate's finished building, and a save stuck there already moves on at the next area entry
+- Co-op: older saves stuck in the story are repaired when the host loads them: the second area's building kit is offered when a teammate bought the den kit, the character who walks between the towns is back where the story needs him, and a walk he never finished is started again
+
+### Known issues
+- Co-op: the "too busy" text and the HUD flicker should be much rarer, but can still show
+- Co-op: a building kit lost before this version is not given back
+- Co-op: one rarer escort walk between the towns is not repaired yet on older saves
+- Co-op: the story sharing is rebuilt in this version; please report anything that differs between players, with `pkp.log` from every player
 
 ## 0.19.0 (build W: Wombat)
 

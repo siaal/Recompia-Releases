@@ -12,12 +12,15 @@
 //!     stamp.json                    this copy's stamp: JSON `{ "seq": u64, "saved_at": u64, "by": "<member id>" }`. `seq` counts the
 //!                                   save points of the group (the authority adds 1 at each), `saved_at` is unix seconds. Whoever writes a copy
 //!                                   (a save point, or a received copy) writes `stamp.json` LAST, so a stamp always names a whole copy
+//!     group.bin                     the group record between sessions (the game layer's pkp_coop_groupfile.cpp): the shared fields the
+//!                                   authority owns, written by it at each save point and carried with the save copy. The launcher never reads it
 //!     peers.json                    what this PC last learned about the other members' copies: JSON `{ "peers": { "<member id>": { "seq", "saved_at" } } }`.
 //!                                   Written by the game side at the end of a session; absent before the first one
 //!     incoming/                     a copy being received; the game side moves it over `account/` and then writes `stamp.json`. The launcher
 //!                                   never reads it, so a copy cut short is never played
 //!     split/<member id>/            in a split screen save, each member after the first has a separate save folder here, with the same
-//!                                   group marker and its own account/, stamp.json, peers.json and incoming/. The first uses <coop folder>/.
+//!                                   group marker and its own account/, stamp.json, group.bin, peers.json and incoming/. The first uses
+//!                                   <coop folder>/.
 //!
 //! The newest copy hosts: the greatest `(seq, saved_at)`, ties to the member who comes first in the member list (the creator first), so
 //! every launcher that knows the same stamps picks the same host. A copy without `stamp.json` is stamped from its newest file time

@@ -45,7 +45,7 @@
 // caller does for its own player. A set byte means the group already had that once-gain: dropped, so a member's stale copy never counts
 // it twice. Kind 2 sets the byte in the authority's own record, as the game's host write does.
 // What the members see: the authority sends the records' friendship fields (FriendState: +0x2c, +0x2e, +0x175, +0x177, +0x17a,
-// +0x17d) to every member when they change (polled every kScanEvery seconds) and all of them to a member that joins; a member writes
+// +0x17d) to every member when they change (polled every kScanEvery seconds) and all of them to a member that pulls; a member writes
 // them into its copy of the host's records (R + kFriendHostCopy), which its game reads for the creature (kind 0xb's reader 0x57e3d4
 // does not carry these fields; what the join copies into the records was not read). The name tag's friendship test 0x3b7bd8 (caller 0xead130) answers false at once on a visitor outside Cloud
 // Island (0x3b7cd0) and reads the points from the own records (0x3b7d44, no visitor select): a member in the session takes the host's
@@ -324,7 +324,7 @@ void on_state_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     }
 }
 
-void on_member_joined(int node) {
+void send_whole(int node) {
     if (authority_here()) send_state(node);
 }
 
@@ -349,7 +349,7 @@ void tick(::Ctx*) {
     const double now = qpc::seconds();
     if (now < s.next_scan) return;
     s.next_scan = now + kScanEvery;
-    if (!s.have_snapshot) {   // the first scan only takes the fields: a member gets all of them when it joins
+    if (!s.have_snapshot) {   // the first scan only takes the fields: a member gets all of them when it pulls
         for (uint32_t chara = 0; chara < layout::kFriendCount; ++chara) {
             const uint64_t rec = record(layout::kFriendOwn, chara);
             if (!rec) return;

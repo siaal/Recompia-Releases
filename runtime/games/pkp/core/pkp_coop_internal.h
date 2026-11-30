@@ -5,7 +5,9 @@
 //                         a joining member is then put next to the host
 //   pkp_coop_link.cpp     the co-op channel: opened with the session, drained once a frame; every rule change goes through the authority
 //   pkp_coop_wire.h       the messages: type ids and payload layouts
-//   pkp_coop_story.cpp    the shared story: full permissions on every process, quest flags and abilities shared
+//   pkp_coop_story.cpp    the shared story: full permissions on every process, quest states shared
+//   pkp_coop_story_steps.cpp a member's quest steps: the authority's shared states taken, with the effects a member needs
+//   pkp_coop_memberhold.cpp what a member's game does not run of the story: its quest pump and flagged walk, content matcher, contents arm
 //   pkp_coop_quests.cpp   the quest authority: in a session only the authority moves quests on; a member asks it for its player's steps
 //   pkp_coop_talk.cpp     the talk lock: one player at a time talks to a character
 //   pkp_coop_gimmicks.cpp a gimmick a member was using when it left: freed, so the others can use it again
@@ -27,8 +29,8 @@
 //   pkp_coop_purchase_world.cpp the world side of a purchase the game places in the world (the rebuilding kits): which entries, their
 //                         stage, and whether the object is there
 //   pkp_coop_money.cpp    the Life Coins of the challenges: each member claims its own at the PC, once, into its own coins
-//   pkp_coop_events.cpp   what an ended talk or scene leaves in the save (scenes played, conversations seen, story lines moved on)
-//                         kept by every member
+//   pkp_coop_events.cpp   what an ended talk or scene leaves in the save (scenes played, conversations seen) kept by every member; a
+//                         member's own story line steps made on the authority (the lines are a group record field)
 //   pkp_coop_held.cpp     the story events a member's game holds for Link Play's request counters: let through once they are stuck
 //   pkp_coop_linkqueue.cpp Link Play's request queue on a member: a talk-end record the busy queue would drop is kept and sent once it
 //                         is idle; a strict request left out by an earlier session is cleared at the next session start
@@ -44,9 +46,17 @@
 //   pkp_coop_bags.cpp     every member's bag kept as a record of ours (a file per member key in the co-op save), written into the bag
 //                         the game selects and given back at every join; the host's copy of each visitor's bag fed from it
 //                         (pkp_coop_bags_store.cpp: the records' files; pkp_coop_bags_credit.cpp: a gain credited at its source)
-//   pkp_coop_records.cpp  the authority's story records (effect-command record, town flags and targets, stage flags, hint groups)
-//                         written into every member's own save
-//   pkp_coop_levels.cpp   the authority's Environment Levels (the 32 area-level bytes), filled into every member's save at the join
+//   pkp_coop_records.cpp  the authority's story records (effect-command record, hint groups, the materials drop, campaign history,
+//                         cleaning count, open areas) written into every member's own save
+//   pkp_coop_group.cpp    the group record: the shared save fields whose truth is the authority's (town flags and targets, stage
+//                         flags, mission UI, trainer level, story flags, abilities, story lines, the story's save flag, area
+//                         levels), held with sequence numbers outside save memory and applied into every process's save at each
+//                         area load and on change
+//   pkp_coop_groupfile.cpp the group-state file: the group record between sessions, written at each save point and carried with
+//                         the save copy
+//   pkp_coop_levels.cpp   the Environment Levels, a group record field: the level-up cue of a rise the record writes on a member
+//   pkp_coop_abilities.cpp the abilities, a group record field: a member's talk sets and clears asked of the authority, its own line
+//                         steps' writes held, the map refresh and the "unlocked" line of what the record wrote
 //   pkp_coop_role.cpp     the role answers: at the listed permission and display checks (pkp_coop_role_table.inc) a member gets the
 //                         host's answer from the game's role getters
 //   pkp_coop_party.cpp    the party facts: what the party as a whole has (the creatures following any player)
@@ -54,13 +64,13 @@
 //                         records, sent to every member)
 //   pkp_coop_party_answers.cpp the party answers: at the listed checks of one player (pkp_coop_party_table.inc) every process
 //                         answers for the party, and a refusal a session has no reason for does not refuse
-//   pkp_coop_story_flags.cpp the story flags (contents condition 0x32): set by any player's record, cleared by the authority's, the
-//                         authority's in every member's save
+//   pkp_coop_story_flags.cpp the story flags (contents condition 0x32): set by any player's record (a member's set asked of the
+//                         authority), cleared by the authority's; the group record carries them
 //   pkp_coop_friendship.cpp a member's friendship gains with a creature made on the authority (the group's), its records shown to all
 //   pkp_coop_challenges.cpp what a member does counts toward the group's challenges (its shop buys)
 //   pkp_coop_feed.cpp     what a member's player did to a creature (talked to it), posted to the authority's contents scheduler
-//   pkp_coop_behalf.cpp   a record the authority runs for a member's notice, when the member's own copy ran: without the actions
-//                         on the acting player (its scene, warp, push)
+//   pkp_coop_behalf.cpp   a record the authority runs for a member's notice: without its warps and push on the host's player
+//                         (its scenes are routed to the member)
 //   pkp_coop_newcomer.cpp a member's first talk with a new creature (it moves in) made on the authority, as the host's own talk
 //   pkp_coop_doors.cpp    the session's doors in the menus: the PC's Link Play screen makes no session call, the pause menu never
 //                         sends a teammate home or rejects one; Save and Quit stays
@@ -75,6 +85,12 @@
 //                         every process uses Cloud Island's record set for those families, kept the group's (seeded, saved, carried)
 //   pkp_coop_builddone.cpp a member's building completion made the host's "building completed" notice on the authority; the stuck
 //                         chains of saves that lost it repaired
+//   pkp_coop_repairs.cpp  old saves' stuck story states repaired on the authority: the stage flags at each area load, the area-1
+//                         kit offer, the missing walking character and its stuck walk after the stage start
+//   pkp_coop_entry.cpp    the area entry: the trip window (nothing applied while an area loads) and a member's pull of the group's
+//                         state after each of its own area entries
+//   pkp_coop_intents.cpp  a member's actions only the authority may make happen (talks, scene ends, presses, feeds, first talks,
+//                         quest asks, request outcomes): one acknowledged queue, applied on the authority and retired by rule
 // The parts run on the game thread (the game's own code at a hook site, or the game-frame tick) unless a comment says otherwise. Each
 // part keeps its own state; pkp_coop.cpp resets them all when the feature is removed.
 #pragma once
@@ -103,8 +119,16 @@ const uint8_t* member_key_bytes();
 
 // The game state's Link Play session bits (layout::kSession*); 0 with no game state or no session.
 uint8_t session_bits();
+// The game state's stage byte (GM + layout::kStateStage); 0 with no game state.
+uint8_t stage_here();
 // The local player's character (the player manager's first slot); 0 while there is none.
 uint64_t local_player();
+// Bit i: a player character with member index i (its session slot, character +0x5a38) is in this world (player manager +0x30..+0x48).
+uint32_t players_present();
+// The player characters in this world: the player manager's four slots +0x30..+0x48 in order (this process's own first), the empty
+// ones left out; how many were written to out. The one walk every "each session player" answer uses.
+constexpr size_t kPlayerCharacters = 4;
+size_t player_characters(uint64_t (&out)[kPlayerCharacters]);
 
 namespace session {
 // Opens or joins the session by role once the player is in the world (play mode's in_game); retries with a backoff; logs each step.
@@ -132,6 +156,8 @@ bool in_session();
 size_t member_count();
 uint8_t self();
 bool is_authority();
+// This process's side holds the group's world: in a session the authority, outside one the launch's host.
+bool acting_authority();
 int authority();
 // A rule change of this process's player (a shared route): to the authority, which applies it and passes it on to every other member.
 bool share(wire::Type type, std::vector<uint8_t>&& payload);
@@ -139,7 +165,99 @@ bool share(wire::Type type, std::vector<uint8_t>&& payload);
 bool to_authority(wire::Type type, std::vector<uint8_t>&& payload);
 bool to_node(int node, wire::Type type, std::vector<uint8_t>&& payload);
 void to_members(wire::Type type, const std::vector<uint8_t>& payload);
+// The messages held while this process was in its trip window (entry::in_trip()), run through the routes again in arrival order,
+// with c as their context (pkp_coop_entry.cpp, once the window has closed); how many there were. held_count(): how many are kept.
+size_t replay_held(::Ctx* c);
+size_t held_count();
+// The authority: every part that keeps shared state is asked for its whole state (most send it to every member at their next look,
+// friendship's goes to node at once; pkp_coop_entry.cpp, the answer to node's EntryPull); how many parts were asked. whole_due(): the
+// names of the parts whose whole send has not gone out yet (empty: all of it has).
+int full_send(int node);
+std::string whole_due();
 }  // namespace link
+
+namespace entry {
+// The hook sites (pkp_coop.cpp), both return 0 (the game's code runs on). Entry 0xbcde0, the trip act step (x0 = the record): the
+// trip window opens. Entry 0xb4240, the stage play start (x0 = GM): the entry is counted, the window closes, the held messages run,
+// and a member pulls the group's state.
+int on_trip_filed(::Ctx* c);
+int on_play_start(::Ctx* c);
+// Inside the trip window: from this process's trip filing (or its join of a session as a member) to its next stage play start.
+// The held routes' messages wait and the held ticks (pkp_coop.cpp game_frame) do not run inside it.
+bool in_trip();
+// The area entries this launch has seen.
+uint32_t epoch();
+// Not in the trip window and, on a member, the authority answered the pull of the last entry (it answers after its parts sent their
+// whole state, or after a time limit with a warning).
+bool synced();
+// The window's time limits and a member's pull until it is answered (once a frame, first).
+void tick(::Ctx* c, bool in_game);
+// This process joined (as a member opens the window) or left (closes it) a session's channel (pkp_coop_link.cpp on_member).
+void on_session_change(bool joined, bool authority);
+// Another member left (its node): its deferred or pending pull is dropped (pkp_coop_link.cpp on_member).
+void on_member_left(int node);
+// The messages (pkp_coop_link.cpp).
+void on_pull_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // the authority: a member's pull after its entry
+void on_done_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: the authority answered its pull
+void reset();
+}  // namespace entry
+
+namespace intents {
+// A member's action that only the authority's world and story may make happen (pkp_coop_intents.cpp). The kinds, and what a and b
+// carry (wire::Type::Intent):
+enum class Kind : uint8_t {
+    Talked = 1,     // the "talked to" notice 0x1355ec: a = the creature's data id (1..0x3ff)
+    Ended = 2,      // an "event ended" notice (0x1356b8 / 0x135720 / 0x135788): a = the ended value, b = the notifier (0..2)
+    Used = 3,       // an "object used" notice (0x135d80 / 0x135cf4): a = the object kind, b = its use category | the mode << 12
+    Fed = 4,        // a field feed (0x333be0, then the notice 0x136548): a = the data id, b = the item | 0x8000 the feed's flag
+    Newcomer = 5,   // a first talk's befriend 0x3b9674: a = the creature's actor handle | its chara << 16
+    QuestAsk = 6,   // a quest flag set 0x5d8774 the member's player made: a = the quest id, b = the member's state of it (1..3)
+    Outcome = 7,    // a unique request's world part (0x618304): a = the request id (1..200)
+};
+struct Intent {
+    uint32_t seq = 0;       // the origin's own count (from 1)
+    uint8_t origin = 0;     // the member's node
+    Kind kind = Kind::Talked;
+    uint8_t stage = 0;      // the origin's stage when it happened
+    uint32_t a = 0, b = 0;
+};
+// What an owner's apply made of an intent on the authority.
+enum class Verdict : uint8_t {
+    Wait,       // not now (no scheduler, not listed yet, the creature's world part cannot run): tried again
+    Applied,    // done here (rule 1: retired)
+    Posted,     // a notice was posted here; records says how many records it queued (0: rule 2 decides)
+    NoTarget,   // a notice's, feed's or first talk's creature is not here (rule 4: retired 30 s after the authority's area entry)
+    Done,       // nothing to do here (made before, or another way): retired
+    Refused,    // not one this authority makes (the quest is past that state here): retired
+};
+struct Result {
+    Verdict verdict = Verdict::Wait;
+    uint32_t records = 0;
+    const char* why = "";
+};
+// A member in the session, from a hook site: one intent queued for the authority, sent in order by tick(). Its sequence (0: this
+// process is not a member in the session). An equal one not sent yet is that one (QuestAsk: an equal one not retired yet).
+uint32_t add(Kind kind, uint8_t stage, uint32_t a, uint32_t b = 0);
+// The authority: a waiting intent of this kind for a is made another way (its own player's run): retired as done.
+void retire_matching(Kind kind, uint32_t a, const char* why);
+// The authority (pkp_coop.cpp's dispatch): a quest state was written (entry 0x5d865c), the stage play start 0xb4240. A posted intent
+// no record took is posted again after each.
+void on_quest_step();
+void on_area_entry();
+// Why this process's contents scheduler cannot take a notice now, or nullptr when it can (its gate GM+0x8c bit 0, 0x538750(),
+// 0xb530c(GM); no stage-change request; no autosave step 1..5). The authority posts members' notices and the building completions
+// (pkp_coop_builddone.cpp) at that moment, whatever its own player does.
+const char* post_block(::Ctx* c);
+// The messages (pkp_coop_link.cpp).
+void on_intent_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // the authority: a member's intent
+void on_ack_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);      // a member: the authority queued or retired one
+// This process joined or left a session (both queues start over); another member joined or left (pkp_coop_link.cpp on_member).
+void on_session_change();
+void on_member_change(int node, bool joined);
+// A member sends its intents; the authority applies and retires its queue (once a frame, a held tick: never in the trip window).
+void tick(::Ctx* c, bool in_game);
+void reset();
+}  // namespace intents
 
 namespace story {
 // The hook sites (pkp_coop.cpp): each returns what the site's hook returns.
@@ -150,41 +268,97 @@ int on_quest_flag(::Ctx* c);     // entry 0x5d8774: logged (a member's set is pk
 int on_quest_effect(::Ctx* c);   // entry 0x11b214: world effects run on the authority only
 int on_wild_pop(::Ctx* c);       // entry 0x1240dc: a member's wild-creature appearance is sent to the authority
 int on_town_action(::Ctx* c);    // entry 0x10c270: story-line step action 6 (town register) runs on the authority only
-int on_ability_effect(::Ctx* c); // entry 0x1227fc (quest effect 0x19): a clear (+4 value 0) is kept and shared
-int on_ability_step(::Ctx* c);   // entry 0x10c0d0 (story-line step, ability set/clear): a clear (+6 value 0) likewise
 // The messages (pkp_coop_link.cpp).
 void on_states_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-void on_ability_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_digest_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_wild_pop_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-void on_cleared_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_music_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// Moves the quests behind another member's state one step on, shares the quest states and ability bits that rose here (once a frame,
-// after the channel's handlers).
+// The authority: moves the quests behind another member's state one step on; shares the quest states that rose here (once a
+// frame, after the channel's handlers).
 void tick(::Ctx* c);
+// For a member's steps (pkp_coop_story_steps.cpp). target: the highest state of quest id (1..1000) the authority shared (0: none).
+// quest_state: quest id's state in this save (-1: not readable). pump_open: the pump could run now (0x1186ec(0) not busy, and
+// 0x119640's own gate). run_set: the quest's effect commands of its close (set A) or its complete (set B), through the game's own
+// 0x11c0a4 and its dispatcher 0x11b214 (on_quest_effect). write_state: the state through the game's setter 0x5d865c, as a step's
+// own write; true when the save holds it then. relist: the stage start's list rebuild behind its gate (true when it listed).
+// digest_taken: a StoryDigest (every quest's state) was taken this session, so target() holds the authority's whole story.
+uint8_t target(uint32_t id);
+bool digest_taken();
+int quest_state(uint32_t id);
+bool pump_open(::Ctx* c);
+void run_set(::Ctx* c, uint32_t id, bool close);
+bool write_state(::Ctx* c, uint32_t id, uint8_t state);
+bool relist(::Ctx* c);
 // This process joined or left a session: the other members' states are learnt again, and all of this process's are sent.
 void on_session_change();
-// Another member joined: all of this process's quest states are sent again, so the newcomer catches up.
-void on_member_joined();
+// A member pulled the group's state (link::full_send): all of this process's quest states and its cleared set are sent again, so
+// the member catches up; whole_due(): not all of it has gone out yet.
+void send_whole();
+bool whole_due();
 void reset();
 // The group's world is past its opening: the first talk's quest is closed in this save or on another member (saved, so it holds
 // across boots, and a newcomer learns it from the authority's states).
 bool world_started();
+// The contents re-arm at the area entry (pkp_coop_entry.cpp, entry 0xb4240; RE-Q2d-Q4-Q11.md fix design 1). The stage start 0xb2920
+// armed this area's contents from the quest states it loaded, before 0xb4240. entry_mark() remembers the quest states when the
+// entry hook starts; entry_rearm(), after what the entry applied (the held messages, the group's state), compares. On the authority,
+// when a state changed: the lists are rebuilt as at a stage start (behind its gate), 0x11a2c0(QL) arms the contents of the quests
+// now at state 3 (it skips one already armed or saved), and each quest that left state 3 has its content cancelled
+// (0x11c3a0(QL, id)). A member counts only (contents are armed and cancelled by the authority). Never 0xb2d20 or 0x132758 again
+// (they would free the resource of a live content).
+// Today nothing the entry applies writes a quest state inside the hook (a held StoryStates / StoryDigest only raises the targets;
+// the authority's pump steps them on later frames, through the game's own step, which arms its content itself, and a member's steps
+// run outside the hook and arm nothing), so changed is 0 and nothing is armed here.
+struct Rearm {
+    uint32_t changed = 0;     // quests whose state changed since entry_mark
+    uint32_t armed = 0;       // new active entries: the scheduler's count (SC +0) right after 0x11a2c0, minus the count before it
+    uint32_t left = 0;        // quests that left state 3: 0x11c3a0 called for each (it does nothing for a content with no entry)
+    uint32_t active = 0;      // the scheduler's active entries afterwards (SC +0)
+    bool rebuilt = false;     // the lists were rebuilt
+};
+void entry_mark();
+Rearm entry_rearm(::Ctx* c);
 }  // namespace story
+
+namespace steps {
+// Once a frame outside the trip window, on a member in the session: the quests behind the authority's shared states taken (the
+// crossed effect sets, then the state), the lists rebuilt.
+void tick(::Ctx* c);
+// For on_quest_effect: a set of a member's step runs now, and whether that step is live (else a replay: no popups, no music).
+bool running();
+bool live();
+void on_session_change();
+void reset();
+}  // namespace steps
+
+namespace memberhold {
+// The hook sites (pkp_coop.cpp), on a member in the host's world (the game's session bits): entry 0x133020 the content matcher
+// (x0 = 1: nothing matched), entry 0x1350c0 the run queue insert (x0 = 1, nothing queued; after the feed and behalf parts), entry
+// 0x11a2c0 the stage start's contents arm, entry 0x11b600 the quest pump, entry 0x119f60 the flagged quests' walk of list C; each
+// returns 1 there (the function does not run), 0 everywhere else. The arm and the stage start's walk run on the GmSetupSub thread.
+int on_match(::Ctx* c);
+int on_queue(::Ctx* c);
+int on_arm(::Ctx* c);
+int on_pump(::Ctx* c);
+int on_flag_steps(::Ctx* c);
+void tick();                            // the game thread: the first hold of each kind in a session, in the journal
+void on_session_change(bool joined);    // on a leave: the session's counts in the journal
+void reset();
+}  // namespace memberhold
 
 namespace quests {
 // The hook site (pkp_coop.cpp): entry 0x5d8774, a quest's flag set. On a member in the session the set does not run (returns 1);
 // a step its own player made is asked of the authority. 0 everywhere else (the game's own set runs).
 int on_quest_flag(::Ctx* c);
-// Sets quest id's flag in S as co-op's own step (the catch-up, the authority's answer): never skipped by on_quest_flag.
+// Sets quest id's flag in S as co-op's own step, on the authority (its catch-up, its answer to an ask).
 void set_flag(::Ctx* c, uint64_t s, uint32_t id);
 // This process is a member in the session (the visit role, the game's visitor bits, the channel up and not the authority): it
-// moves no quest by itself and shares no quest state.
+// moves no quest by itself (its pump is held, pkp_coop_memberhold.cpp) and shares no quest state.
 bool member_rules();
-// The message (pkp_coop_link.cpp): a member's ask, applied on the authority.
-void on_ask_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// Sends a member's asks; the authority retries the ones waiting for their quest to be listed (once a frame, after the story).
-void tick(::Ctx* c);
+// The authority, a member's ask (intents::Kind::QuestAsk; pkp_coop_intents.cpp): valid, and its apply (the flag set once the quest
+// is in its state's list here; it waits while the authority is behind that state, and is refused once it is past it).
+bool valid_intent(const intents::Intent& it);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
 void on_session_change();
 void reset();
 }  // namespace quests
@@ -204,7 +378,8 @@ void on_unique_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // what changed (once a frame, after the channel's handlers).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the records are read again, the whole list sent
-void on_member_joined();    // another member joined: the whole list is sent again
+void send_whole();   // a member pulled (link::full_send): the whole list is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 // For the outcomes: the id's slot in the unique request manager (0: no manager), the request component of the creature bound to a
 // slot and loaded here (0: none), and the request lists.
@@ -231,10 +406,12 @@ namespace outcomes {
 // The hook sites (pkp_coop.cpp), in the completion step 0x618304.
 int on_goal_count(::Ctx* c);   // midhook 0x61858c: decides the run's town goal (+1) and friendship; x0 = 0 skips the goal
 int on_friendship(::Ctx* c);   // entry 0x619410: the step's friendship, skipped as decided
-// The message (pkp_coop_link.cpp): a member finished a request; the authority applies its world part once.
-void on_outcome_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// A member sends its finished ids; the authority runs a waiting world part at a safe moment (once a frame, after the requests).
-void tick(::Ctx* c, bool in_game);
+// The authority, a member's finished request (intents::Kind::Outcome; pkp_coop_intents.cpp): valid; its receipt (the request is
+// closed for the group, and whether a world part is still to run: Wait, or Done; waiting: one for the id waited already); its apply
+// (the world part in this world, at a safe moment, once the creature is bound and loaded here).
+bool valid_intent(const intents::Intent& it);
+intents::Result receive_intent(const intents::Intent& it, bool waiting);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
 void reset();
 }  // namespace outcomes
 
@@ -245,7 +422,8 @@ void on_known_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // ones (once a frame, after the channel's handlers).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the recipes are read again, the whole list sent
-void on_member_joined();    // another member joined: the whole list is sent again
+void send_whole();   // a member pulled (link::full_send): the whole list is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace recipes
 
@@ -257,7 +435,11 @@ void on_lines_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // (once a frame, after the channel's handlers).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: everything is read and sent again
-void on_member_joined();    // another member joined: everything is sent again
+void send_whole();   // a member pulled (link::full_send): everything is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
+// A member: a story line of its own is asked of the authority and the group record does not show it yet (the holds of what that
+// line's step wrote stay on meanwhile, pkp_coop_abilities.cpp).
+bool asking_lines();
 void reset();
 }  // namespace events
 namespace unlocks {
@@ -270,7 +452,8 @@ void on_known_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // (once a frame, after the channel's handlers).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the lists are read again, all of them sent
-void on_member_joined();    // another member joined: all lists are sent again
+void send_whole();   // a member pulled (link::full_send): all lists are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 // The building's history bit (m_buildingHistory bit 0, built once) in the copy the game reads here; false for an id outside 0..0x7f.
 bool building_built(uint32_t id);
@@ -280,10 +463,14 @@ namespace tutorials {
 // The messages (pkp_coop_link.cpp): tips another member has shown, and the waiting tip another process closed.
 void on_known_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_closed_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+// The hook sites (pkp_coop.cpp): entries 0xa8cc30 (the tip queue) and 0xa8a8b0 (the tip message box), w1 the tip id, site the
+// entry's main offset. In a session the Spectator Mode tips 0x1cb..0x1cd are not shown (returns 1, w0 = 0); 0 otherwise.
+int on_tip_show(::Ctx* c, uint64_t site);
 // Closes the waiting tip when it left the stage record here or elsewhere, shares the shown tips and sets the others' (once a frame).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();
-void on_member_joined();
+void send_whole();   // a member pulled (link::full_send): the whole history is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace tutorials
 
@@ -292,7 +479,8 @@ void on_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // anoth
 // Shares the habitat hints that became known here and sets the others' (once a frame).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();
-void on_member_joined();
+void send_whole();   // a member pulled (link::full_send): the whole set is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace hints
 
@@ -313,6 +501,8 @@ void on_log_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);       
 // Sends this player's purchases, asks for missing ones and gives another's purchase here at a safe moment (once a frame).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: what it lacks is asked again
+// The authority: its log, once taken as this world's (at its first tick in a session), holds a purchase of this shop entry.
+bool logged(uint16_t entry);
 void reset();
 
 // The place class: purchases the game puts in the world next to the buyer, not in the bag (pkp_coop_purchase_world.cpp).
@@ -344,7 +534,8 @@ void on_state_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   //
 // The authority sends its records when they change; a member asks until they arrive and sends what it took (once a frame).
 void tick(::Ctx* c);
 void on_session_change();   // this process joined or left: asked and sent again
-void on_member_joined();    // another member joined: the records are sent again
+void send_whole();   // a member pulled (link::full_send): the records are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace stock
 
@@ -355,7 +546,8 @@ void on_rows_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // host's shop (once a frame; the authority only in the world).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: sent again, a member's set is dropped
-void on_member_joined();    // another member joined: the rows are sent again
+void send_whole();   // a member pulled (link::full_send): the rows are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 // A member: the authority's rows are written into its copy of the shop, so a bent game answer may read it.
 bool applied();
 void reset();
@@ -375,12 +567,13 @@ namespace money {
 // The hook sites (pkp_coop.cpp).
 int on_pay(::Ctx* c);            // entry 0x637480, the coins of a claimed challenge: on a member only once per challenge, marked paid
 int on_claim_visitor(::Ctx* c);  // midhook 0x645d18, the PC's claim after its visitor test: a member's own claim pays here
-// The challenges claimed in the authority's save (pkp_coop_link.cpp): members on older builds pay from it; this build ignores it.
+// The challenges claimed in the authority's save (pkp_coop_link.cpp): a member reads it only as "the host has done it".
 void on_claimed_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // The authority sends what it claimed; a member's view of the done challenges follows its own claims (once a frame).
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the set is sent and learnt again
-void on_member_joined();    // another member joined: the whole set is sent again
+void send_whole();   // a member pulled (link::full_send): the whole set is sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace money
 
@@ -392,11 +585,14 @@ int on_habitat_scene(::Ctx* c);   // entry 0x45f2a0: the "new habitat" scene (sl
 void on_dex_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_dex_scene_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_habitat_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-void on_habitat_scene_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+void on_habitat_scene_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: the authority's pass-on
+void on_habitat_find_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);    // the authority: a member's own scene
 // Plays another member's scene or sets its finds at a safe moment, reads this player's lists and shares what grew (once a frame).
+// The authority plays no member's scene: a member's find plays on that member, the authority takes its bits only.
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the lists are read again, the whole lists sent
-void on_member_joined();    // another member joined: the whole lists are sent again
+void send_whole();   // a member pulled (link::full_send): the whole lists are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace discovery
 namespace held {
@@ -488,8 +684,13 @@ void reset();
 }  // namespace scenes
 
 namespace contents {
-// The hook site (pkp_coop.cpp): entry 0x12b544, a content's "play scene" command. A scene not played yet is remembered.
+// The hook site (pkp_coop.cpp): entry 0x12b544, a content's "play scene" command. A scene not played yet is remembered; an area
+// gate's refusal or hint scene is told to travel (on_gate_refused), played or not.
 int on_play_scene(::Ctx* c);
+// The event slot 0's runner plays now (1..0x18ff), 0 when none (0x2946d0).
+uint16_t current_event(::Ctx* c);
+// A stage-change request refuses an event now (0x92210 on GM+0x3bb600: phase below 5, kind not 0xf); its phase and kind.
+bool stage_request(uint32_t* phase, uint32_t* kind);
 // The hook sites (pkp_coop.cpp): midhooks 0x4774e8 (the event setup's "every character ready" test) and 0x47bfe4 (the start's IsMine
 // of one character). A remembered scene refused for a long time by a character another player holds takes its characters.
 int on_scene_take(::Ctx* c);
@@ -500,8 +701,25 @@ void tick(::Ctx* c, bool in_game);
 // The authority's contents got an "object used" notice (0x135d80: object kind, use category), its own player's or a member's
 // (pkp_coop_feed.cpp): a lost scene whose record waited on that use is looked at once, after the game's own records had their chance.
 void on_object_used(uint16_t object, uint16_t use);
-// A scene a lost record would have queued (pkp_coop_builddone.cpp's stuck chains): asked for with the same retry as a refused one.
-void ask_scene(::Ctx* c, uint32_t scene, const char* why);
+// A scene a lost record would have queued (pkp_coop_builddone.cpp's stuck chains, a routed scene): asked for with the same retry as
+// a refused one. Routed (a scene the game's own queue never tried here, pkp_coop_scenes_route.cpp): its first try is at the next safe
+// moment, and it is given up after a few starts that did not get past their start (its start aborts here; the authority plays it).
+// Polled (the authority's lost-scene rows of a box or an after condition, which keeps holding): the same retry, given up after a
+// few starts (a start that waited for a busy holder does not count); let go of unplayed after a counted start, its row does not
+// ask for it again until the row's condition stops holding. Other asks let go of are only logged.
+enum class Ask : uint8_t { Retry, Routed, Polled };
+void ask_scene(::Ctx* c, uint32_t scene, const char* why, Ask how = Ask::Retry);
+// The scene's played bit in this save (0x117650's bit; an unreadable save counts as played), its event (scene table row +0x1a, 0:
+// none), and whether it is remembered for a retry here (asked for by a content, ask_scene or a lost-scene row, not played or
+// started yet), and whether slot 0's runner is past the start of this event (states 1..5: the start did not abort).
+bool scene_played(uint32_t scene);
+uint16_t event_of(::Ctx* c, uint32_t scene);
+bool asking(uint32_t scene);
+bool playing(uint16_t event);
+// Record `record` of content `content` waits in the scheduler's list SC + `list` (layout::kContents*List, kBuildListDone), its
+// content alive (entry status below layout::kContentsEntryAlive): the record's address, else 0. A one-shot record that ran (or that
+// the run queue refused) is unlinked: 0 then, and with no scheduler.
+uint64_t listed(uint64_t list, uint16_t content, uint32_t record);
 void reset();
 }  // namespace contents
 
@@ -511,8 +729,22 @@ namespace travel {
 // runs only after the group's poll for the gate's area passed, so the poll comes before anything fades.
 int on_area_move(::Ctx* c);
 int on_gate_entry(::Ctx* c);
+// The gate refused by a content (modding-docs coop-v2/sync-overhaul/RE-NS-moretodo.md). Entry 0x7b0420 (pkp_coop.cpp), a door's
+// interact: an area gate's press (w1 4) is remembered. A content's refusal or hint scene for that press (contents::on_play_scene,
+// right after the press) marks the gate refused; once the scene's event chain ends (entry 0x47bd00, pkp_coop.cpp), the group is asked about
+// the gate as at its entry, whoever pressed. Each returns 0 / nothing: the game's code runs on.
+int on_gate_press(::Ctx* c);
+void on_gate_refused(::Ctx* c, uint32_t scene, uint16_t event);
+void on_chain_end(::Ctx* c);
 // The message (pkp_coop_link.cpp): the host opens the area poll a member asked for, in the member's name.
 void on_ask_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+// The hook sites (pkp_coop.cpp), every process. Entry 0x5820bc, the poll's end (w1 requester, w2 kind, x3 u8[4] yes, x4 u8[4]
+// participants): an area poll's result. Entry 0x46a788, the solo result of a poll that did not open (w0 index, w1 kind): why.
+void on_poll_end(::Ctx* c);
+void on_poll_refused(::Ctx* c);
+// Another member left (pkp_coop_link.cpp on_member): on the host, an open poll of any kind goes on without every participant that
+// has no character here (the leaver's once the game removed it).
+void on_member_left(int node);
 // Watches the game's poll: a member's area poll that passed is carried out by the host; a held move of the host's runs (once a frame).
 void tick(::Ctx* c);
 void reset();
@@ -655,7 +887,8 @@ bool abilities(Entries& out);      // pkp_coop_story.cpp: ability id -> 1
 bool dex(Entries& out);            // pkp_coop_discovery.cpp: dex number -> entry bits
 bool habitats(Entries& out);       // pkp_coop_discovery.cpp: habitat id -> bits
 bool recipes(Entries& out);        // pkp_coop_recipes.cpp: recipe id -> 1
-bool unlocks(Entries& out);        // pkp_coop_unlocks.cpp: (list << 16) | entry id -> 1
+bool unlocks(Entries& out);        // pkp_coop_unlocks.cpp: (list << 16) | entry id -> 1, the lists any member shares
+bool areas(Entries& out);          // pkp_coop_unlocks.cpp: (list << 16) | stage -> 1, the visited areas (the authority's alone)
 bool scenes(Entries& out);         // pkp_coop_events.cpp: played scene id -> 1
 bool area_levels(Entries& out);    // pkp_coop_digest.cpp: stage -> the level the game reads here
 bool gates(Entries& out);          // pkp_coop_digest.cpp: gate id -> the byte the gate getter reads here (non-zero)
@@ -663,22 +896,86 @@ bool trainer_level(Entries& out);  // pkp_coop_digest.cpp: 0 -> m_trainerLevel
 bool open_areas(Entries& out);     // pkp_coop_records.cpp: area 1..31 -> the open byte the area gate reads here (non-zero)
 bool story_flags(Entries& out);    // pkp_coop_digest.cpp: flag 1..20 -> 1 (m_storyCtrlFlag)
 bool homes(Entries& out);          // pkp_coop_digest.cpp: character index -> (kind << 8) | stage of its home, as read here
-// The authority sends its digest every few seconds; a member compares (once a frame, in a session).
+bool tutorials(Entries& out);      // pkp_coop_tutorials.cpp: tip id -> 1 (m_tutorialHistory bit 0)
+// The authority sends its digest every few seconds; a member compares, and a union domain that differs is repaired both ways
+// through its part's own queue (once a frame, in a session, outside the trip window).
 void tick(::Ctx* c, bool in_game);
 void on_digest_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_ask_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_full_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 void on_report_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+// The area entry's two sites (pkp_coop.cpp, right after the entry part's handler of the same site): the trip filing 0xbcde0 takes
+// the union domains' bits once more (the keep), the stage play start 0xb4240 queues again what the load lost of them.
+void on_trip_filed();
+void on_area_entry();
+// A domain's name for another part's log line ("none" for 0 or an unknown id), and how it is kept equal: "union" (repaired both
+// ways), "from host" (a member takes the authority's), "watch" (logged only).
+const char* describe(uint8_t id);
+const char* mode_of(uint8_t id);
+// A member: the last digest of this host domain differed only by this member's own extra entries (not a difference to report).
+bool own_extras(uint8_t id);
+
 void on_session_change();
 void reset();
+// FNV-1a 32 over n bytes from h (kFnvBasis to start): the digests' and the field audit's one hash.
+constexpr uint32_t kFnvBasis = 2166136261u;
+uint32_t fnv(uint32_t h, const uint8_t* p, size_t n);
 }  // namespace digest
 
-// ---- the ability check (pkp_coop_story.cpp) ----
-namespace story {
-// The hook site (pkp_coop.cpp): midhook 0x1140e8 in the ability check 0x113f10, its "a visitor reads the host's record" branch; a
-// member in the session takes the own-bits branch instead.
-int on_ability_check(::Ctx* c);
-}  // namespace story
+// ---- the union domains' repairs (each next to its part's digest reader): another member's (or, after a load, this process's own
+// kept) entries are fed to the part's own queue with their origin, exactly as its message handler does; the part sets them through
+// its own apply path. Each returns how many entries it queued (one already set here or already queued counts nothing). An entry
+// whose origin is this process (the keep) is set quietly, with no player line naming who shared it. ----
+namespace discovery {
+size_t repair_dex(const digest::Entries& theirs, int origin);        // dex number -> bits (0..0xf)
+size_t repair_habitats(const digest::Entries& theirs, int origin);   // habitat id -> bits (0..3)
+}  // namespace discovery
+namespace recipes {
+size_t repair(const digest::Entries& theirs, int origin);   // recipe id -> 1
+}  // namespace recipes
+namespace unlocks {
+size_t repair(const digest::Entries& theirs, int origin);   // (list << 16) | entry id -> 1; a list taken from the authority alone stays so
+}  // namespace unlocks
+namespace events {
+size_t repair_scenes(const digest::Entries& theirs, int origin);   // played scene id -> 1
+}  // namespace events
+namespace tutorials {
+size_t repair(const digest::Entries& theirs, int origin);   // tip id -> 1
+}  // namespace tutorials
+
+// ---- the field audit (pkp_coop_fields.cpp): every shared save field of the field table, compared and logged, never written ----
+namespace fields {
+// The authority hashes the fields' rows (a budget a frame) and sends them; a member compares (once a frame, outside the trip window).
+void tick();
+// The authority sent EntryDone to a member (pkp_coop_entry.cpp): a whole round goes out once the one under way is done.
+void on_entry_done();
+void on_digest_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: the authority's row hashes
+void on_session_change();
+void reset();
+}  // namespace fields
+
+// ---- the abilities (pkp_coop_abilities.cpp): the group record carries the bits; what a member's own talk and lines do to them ----
+namespace abilities {
+// The hook sites (pkp_coop.cpp), each returns 0 (the game's code runs on). Entry 0x12c35c, script command 0x12c35c (x0 = its
+// words: u8 id at +4, u32 1 set / 2 clear at +8): on a member that has the record's bits the write is held over the record and asked
+// of the authority. Entry 0x10c0d0, story-line step action 2 (record *(x1 + 8): +4 id, +6 0 clear), and entry 0x10c33c, step action
+// 8 (the next id of a tier ladder): on a member the write is held while its line is asked (the line itself goes to the authority,
+// pkp_coop_events.cpp). Midhook 0x1140e8 in the ability check 0x113f10, its "a visitor reads the host's record" branch: a member in
+// the session takes the own-bits branch instead.
+int on_script(::Ctx* c);
+int on_line_step(::Ctx* c);
+int on_tier_step(::Ctx* c);
+int on_check(::Ctx* c);
+// The message (pkp_coop_link.cpp): the authority runs a member's script command through the game's own 0x12c35c.
+void on_set_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+// The group record's write into a member's bits (pkp_coop_group.cpp Field::applied): the fix-ups are made at the next tick.
+void on_applied(const uint8_t* before, const uint8_t* after, size_t n, bool live);
+// A member asks again for what the record does not show yet; the record's writes get their fix-ups: the map refresh of abilities
+// 0x95 / 0x96, the "unlocked" line (once a frame).
+void tick(::Ctx* c);
+void on_session_change();   // this process joined or left: nothing is waited for
+void reset();
+}  // namespace abilities
 
 // ---- the story records (pkp_coop_records.cpp): the authority's story records, written into every member's save ----
 namespace records {
@@ -687,35 +984,30 @@ void on_record_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // The authority sends the records that changed; a member writes the authority's copies into its save at a safe moment (once a frame).
 void tick(bool in_game);
 void on_session_change();   // this process joined or left: copies forgotten, all records sent again
-void on_member_joined();    // another member joined: all records sent again
+void send_whole();   // a member pulled (link::full_send): all records are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 // A member: this record's copy of the authority is in the save (for this area, a per-area record), so a bent game answer may read it.
 bool applied(uint8_t id);
 void reset();
 }  // namespace records
-// ---- the Environment Levels (pkp_coop_levels.cpp): the authority's area levels, filled into every member's save ----
+// ---- the Environment Levels (pkp_coop_levels.cpp): a field of the group record; the level-up cue of a rise it writes ----
 namespace levels {
-// The message (pkp_coop_link.cpp): a member keeps the authority's 32 levels.
-void on_levels_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// The authority sends its levels at a join, on a change and every so often; a member fills the mirror bytes that are still 0.
-void tick();
-// A member: the fill, at once; how many mirror bytes it wrote.
-size_t fill_now();
-void on_session_change();   // this process joined or left: the copy forgotten, levels sent again
-void on_member_joined();    // another member joined: the levels are sent again
+// The group record's write into a member's levels (pkp_coop_group.cpp Field::applied): a live rise gets the game's cue at the next tick.
+void on_applied(const uint8_t* before, const uint8_t* after, size_t n, bool live);
+void tick(::Ctx* c);   // once a frame: the cues that wait
 void reset();
 }  // namespace levels
 // ---- the story flags (pkp_coop_story_flags.cpp): the 20 flags the content records set and test are the group's ----
 namespace storyflags {
-// The hook site (pkp_coop.cpp): entry 0x12c46c, contents action 0xbbd (x0 = its words). On a member that has the authority's
-// flags a set runs and is asked of the authority (returns 0), a clear does not run (returns 1). 0 everywhere else.
+// The hook site (pkp_coop.cpp): entry 0x12c46c, contents action 0xbbd (x0 = its words). On a member that has the group record's
+// flags a set runs, is held over the record and is asked of the authority (returns 0), a clear does not run (returns 1). 0
+// everywhere else.
 int on_flag_action(::Ctx* c);
-// The messages (pkp_coop_link.cpp): a member keeps the authority's flags; the authority sets the flag a member's record set.
-void on_flags_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
+// The message (pkp_coop_link.cpp): the authority sets the flag a member's record set.
 void on_set_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// The authority sends its flags at a join, on a change and every so often; a member writes them into its save (once a frame).
+// A member asks again for the sets the record does not show yet (once a frame).
 void tick();
-void on_session_change();   // this process joined or left: the copy forgotten, the flags sent again
-void on_member_joined();    // another member joined: the flags are sent again
+void on_session_change();   // this process joined or left: nothing is waited for
 void reset();
 }  // namespace storyflags
 // ---- the story talks (pkp_coop_skits.cpp): each character's story talk, its bubble and the objective that follows it ----
@@ -725,7 +1017,8 @@ void on_skits_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 // The authority sends the story talks that changed; a member sets the authority's through the game's setter at a safe moment.
 void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: copies forgotten, all sent again
-void on_member_joined();    // another member joined: all sent again
+void send_whole();   // a member pulled (link::full_send): all are sent at the next look
+bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace skits
 // ---- the role answers (pkp_coop_role.cpp) ----
@@ -750,6 +1043,24 @@ bool follower_ability(::Ctx* c, uint32_t ability, bool* own);
 // the session, outside Cloud Island, and the creature's record has parents. False on the authority and outside a session, where
 // the game's own test already is the answer.
 bool owns(::Ctx* c, uint64_t comp);
+// Where the session players are (pkp_coop_party.cpp, header): each answer is the game's own test made for every session player
+// here, this process's own first; *own: the own player met it (written only when true is returned). near_creature and placed_near
+// are false while the game's own player-place test refuses (0x117838: no own player, or event slot 0 plays a refusing event).
+//   box_holds: the cell is in the box (u16 min x, y, z, max x, y, z; an axis with a negative bound is not tested), as the game
+//   tests.
+//   anyone_in_box: some session player's cell is in the box (the place test alone: no event slot test).
+//   teammate_in_box: another session player's cell is in the box; *cell (written while looking) is the cell that is.
+//   near_creature: some session player is within `radius` of the first live creature of data id `data` (0x1106f0, conditions
+//   0xc80 / 0xc81).
+//   placed_near: a placed thing of the condition's kind lies in the condition's box around some session player (condition 0xb62;
+//   cond = the condition's words).
+//   in_owner_area: some session player stands in the "kind 5 owner" area (condition 0xa41).
+bool box_holds(const int16_t (&box)[6], const int16_t (&cell)[3]);
+bool anyone_in_box(const int16_t (&box)[6]);
+bool teammate_in_box(const int16_t (&box)[6], int16_t (&cell)[3]);
+bool near_creature(::Ctx* c, uint32_t data, float radius, bool* own);
+bool placed_near(::Ctx* c, uint64_t cond, bool* own);
+bool in_owner_area(::Ctx* c, bool* own);
 // The actor ids of the creatures the session's players invited to follow them (every slot's list), at most `most`; the count.
 constexpr size_t kInvitedMost = 20;   // 4 lists of 5
 size_t invited(uint16_t* ids, size_t most);
@@ -766,19 +1077,27 @@ void on_member_change(int node, bool joined);
 void bags_tick();    // once a frame: the authority follows the bag records and sends the sums when they changed
 void bags_reset();
 // The hook sites (pkp_coop.cpp), one per row of pkp_coop_party_table.inc (site: its main offset). A fact row's entry hook: in a
-// session the party's answer is written and the handler does not run (returns 1). An off row's midhook after a `bl`: in a session
+// session the party's answer is written and the handler does not run (returns 1); a contents trigger about where the players are
+// answers for any session player on the authority (a member runs the game's handler, returns 0). An off row's midhook after a `bl`: in a session
 // x0 becomes the answer that does not refuse (returns 0). A count row's midhook after the `bl` that counts an item in this
 // player's bag: in a session x0 becomes the count the party's answer is made from (returns 0). All return 0 untouched outside a
 // session.
 // A predicate row's entry hook (x0 = the function's argument, x30 = its caller): on a member the party's answer 1 is returned and
 // the function does not run (returns 1), except for the callers the row keeps the game's answer for.
+// The near row's entry hook (0x1106f0, w0 the data id, s0 the radius, x30 the caller), for its listed contents callers only: as a
+// contents trigger fact (returns 1 when it answered).
 int on_fact(::Ctx* c, uint64_t site);
 int on_off(::Ctx* c, uint64_t site);
 int on_count(::Ctx* c, uint64_t site);
 int on_pred(::Ctx* c, uint64_t site);
+int on_near(::Ctx* c, uint64_t site);
 // A leader row's midhook at a compare of a creature's leader with this player: in a session a leader that is any player of the
 // session passes (returns 0).
 int on_leader(::Ctx* c, uint64_t site);
+// A where row's midhook after the `bl` that read this player's cell (0x117838; x0 its answer, the cell on the stack, the box's six
+// bounds in registers): on the authority in a session, when the own cell is outside the box and a teammate's is inside, the
+// teammate's cell is written over it, so the game's own compare passes; a member keeps the game's own answer (returns 0).
+int on_where(::Ctx* c, uint64_t site);
 void tick();    // once a frame: the marks of the rows logged this session clear when the session closes
 void reset();
 }  // namespace party
@@ -798,8 +1117,8 @@ int on_gift_apply(::Ctx* c);   // midhook 0x21c46c: the authority's apply of a m
 // The messages (pkp_coop_link.cpp).
 void on_ask_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);     // the authority: a member's gain or flag
 void on_state_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: the authority's friend records
-// Another member joined (its node): the authority sends it every friend record it has.
-void on_member_joined(int node);
+// A member pulled the group's state (its node; link::full_send): the authority sends it every friend record it has, at once.
+void send_whole(int node);
 // A member sends what waits; the authority sends the friend records that changed (once a frame).
 void tick(::Ctx* c);
 void reset();
@@ -821,20 +1140,21 @@ int on_fed(::Ctx* c);
 // posts, so a member's of the same event is not posted twice. From one of the two "object used" notifiers (0x135d80, 0x135cf4): on a
 // member in the session the notice is queued for the authority. The game's own code runs everywhere (returns 0).
 int on_notice(::Ctx* c);
-// The hook site (pkp_coop.cpp): entry 0x1350c0, a record put into the scheduler's run queue. On a member, called from the notifier
-// of a notice just queued for the authority: that event is marked as taken by a record here. Returns 0.
+// The hook site (pkp_coop.cpp): entry 0x1350c0, a record put into the scheduler's run queue. On the authority, while the feed
+// posts an intent's notice: the record is counted (what "a record ran" means for the intent). Returns 0.
 int on_record_queued(::Ctx* c);
-// The message (pkp_coop_link.cpp): a member's creature event, posted on the authority at a safe moment.
-void on_event_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// Sends a member's events and posts the authority's received ones (once a frame, after the channel's handlers).
-void tick(::Ctx* c, bool in_game);
+// The authority, a member's creature intent (intents::Kind Talked, Ended, Used, Fed; pkp_coop_intents.cpp): valid, and its apply
+// (the game's own notice, and for a feed the eat, for the authority's copy of the character; again: a notice posted before, posted
+// once more, never the eat).
+bool valid_intent(const intents::Intent& it);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
 void reset();
 }  // namespace feed
-// ---- the authority's run of a record for a member whose own copy ran (pkp_coop_behalf.cpp) ----
+// ---- the authority's run of a record for a member's notice (pkp_coop_behalf.cpp) ----
 namespace behalf {
-// The feed, around its post of a member's notice (taken: a record on the member's process took it): the records the notifier
-// queues between the two were queued by that member's notice, and with taken they are run for that member.
-void begin(uint8_t origin, bool taken);
+// The feed, around its post of a member's notice: the records the notifier queues between the two were queued by that member's
+// notice, and are run for that member.
+void begin(uint8_t origin);
 void end();
 // The record whose actions run now: its content entry and id, and the member whose relayed notice queued it (-1: none did).
 struct Run {
@@ -843,15 +1163,33 @@ struct Run {
 };
 bool running(Run* out);
 // The hook sites (pkp_coop.cpp), each returns 0 but the last. Entry 0x1350c0: a record queued by the notifier between begin and
-// end is remembered. Entry 0x131200: the record whose actions run from now. Entries 0x12b544 (before the contents scenes' own
-// look), 0x12af00, 0x12b108, 0x12dbb8, the actions on the acting player (play scene, the two warps, the push): on the authority,
-// while a remembered record runs, the action does not run (returns 1).
+// end is remembered. Entry 0x131200: the record whose actions run from now. Entries 0x12af00, 0x12b108, 0x12dbb8, the actions on
+// the acting player (the two warps, the push): on the authority, while a remembered record runs, the action does not run (returns
+// 1). Its play scene goes by the scene routing (pkp_coop_scenes_route.cpp).
 int on_record_queued(::Ctx* c);
 int on_record_run(::Ctx* c);
 int on_actor_action(::Ctx* c);
 void tick();    // once a frame: a remembered record that is no longer queued is forgotten
 void reset();
 }  // namespace behalf
+// ---- a content scene on the member who caused it (pkp_coop_scenes_route.cpp) ----
+namespace sceneroute {
+// How a routed scene ended on its member (wire SceneRouteEnd's result).
+enum class End : uint8_t { Plays = 1, PlayedBefore = 2, OtherStage = 3, NotPlayed = 4 };
+// The hook site (pkp_coop.cpp): entry 0x12b544, after behalf's look and before the contents scenes'. On the authority, a record a
+// member's relayed notice queued (behalf::running) asks for an unplayed scene: an allowed scene goes to that member and the command
+// does not run here (returns 1); any other stays here, and the member is told (returns 0: the contents scenes' retry looks on).
+int on_play_scene(::Ctx* c);
+// The messages (pkp_coop_link.cpp).
+void on_route_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);       // a member: play the scene here
+void on_end_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);         // the authority: how it ended there
+void on_elsewhere_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: it plays on the authority
+// Another member joined or left (pkp_coop_link.cpp on_member): a leaver's routed scenes come back to the authority's own retry.
+void on_member_change(::Ctx* c, int node, bool joined);
+// A member: its routed scenes are watched until they play or are given up, and the end is sent (once a frame).
+void tick(::Ctx* c);
+void reset();
+}  // namespace sceneroute
 // ---- a gimmick press a story content took instead of the use (pkp_coop_owner.cpp) ----
 namespace owner {
 // The hook sites (pkp_coop.cpp): midhooks at the `tbz w0` after a use posts its press to the contents (0x765b54) in five gimmick
@@ -881,10 +1219,10 @@ namespace newcomer {
 // The hook site (pkp_coop.cpp): midhook 0x48235c, the talk end step's `bl 0x3b9674` (the befriend). On a member in the session, a
 // creature with no parents yet is queued for the authority; the game's own call runs on (returns 0).
 int on_befriend(::Ctx* c);
-// The message (pkp_coop_link.cpp): a member's new creature, befriended on the authority at a safe moment.
-void on_ask_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
-// Sends a member's new creatures; the authority makes the waiting ones (once a frame, after the channel's handlers).
-void tick(::Ctx* c, bool in_game);
+// The authority, a member's new creature (intents::Kind::Newcomer; pkp_coop_intents.cpp): valid, and its apply (the host's own
+// befriend for it, once).
+bool valid_intent(const intents::Intent& it);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
 void reset();
 }  // namespace newcomer
 // ---- the session's doors in the menus (pkp_coop_doors.cpp) ----
@@ -908,14 +1246,18 @@ void reset();
 namespace takeout {
 // The hook site (pkp_coop.cpp): midhook 0x2eea74 in the shared move 0x2ee774, the `and w3, w0, #1` after its IsVisitor call that picks
 // the store the moved item is removed from. Called by the take-out screen for kinds 0x14 / 0x1a, a visitor's answer becomes 0 (the
-// own store, the one listed); returns 0.
+// own store, the one listed); a written save is owed for the take (savenow); returns 0.
 int on_remove_store(::Ctx* c);
-// Asks the game's autosave to save after each such take until a save written after it holds the emptied box (once a frame).
+}  // namespace takeout
+// ---- save now and confirm the save was written (pkp_coop_savenow.cpp) ----
+namespace savenow {
+// A change of this process's save state wants a written save (a take-out, a deposit, a placed rebuilding kit); returns the change's
+// number (the journal's "the game save holds change N").
+uint32_t owe();
+// Asks the game's autosave to save until a save that started after the last owed change has written (once a frame).
 void tick(::Ctx* c);
 void reset();
-// Another part changed this member's own store outside the take-out screen (pkp_coop_deposit.cpp): a save is owed as for a take.
-void owe_save();
-}  // namespace takeout
+}  // namespace savenow
 // ---- a member's deposit into the story's materials drop (pkp_coop_deposit.cpp) ----
 namespace deposit {
 // pkp_coop_owner.cpp, at a member's grant of the drop (class 0x326dc98, x23 = g, owned here): true when this module runs the use
@@ -952,6 +1294,16 @@ void tick(::Ctx* c, bool in_game);
 void on_session_change();   // this process joined or left: the queue dropped, the next area entry checked again
 void reset();
 }  // namespace builddone
+// ---- old saves' stuck story states, repaired on the authority (pkp_coop_repairs.cpp) ----
+namespace repairs {
+// The authority's loader state 0xc (group::on_stage_data, after the record went into the save): the byte repairs. What it writes
+// in a group record field the record's next look takes.
+void on_stage_data();
+// Once per area entry, at the first safe moment a while after the stage start: the repairs that need the world (once a frame).
+void tick(::Ctx* c, bool in_game);
+void on_session_change();   // this process joined or left: the next settled area runs the repairs again
+void reset();
+}  // namespace repairs
 // ---- a story follow on a member (pkp_coop_follow.cpp) ----
 namespace follow {
 // The hook site (pkp_coop.cpp): entry 0x2a1ed4, the contents' "follow this player" attach (command 0xdac mode 3, through 0x117b18).
@@ -1010,6 +1362,64 @@ void before_move(::Ctx* c);
 void tick(::Ctx* c, bool in_game);
 void reset();
 }  // namespace carry
+// ---- the group record (pkp_coop_group.cpp): the authority's shared save fields, with sequence numbers, in every process's save ----
+namespace group {
+// The record's fields (wire::Type::GroupState and the group-state file carry them by this id).
+enum class Domain : uint8_t {
+    TownFlags = 1,      // m_charaTownFlag, R+0x4a27cc
+    TownTargets = 2,    // m_targetStageForEnableMoveStage, R+0x4a32e0
+    StageFlags = 3,     // m_storyStageUniqueFlag, R+0x4a26cc + stage * 8
+    MissionUi = 4,      // m_storyQuestUIState, R+0x4a4100 + row
+    TrainerLevel = 5,   // m_trainerLevel, R+0x4a4400
+    StoryFlags = 6,     // m_storyCtrlFlag, R+0x4a26c8 (flags 1..20)
+    Abilities = 7,      // the ability bits, R+0x4a26a8 (ids 1..0xf9)
+    StoryLines = 8,     // m_story[1..0xfe], R+0x4a4410 + b * 0x10, each entry's +8..+0xd
+    SaveFlag = 9,       // R+0xa0 bit 0 (story-line step action 9)
+    AreaLevels = 10,    // m_developmentLevel, R+0x741494 + stage (a visitor's mirror R+0x1718490)
+};
+constexpr size_t kDomainCount = 10;
+// A field's part hears what a member's readers' copy held before and after the record wrote it (n bytes; live: a write at the
+// member's own tick, not an area load's), for the fix-ups a byte write does not make.
+using Applied = void (*)(const uint8_t* before, const uint8_t* after, size_t n, bool live);
+// The area load's sites (pkp_coop.cpp). The trip filing 0xbcde0 (after the entry part): the authority takes its last changes into
+// the record. Loader state 0xc 0xb2874 (after the CMNDAT read, before the stage start 0xb2920): the authority applies the record
+// into its save (its first one seeds the record), so the stage start's writes and the held messages land on top. The stage play
+// start 0xb4240 (after the entry part replayed the held messages): a member applies the authority's copy into its save.
+void on_trip_filed();
+void on_stage_data();
+void on_area_entry();
+// The authority looks for changes and sends them; a member writes the record wherever its save differs (once a frame, a held tick).
+void tick(bool in_game);
+void on_state_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);   // a member: the authority's fields
+// A member: the record has field d (the authority's copy arrived), its byte `at` (0 without one), and n bytes from `at` (false
+// without one).
+bool have(Domain d);
+uint8_t byte(Domain d, size_t at);
+bool bytes(Domain d, size_t at, uint8_t* out, size_t n);
+// A member: its bits `mask` of byte `at` of field d (a write it asked the authority for) are kept at `value` over the record, also
+// after a load, until the record has them or a time limit passes; hold_bytes() keeps n whole bytes at `values` likewise, let_go()
+// ends the hold of n bytes; held() says whether bits still are held.
+void hold(Domain d, size_t at, uint8_t mask, uint8_t value);
+void hold_bytes(Domain d, size_t at, const uint8_t* values, size_t n);
+void let_go(Domain d, size_t at, size_t n);
+bool held(Domain d, size_t at, uint8_t mask);
+// The authority: the whole record's image for the group-state file (false: no record yet).
+bool image(std::vector<uint8_t>* out);
+// This process joined or left a session (pkp_coop_link.cpp on_member): a member's copy is dropped; the authority keeps its record.
+void on_session_change(bool joined, bool authority);
+void send_whole();   // a member pulled (link::full_send): the whole record goes at the next look
+bool whole_due();    // that whole send has not gone out yet
+void reset();
+}  // namespace group
+// ---- the group-state file (pkp_coop_groupfile.cpp): <save dir>/group.bin, the group record between sessions ----
+namespace groupfile {
+// The file's record image (group::image's layout); false: none, or not one of this build (logged).
+bool read(std::vector<uint8_t>* image);
+// The authority, at a save point (pkp_coop_savecopy.cpp, before the copy is read): the record now, written whole. False: no record
+// yet, or the write failed (logged).
+bool write();
+}  // namespace groupfile
+
 // ---- the one shared save (pkp_coop_savecopy.cpp) ----
 namespace savecopy {
 // At the feature's install, before the game opens its save: a received copy left half moved is completed; this PC's copy is read.

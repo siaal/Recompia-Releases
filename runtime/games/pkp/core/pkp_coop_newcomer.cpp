@@ -27,13 +27,12 @@
 //
 // Here, a member in the session outside Cloud Island (quests::member_rules()): at 0x48235c (midhook on the `bl 0x3b9674`, x0 = comp)
 // in a talk this player holds, for a creature its copy has no parents for, the creature (actor handle comp +0x8, chara comp +0xc, the
-// stage) is queued for the authority and sent once the talk has ended (or after kSendWait). The member's own call runs as before.
-// The authority, at a safe moment (same stage, can walk, no talk of its own; it waits for one as long as it takes and drops the ask
-// only on a stage change, since the member sends it once and that first talk does not come again), finds the creature (0x333f10
-// on the handle: its component, or the stand-in when it is not loaded here: dropped; the chara must match) and, when it still has
-// no parents (the "once": another member's or the host's own talk got there first), makes the host's own end-step call
-// 0x3b9674(comp, &its own user id, 0, 1). The creature is then the host's resident, as when the host talks to it, and its parents
-// reach every member by kind 0xb.
+// stage) becomes an intent for the authority (pkp_coop_intents.cpp: sent once the talk has ended; it waits for its area and a safe
+// moment there, since the member sends it once and that first talk does not come again). The member's own call runs as before.
+// The authority finds the creature (0x333f10 on the handle: its component, or the stand-in when it is not loaded here: NoTarget; the
+// chara must match) and, when it still has no parents (the "once": another member's or the host's own talk got there first: done),
+// makes the host's own end-step call 0x3b9674(comp, &its own user id, 0, 1). The creature is then the host's resident, as when the
+// host talks to it, and its parents reach every member by kind 0xb.
 // The game's own forward runs 0x3b9b40 on the host a second time (in either order); with w2 = 1 that run skips 0x1be640, and the
 // rest of it sets state and once-bits (0x5d1620 returns when the bit is set already).
 #include "core/pkp_coop_internal.h"
@@ -41,10 +40,8 @@
 #include "core/pkp_layout.h"
 
 #include <cstddef>
-#include <vector>
 
 #include "nxrt/log.h"
-#include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::newcomer {
 
@@ -56,23 +53,8 @@ constexpr uint64_t kNoComponent = 0x3567db0;
 constexpr uint64_t kHasParents = 0x285100;    // (comp) -> bit 0: its record (as this process selects it) has a parents user id
 constexpr uint64_t kBefriend = 0x3b9674;      // (comp, &u8[16] user id, w2, w3): the talk end step's call
 constexpr uint64_t kCompHandle = 8, kCompChara = 0xc;
-constexpr double kSendWait = 30.0;   // a member's newcomer is sent at the latest this long after the talk's end step
-constexpr double kWaitLine = 60.0;   // the authority: a wait for a safe moment this long is logged once, with why
-constexpr size_t kQueue = 16;
-
-struct Newcomer {
-    uint16_t handle;
-    uint16_t chara;
-    uint8_t stage;
-    uint8_t origin;   // the authority: the member's node
-    double at;
-};
 
 struct State {
-    std::vector<Newcomer> outgoing;   // a member's newcomers not sent yet
-    std::vector<Newcomer> incoming;   // the authority's received newcomers not applied yet
-    double held_at = 0.0;             // the authority: since when they wait with no safe moment (0: not waiting)
-    bool wait_logged = false;         // the authority: this wait's kWaitLine line is written
     alignas(8) uint16_t handle_arg = 0;                     // 0x333f10's argument (guest addresses are host addresses)
     alignas(8) uint8_t uid_arg[layout::kUserIdSize] = {};   // 0x3b9674's user id
 };
@@ -84,76 +66,6 @@ State& st() {
 uint8_t stage() {
     const uint64_t gm = guest::rd<uint64_t>(base() + layout::kGameState);
     return guest::ok(gm, layout::kStateStage + 1) ? guest::rd<uint8_t>(gm + layout::kStateStage) : 0;
-}
-
-void send() {
-    State& s = st();
-    const double now = qpc::seconds();
-    size_t sent = 0;
-    for (const Newcomer& n : s.outgoing) {
-        if (talk::talking() && now - n.at < kSendWait) break;   // after this player's talk, in order
-        if (!link::to_authority(wire::Type::NewcomerAsk, wire::Writer(link::self()).u16(n.handle).u16(n.chara).u8(n.stage).take()))
-            break;   // kept for the next frame
-        NXLOG_I(kTag, "Co-op newcomer: chara %u (actor %04x) met for the first time here, sent to the authority", n.chara, n.handle);
-        ++sent;
-    }
-    s.outgoing.erase(s.outgoing.begin(), s.outgoing.begin() + static_cast<std::ptrdiff_t>(sent));
-}
-
-// The authority: the host's own end-step call for the creature. False when the creature is not here.
-bool settle(::Ctx* c, const Newcomer& n) {
-    State& s = st();
-    s.handle_arg = n.handle;
-    const uint64_t comp = guest::call(c, base() + kComponentOf, reinterpret_cast<uint64_t>(&s.handle_arg));
-    if (!comp || comp == base() + kNoComponent || !guest::ok(comp, kCompChara + 4) || guest::rd<uint32_t>(comp + kCompChara) != n.chara)
-        return false;
-    if (guest::call(c, base() + kHasParents, comp) & 1) {
-        NXLOG_I(kTag, "Co-op newcomer: node %u's first talk with chara %u: it lives here already", n.origin, n.chara);
-        return true;
-    }
-    const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
-    if (!r || !guest::ok(r + layout::kOwnUserId, layout::kUserIdSize)) return false;
-    for (size_t i = 0; i < layout::kUserIdSize; ++i) s.uid_arg[i] = guest::rd<uint8_t>(r + layout::kOwnUserId + i);
-    const uint64_t ret = guest::call(c, base() + kBefriend, comp, reinterpret_cast<uint64_t>(s.uid_arg), 0, 1);
-    NXLOG_I(kTag, "Co-op newcomer: node %u's first talk with chara %u (actor %04x) made here: returned %u, has parents now: %s",
-            n.origin, n.chara, n.handle, static_cast<unsigned>(ret & 1),
-            (guest::call(c, base() + kHasParents, comp) & 1) ? "yes" : "no");
-    return true;
-}
-
-void apply(::Ctx* c, bool in_game) {
-    State& s = st();
-    const uint8_t here = stage();
-    for (size_t i = 0; i < s.incoming.size();) {
-        const Newcomer& n = s.incoming[i];
-        if (n.stage != here) {
-            NXLOG_I(kTag, "Co-op newcomer: node %u's first talk with chara %u dropped (another stage here)", n.origin, n.chara);
-            s.incoming.erase(s.incoming.begin() + static_cast<std::ptrdiff_t>(i));
-            continue;
-        }
-        ++i;
-    }
-    if (s.incoming.empty()) {
-        s.held_at = 0.0;
-        s.wait_logged = false;
-        return;
-    }
-    if (const char* why = talk::talking() ? "this player's own talk" : session::walk_block(in_game)) {
-        const double now = qpc::seconds();
-        if (s.held_at == 0.0) s.held_at = now;
-        if (!s.wait_logged && now - s.held_at >= kWaitLine) {
-            s.wait_logged = true;
-            NXLOG_I(kTag, "Co-op newcomer: no safe moment here for %.0f s (%s); %zu first talks wait for one", now - s.held_at, why,
-                    s.incoming.size());
-        }
-        return;
-    }
-    s.held_at = 0.0;
-    s.wait_logged = false;
-    const Newcomer n = s.incoming.front();
-    s.incoming.erase(s.incoming.begin());
-    if (!settle(c, n))
-        NXLOG_I(kTag, "Co-op newcomer: node %u's first talk with chara %u dropped (the creature is not loaded here)", n.origin, n.chara);
 }
 
 }  // namespace
@@ -170,39 +82,29 @@ int on_befriend(::Ctx* c) {
         NXLOG_I(kTag, "Co-op newcomer: chara %u's first-talk end ran here, but this player holds no talk: not sent", chara);
         return 0;
     }
-    State& s = st();
-    if (s.outgoing.size() < kQueue)
-        s.outgoing.push_back(
-            Newcomer{guest::rd<uint16_t>(comp + kCompHandle), static_cast<uint16_t>(chara), stage(), link::self(), qpc::seconds()});
+    intents::add(intents::Kind::Newcomer, stage(), guest::rd<uint16_t>(comp + kCompHandle) | chara << 16, 0);
     return 0;   // the member's own call runs on
 }
 
-void on_ask_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
-    const uint16_t handle = r.u16(), chara = r.u16();
-    const uint8_t at = r.u8();
-    State& s = st();
-    if (!r.ok() || !link::is_authority() || chara >= layout::kFriendCount || at == layout::kStageCloudIsland) return;
-    for (const Newcomer& n : s.incoming)
-        if (n.chara == chara) return;   // asked already
-    if (s.incoming.size() >= kQueue) return;
-    s.incoming.push_back(Newcomer{handle, chara, at, origin, qpc::seconds()});
+bool valid_intent(const intents::Intent& it) {
+    return (it.a >> 16) < layout::kFriendCount && it.b == 0 && it.stage != layout::kStageCloudIsland;
 }
 
-void tick(::Ctx* c, bool in_game) {
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool) {
+    using intents::Verdict;
     State& s = st();
-    if (!c) return;
-    if (!link::in_session()) {
-        s.outgoing.clear();
-        s.incoming.clear();
-        return;
-    }
-    if (link::is_authority()) {
-        s.outgoing.clear();
-        apply(c, in_game);
-    } else {
-        s.incoming.clear();
-        send();
-    }
+    const uint32_t chara = it.a >> 16;
+    s.handle_arg = static_cast<uint16_t>(it.a);
+    const uint64_t comp = guest::call(c, base() + kComponentOf, reinterpret_cast<uint64_t>(&s.handle_arg));
+    if (!comp || comp == base() + kNoComponent || !guest::ok(comp, kCompChara + 4) || guest::rd<uint32_t>(comp + kCompChara) != chara)
+        return {Verdict::NoTarget, 0, "the creature is not loaded here"};
+    if (guest::call(c, base() + kHasParents, comp) & 1) return {Verdict::Done, 0, "it lives here already"};
+    const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
+    if (!r || !guest::ok(r + layout::kOwnUserId, layout::kUserIdSize)) return {Verdict::Wait, 0, "no save here"};
+    for (size_t i = 0; i < layout::kUserIdSize; ++i) s.uid_arg[i] = guest::rd<uint8_t>(r + layout::kOwnUserId + i);
+    guest::call(c, base() + kBefriend, comp, reinterpret_cast<uint64_t>(s.uid_arg), 0, 1);
+    return (guest::call(c, base() + kHasParents, comp) & 1) ? intents::Result{Verdict::Applied, 0, "befriended here: it has parents now"}
+                                                            : intents::Result{Verdict::Applied, 0, "befriend made here, still no parents"};
 }
 
 void reset() { st() = State{}; }

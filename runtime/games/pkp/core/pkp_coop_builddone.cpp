@@ -17,9 +17,10 @@
 //   0x86322c (midhook, buildstart's commit site too; pkp_coop.cpp dispatches here first): on the authority in a session, every
 //   commit with a sender (w2 != 0xff) is journalled; one of state 0xc over a build not yet at 0xc is queued with the type x28
 //   holds there (no guest call at the hook, no object read later). The frame tick drops one this process sent itself (x28 is the
-//   type only on the other-sender path) and posts the game's own 0x136308(SC, type) at the feed's safe moment (no talk of this
-//   player, can walk, no stage change): 0x1353a0 drops a notice silently when its own gate is closed. A wait ends at the stage
-//   change, with a refusal line. List SC+0xdb778's record count (+0x24) is read before and after the post (a one-shot record that
+//   type only on the other-sender path) and posts the game's own 0x136308(SC, type) when the contents scheduler can take a notice
+//   (intents::post_block: its gate open, as 0x1353a0 drops a notice silently when it is closed; no stage-change request; no
+//   autosave; never in this process's trip window), whatever this player does. A wait ends at the stage change, with a refusal
+//   line. List SC+0xdb778's record count (+0x24) is read before and after the post (a one-shot record that
 //   ran is unlinked); most completions have no record waiting, so the counts are shown, not judged.
 // Saves where the notice was lost already (the stuck chain): on the authority, once per area entry (the edge of
 // session::area_settled), in the quest's own stage (0x11ac38): the quest at 3, its scene not played, the building's history bit set
@@ -37,6 +38,7 @@
 //   is asked for with the contents' own scene retry (pkp_coop_contents.cpp, the record's own command 2000);
 //   armed, still listed and no finished building here: a waiting line.
 // Nothing is persisted: the row stops holding once the scene played or the quest moved on.
+#include "core/pkp_contents_lists.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -52,7 +54,6 @@ namespace nxrt::games::pkp::coop::builddone {
 
 namespace {
 
-constexpr uint32_t kWalkMax = 4096;
 constexpr uint8_t kDone = 0xc, kNoSender = 0xff, kTypeMax = 0x7f;
 constexpr int kInWorkFirst = 7;   // build states kInWorkFirst..kDone - 1: under construction (0xb81 tests 7..9)
 constexpr int kNone = -1;   // building_state: no active build record holds a building of that type
@@ -79,7 +80,7 @@ struct Done {
 };
 struct State {
     std::vector<Done> commits;     // seen at the commit site, the sender not checked yet
-    std::vector<Done> waiting;     // a member's, waiting for a safe moment
+    std::vector<Done> waiting;     // a member's, waiting until intents::post_block clears
     bool settled = false;          // session::area_settled at the last frame
     bool due = false;              // this area entry's stuck-chain check has not run yet
     uint8_t due_stage = 0;
@@ -93,17 +94,14 @@ bool authority() { return link::in_session() && link::is_authority(); }
 
 uint64_t save_root() { return guest::rd<uint64_t>(base() + layout::kSaveRoot); }
 
-uint64_t scheduler() {
-    const uint64_t gm = guest::rd<uint64_t>(base() + layout::kGameState);
-    return guest::ok(gm + layout::kContentsScheduler, 8) ? guest::rd<uint64_t>(gm + layout::kContentsScheduler) : 0;
-}
+uint64_t scheduler() { return contentslists::scheduler(base()); }
 
 uint32_t record_count(uint64_t sc) {
     const uint64_t at = sc + layout::kBuildListDone + layout::kContentsListCount;
     return guest::ok(at, 4) ? guest::rd<uint32_t>(at) : 0;
 }
 
-// Why this is not the moment to post a notice (the feed's safe moment), or nullptr when it is.
+// Why this is not the moment for the stuck-chain repair (it may ask for a scene), or nullptr when it is.
 const char* busy(bool in_game) {
     if (talk::talking()) return "this player's own talk";
     if (travel::moving()) return "a stage change";
@@ -115,30 +113,6 @@ void notify(::Ctx* c, uint64_t sc, int8_t type, uint32_t& a, uint32_t& b) {
     a = record_count(sc);
     guest::call(c, base() + layout::kBuildDoneNotice, sc, static_cast<uint64_t>(static_cast<uint8_t>(type)));
     b = record_count(sc);
-}
-
-// The record id of content in list sc + list, among the alive entries.
-bool listed(uint64_t sc, uint64_t list, uint16_t content, uint32_t record) {
-    const uint64_t l = sc + list;
-    if (!guest::ok(l, layout::kContentsListCount + 4)) return false;
-    const uint32_t n = guest::rd<uint32_t>(l + layout::kContentsListCount);
-    uint64_t node = guest::rd<uint64_t>(l + layout::kContentsListFirst);
-    for (uint32_t i = 0; i < n && i < kWalkMax && node && node != l; ++i) {
-        if (!guest::ok(node, layout::kContentsNodeNext + 8)) return false;
-        const uint64_t rec = guest::rd<uint64_t>(node);
-        node = guest::rd<uint64_t>(node + layout::kContentsNodeNext);
-        if (!guest::ok(rec, layout::kContentsRecId + 4)) continue;
-        const uint32_t index = guest::rd<uint32_t>(rec + layout::kContentsRecEntry);
-        if (index >= layout::kContentsEntryCount) continue;
-        const uint64_t entry = sc + layout::kContentsEntries + index * layout::kContentsEntrySize;
-        if (!guest::ok(entry, layout::kContentsEntryStatus + 4) ||
-            guest::rd<uint32_t>(entry + layout::kContentsEntryStatus) >= layout::kContentsEntryAlive)
-            continue;
-        if (guest::rd<uint16_t>(entry + layout::kContentsEntryId) == content &&
-            guest::rd<uint32_t>(rec + layout::kContentsRecId) == record)
-            return true;
-    }
-    return false;
 }
 
 bool scene_played(uint64_t root, uint16_t scene) {
@@ -196,8 +170,8 @@ void resolve(::Ctx* c) {
     s.commits.clear();
 }
 
-// The queued notices: dropped at a stage change, posted one a frame at a safe moment (a move under way only holds them).
-void post(::Ctx* c, bool in_game, uint8_t here) {
+// The queued notices: dropped at a stage change, posted one a frame when the scheduler can take one (a trip window only holds them).
+void post(::Ctx* c, uint8_t here) {
     State& s = st();
     for (size_t i = 0; i < s.waiting.size();) {
         const Done& d = s.waiting[i];
@@ -206,10 +180,10 @@ void post(::Ctx* c, bool in_game, uint8_t here) {
             continue;
         }
         journal::Rec(journal::Area::Sync, "build notice")
-            .refused("type %d: the stage changed before a safe moment", d.type);
+            .refused("type %d: the stage changed before the scheduler could take it", d.type);
         s.waiting.erase(s.waiting.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (s.waiting.empty() || busy(in_game)) return;
+    if (s.waiting.empty() || entry::in_trip() || intents::post_block(c)) return;   // a post in the trip window is reloaded away
     const uint64_t sc = scheduler();
     if (!sc) return;
     const Done d = s.waiting.front();
@@ -240,8 +214,8 @@ void repair(::Ctx* c, bool in_game, uint8_t here) {
         if (quest_state(root, k.quest) != 3 || scene_played(root, k.scene) || !unlocks::building_built(k.building)) continue;
         const int built = building_state(c, k.building);
         if (built >= kInWorkFirst && built < kDone) continue;   // it stands unfinished in this world
-        const bool armed = listed(sc, layout::kBuildListDone, k.content, k.wait_record);
-        const bool spent = armed && !listed(sc, layout::kContentsPolled, k.content, k.before_record);
+        const bool armed = contents::listed(layout::kBuildListDone, k.content, k.wait_record);
+        const bool spent = armed && !contents::listed(layout::kContentsPolled, k.content, k.before_record);
         journal::Rec r(journal::Area::Sync, "stuck build");
         r.in("quest %u=3 scene %u unplayed building %u built (state %d here, -1 none); record %u armed=%d record %u spent=%d",
              k.quest, static_cast<unsigned>(k.scene), static_cast<unsigned>(k.building), built, k.wait_record, armed ? 1 : 0,
@@ -291,7 +265,7 @@ void tick(::Ctx* c, bool in_game) {
     }
     const uint8_t here = session::area_stage();
     resolve(c);
-    post(c, in_game, here);
+    post(c, here);
     repair(c, in_game, here);
 }
 

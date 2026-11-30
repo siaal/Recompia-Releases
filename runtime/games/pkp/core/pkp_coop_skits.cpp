@@ -18,7 +18,7 @@
 // story talks stayed where its own scheduler left them (alpha 13: after the first habitat's confirm only the host saw the creature's
 // and the professor's next talks, and the members' objective stayed "build the habitat").
 //   The authority: every kSendEvery seconds it sends the records that changed since it last sent them (StorySkits), and every one
-//   of them every kAllEvery seconds and when a member joins. The professor's (stage data) is sent only once play has run in this
+//   of them every kAllEvery seconds and at a member's pull. The professor's (stage data) is sent only once play has run in this
 //   area, with the area, and a member takes it only there.
 //   A member: at a safe moment (in the group's world, can walk, no talk) it compares its own record with the authority's latest copy
 //   every kScanEvery seconds and, where the scene or content differ, calls the game's own setter 0x3ad540 with the authority's
@@ -243,7 +243,10 @@ void tick(::Ctx* c, bool in_game) {
 
 void on_session_change() { st() = State{}; }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+// Cloud Island sends nothing (send), so nothing is owed there.
+bool whole_due() { return st().send_all && session::area_stage() != layout::kStageCloudIsland; }
 
 void reset() { st() = State{}; }
 

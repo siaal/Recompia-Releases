@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Game layer: seamless co-op's story records (pkp_coop_internal.h). The authority's story records reach every member's own save.
 //
-// Eight records of the save and one of the challenge manager (pkp_layout.h; modding-docs coop-v2/role-census/followup/STORY-RECORDS.md
+// Five records of the save and one of the challenge manager (pkp_layout.h; modding-docs coop-v2/role-census/followup/STORY-RECORDS.md
 // sections 1-2, QUEST-EFFECTS-RE C3, coop-v2/SHOP-CATALOG-RE.md) hold world state that the game writes only where co-op lets the
-// story's world part run, the authority:
+// story's world part run, the authority. The town flags and targets, the stage flags and the trainer level (records 2, 3, 4 and 10
+// before) are fields of the group record now (pkp_coop_group.cpp: kept outside save memory with sequence numbers):
 //   1 m_effectCommandSaveData (STGDAT, R+0x972ba8, 0x1e4 bytes): the quest effects 0x13 0x17 0x1b 0x1c 0x1d 0x21 0x2a 0x2e 0x31 0x32
 //     0x33 (world kinds: on_quest_effect skips them on a member), the wild pop runtime (+0xb8 timer, +0xc1 popped: 0x1b44e0 / 0x1b8540
 //     / 0x1ba440 return on a visitor), the Ver2 clear on a home set (0x13a608, returns on a visitor), the real timers' tick (+0x1c4,
 //     0x113b98 from the time skip) and the contents actions of 0x12f690 that run in the authority's scheduler. The game copies only
 //     +0x158 / +0x15a, once, at the join (0x572454).
-//   2 m_charaTownFlag (CMNDAT, R+0x4a27cc, 0x400) and 3 m_targetStageForEnableMoveStage (R+0x4a32e0, 0x400): quest effects 0x06 0x10
-//     0x26 0x2f 0x37 and story-line step action 6 (on_town_action leaves it to the authority).
-//   4 m_storyStageUniqueFlag (R+0x4a26cc, 8 bytes per stage): effects 0x22 / 0x38 (world kinds), step actions 0 / 10.
 //   5 the hint-group flags (R+0x7416bc, 0x10): effect 0x05 (a world kind); read by the wild spawn picker 0x1c2c60.
 //   6 the story's materials drop (m_rocketHouse, CMNDAT, R+0x73b258, 0x20): its cell, electricity and stage (+0xc, which quest
 //     condition 9 reads on each process). The drop's close steps it on the process whose screen confirmed (pkp_coop_deposit.cpp: a
@@ -32,14 +30,13 @@
 //     the open byte of each 10-byte entry is copied: its other fields index this process's own challenge lists, which only the
 //     host-only path (0x62ffa0, 0x630240) builds, and none of the gate's callers reads them. The bytes hold the host's current area,
 //     so the record is taken only in the authority's area.
-// Nothing carries any of them, so a member's copy never was the group's: the host's town register, an NPC's specialty-work flag, the
-// stage-2 start's clear of chara 0x5d's +0xc (0xb4b60 clears it only on a visitor), request 73's slot clear (0x13a9b0) stayed apart.
+// Nothing carries any of them, so a member's copy never was the group's: the stage-2 start's clear of chara 0x5d's +0xc (0xb4b60
+// clears it only on a visitor) and request 73's slot clear (0x13a9b0) in record 1 stayed apart.
 // Every field is copied: each is save data the game keeps per save, none a pointer or a handle of this process (the record's own
 // first 8 bytes, the field object's vtable, are left out: pkp_layout.h starts it at +0x8). The host-only timers (+0xb8, +0x1c4) are
-// ticked by no member, so the authority's value is the only one there is. Town bit 4 (a move pending) is acted on only by 0x115ee4,
-// which skips a visitor: harmless as copied.
+// ticked by no member, so the authority's value is the only one there is.
 // The authority: every kSendEvery seconds (the story digest's period), under its own menus and talks too, it sends each record that
-// changed since it last sent it (StoryRecord, a record per message), and all of them when this process or another member joins and every kAllEvery seconds (a
+// changed since it last sent it (StoryRecord, a record per message), and all of them at a member's pull and every kAllEvery seconds (a
 // copy sent while a member was not joined yet is sent again that way, as the requests' whole list is). The effect-command record is
 // STGDAT: whether the game keeps one per area is not settled, so it carries the authority's area and a member takes it only there.
 // A member keeps the authority's latest copy of each record (one received before it can be written waits, never dropped) and, once
@@ -57,10 +54,8 @@
 //   - the stage-2 start's clear of chara 0x5d (0xb4b60) runs on every process and differs only by role: the authority's value is
 //     the group's, so the copy written here is right.
 //   - request 73's slot clear (0x13a9b0): a member's completion makes the authority run it once (pkp_coop_outcomes.cpp replay).
-//   - a member's own story-line steps (actions 0 / 10 into the stage flags): the authority runs the shared line's step
-//     (pkp_coop_events.cpp apply_lines) and the bits come back with the next record.
 //   - the contents actions (0x866 0xdf2 0xdf6 0xe11 0xe6d 0xe70 0xe56 0xe57 0xc1e 0x122f 0x92e 0x933 0x960 0x11a8 0x119e 0xe02 0x8fe
-//     0x836 0x9c4 0x9ce 0xe51 0x1194 0xf..0x11; town bits 0xc85 0xe72 0xede 0xe60; hint groups 0xbd6 0x12c600) run from 0x12f690 for
+//     0x836 0x9c4 0x9ce 0xe51 0x1194 0xf..0x11; hint groups 0xbd6 0x12c600) run from 0x12f690 for
 //     whichever content record of this process's scheduler GM+0xd8 became due, so whose they are is the record's trigger, not the
 //     action: no action tests the role. Records on a polled list (0..2) mostly run on the authority and on every member at the same
 //     moment (alpha 6 logs: most content / record pairs leave both lists within the clock offset, the wild pop of content 258
@@ -110,9 +105,6 @@ constexpr uint64_t kOpenAreasAt =
     layout::kChallengeAreas + layout::kChallengeAreaSize + layout::kChallengeAreaOpen;   // area 1's open byte
 constexpr Record kRecords[] = {
     {1, "effect commands", Base::Save, layout::kSaveEffectCommands, layout::kEffectCommandsBytes, true, true},
-    {2, "town flags", Base::Save, layout::kSaveTownFlags, layout::kTownRecordBytes, false, false},
-    {3, "town targets", Base::Save, layout::kSaveTownTargets, layout::kTownRecordBytes, false, false},
-    {4, "stage flags", Base::Save, layout::kSaveStageFlags, layout::kStageFlagsBytes, false, false},
     {5, "hint groups", Base::Save, layout::kSaveHintGroups, layout::kHintGroupsBytes, false, false},
     {6, "materials drop", Base::Save, layout::kSaveDrop, layout::kDropRecordBytes, false, false},
     {7, "campaign history", Base::Save, layout::kSaveCampaignHistory, layout::kCampaignHistoryBytes, false, false},
@@ -120,12 +112,11 @@ constexpr Record kRecords[] = {
     {9, "open areas", Base::Challenges, kOpenAreasAt, layout::kChallengeAreaMax, true, false, layout::kChallengeAreaSize},
 };
 constexpr size_t kCount = sizeof kRecords / sizeof kRecords[0];
-constexpr size_t kMaxBytes = layout::kTownRecordBytes;
-static_assert(layout::kEffectCommandsBytes <= kMaxBytes && layout::kStageFlagsBytes <= kMaxBytes && layout::kHintGroupsBytes <= kMaxBytes &&
-                  layout::kDropRecordBytes <= kMaxBytes && layout::kCampaignHistoryBytes <= kMaxBytes &&
+constexpr size_t kMaxBytes = layout::kEffectCommandsBytes;
+static_assert(layout::kHintGroupsBytes <= kMaxBytes && layout::kDropRecordBytes <= kMaxBytes && layout::kCampaignHistoryBytes <= kMaxBytes &&
                   layout::kChallengeAreaMax <= kMaxBytes,
               "every record fits a copy");
-constexpr const Record& kOpenAreas = kRecords[8];
+constexpr const Record& kOpenAreas = kRecords[5];
 static_assert(kOpenAreas.id == 9 && kOpenAreas.base == Base::Challenges);
 
 constexpr double kSendEvery = 5.0;   // the authority's look for changes: the story digest's period (pkp_coop_story.cpp)
@@ -372,7 +363,9 @@ void on_session_change() {
     s.send_all = true;
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
 
 bool applied(uint8_t id) {
     const State& s = st();

@@ -13,7 +13,8 @@
 //   0x1353a0 (entry) the contents notifier (SC, list, p3, p4): the notice kind at SC+0x11aae0 and its payload fields.
 //   0x47e140 (entry) runner state 4, the end writes (played bit, rows, story bus, notices); one call per event end (its one exit
 //            sets state 5). 0x47bd00 (entry, co-op's TalkEnd site) the end of a slot's chain.
-//   poll     each runner's asked-for state (+0xc) and event (+0x10): one step line per change, so a crash names the event step.
+//   poll     each runner's asked-for state (+0xc) and event (+0x10): one step line per change, so a crash names the event step;
+//            a new-habitat event (0xe7b / 0x106a) in its script state over 60 s: one "runner stuck" line with its offer's habitat.
 //   0x125e7c (mid) the contents condition evaluator 0x12483c's default case, x20 = the condition's words: a kind it has no case
 //            for. It keeps the result it had and does not step past the condition, so the rest of that record's conditions are not
 //            read. One line per kind per run.
@@ -66,6 +67,13 @@ constexpr uint64_t kRunNow = 8, kRunNext = 0xc;   // u32: the state 0x475fb8 run
 constexpr uint64_t kRunEvent = 0x10, kRunCmd = 0x14, kRunSub1 = 0x15ec, kRunSub2 = 0x15f0, kRunScene = 0x1468, kRunSubject = 0x1a86;
 constexpr uint64_t kRunSlot = 0x2000, kRunChainA = 0x2008, kRunChainB = 0x2009;   // u8 each
 constexpr uint32_t kRunIdle = 9;   // +8 and +0xc both >= 9 (0xffffffff after the reset 0x47b9c0): idle
+constexpr uint32_t kRunScript = 3;
+// The "new habitat" events 0x45f2a0 offers (0xe7b, 0x106a when the box is outside the map limits): its offer record holds u32 +0xc0
+// the habitat, +0xc4 the placed habitat (0x45f2a0's stores before its 0x45d5a0 call, return 0x45f544). One that stays in its script longer than
+// kStuckAfter is written once ("runner stuck", modding-docs coop-v2/sync-overhaul/RE-Q2d-Q4-Q11.md Q4: what it waits on is open).
+constexpr uint16_t kHabitatEvents[] = {0xe7b, 0x106a};
+constexpr uint64_t kRecHabitat = 0xc0, kRecPlaced = 0xc4;
+constexpr double kStuckAfter = 60.0;
 // 0x475fb8's jump table (0x2809f3d, bytes 0 5 11 21 26 36 41 31 46): 0 0x47bf80 start (an actor not there: abort to 6), 1 waits
 // 0xa9ff4c, 2 0x47ca04 / 0x47ce00, 3 0x47c320 the script, 4 0x47e140 end writes, 5 0x47e3e0 (while 0x117624 is clear), 6 0x47f140,
 // 7 0x47c6c0 actors + cleanup, 8 0x47c820 the next event or 0x47bd00
@@ -185,6 +193,13 @@ struct Runner {
     bool seen = false;
     uint32_t next = 0;
     uint16_t event = 0;
+    double script_at = -1;   // when it entered the script state with this event (-1: not in it)
+    bool stuck_said = false;
+};
+
+struct HabitatOffer {   // the last "new habitat" offer on a slot
+    uint16_t event = 0;
+    uint32_t hab = 0, placed = 0;
 };
 
 struct LastRefused {
@@ -200,6 +215,7 @@ struct State {
     std::vector<Confirm> confirms;
     Stash stash;
     Runner run[kSlots];
+    HabitatOffer habitat[kSlots];
     LastRefused content_refused;   // the last refused offer made by a content command (always slot 0: 0x12b544 passes w0 = 0)
 };
 State& st() {
@@ -411,6 +427,9 @@ void on_offer(::Ctx* c) {
 
     std::lock_guard<std::mutex> lk(s.m);
     const double now = qpc::seconds();
+    for (const uint16_t ev : kHabitatEvents)
+        if (o.id == ev && o.slot >= 0 && o.slot < kSlots)
+            s.habitat[o.slot] = HabitatOffer{ev, guest::rd<uint32_t>(o.rec + kRecHabitat), guest::rd<uint32_t>(o.rec + kRecPlaced)};
     std::string scene;
     uint32_t scene_id = 0;
     if (s.stash.on && o.from && in_fn(o.from, kPlaySceneFn)) {
@@ -643,7 +662,26 @@ void on_chain_end(::Ctx* c) {
         .step();
 }
 
-void poll_runners(State& s) {
+// A "new habitat" event that stays in its script: one line per run.
+void check_stuck(State& s, int i, uint64_t run, double now) {
+    Runner& r = s.run[i];
+    if (r.next != kRunScript) {
+        r.script_at = -1;
+        r.stuck_said = false;
+        return;
+    }
+    if (r.script_at < 0) r.script_at = now;
+    const HabitatOffer& h = s.habitat[i];
+    if (r.stuck_said || now - r.script_at < kStuckAfter || !h.event || h.event != r.event) return;
+    r.stuck_said = true;
+    Rec(kArea, "runner stuck")
+        .in("slot=%d event=%u cmd=%d hab=%u placed=%u for=%.0f s", i, r.event, guest::rd<int32_t>(run + kRunCmd), h.hab, h.placed,
+            now - r.script_at)
+        .note("a new-habitat scene still in its script")
+        .warn();
+}
+
+void poll_runners(State& s, double now) {
     const uint64_t er = runners();
     if (!er || !guest::ok(er, kRunnerSize * kSlots)) return;
     for (int i = 0; i < kSlots; ++i) {
@@ -652,8 +690,18 @@ void poll_runners(State& s) {
         const uint16_t event = guest::rd<uint16_t>(run + kRunEvent);
         Runner& was = s.run[i];
         const bool idle = next >= kRunIdle, was_idle = !was.seen || was.next >= kRunIdle;
-        if ((was.seen && ((idle && was_idle) || (next == was.next && event == was.event))) || (!was.seen && idle)) {
+        const bool same = was.seen && next == was.next && event == was.event;
+        auto keep = [&] {   // the new state, with the script time kept while the state and event hold
+            const Runner old = was;
             was = Runner{true, next, event};
+            if (same) {
+                was.script_at = old.script_at;
+                was.stuck_said = old.stuck_said;
+            }
+            check_stuck(s, i, run, now);
+        };
+        if ((was.seen && ((idle && was_idle) || same)) || (!was.seen && idle)) {
+            keep();
             continue;
         }
         const uint32_t scene = guest::rd<uint32_t>(run + kRunScene);
@@ -664,7 +712,7 @@ void poll_runners(State& s) {
         if (was.seen && was.next == 0 && next == 6) r.note("abort: an actor of the event is not there (0x47bf80)");
         else if (was.seen && next == 6 && was.next != 5) r.note("6 without 5 (an abort from 0x47bf80 within one frame, or a state not seen)");
         r.step();
-        was = Runner{true, next, event};
+        keep();
     }
 }
 
@@ -674,7 +722,7 @@ void game_frame(::Ctx*, bool) {
     const double now = qpc::seconds();
     check_confirms(s);
     check_stash(s, now);
-    poll_runners(s);
+    poll_runners(s, now);
     flush_seen(s, now);
 }
 
@@ -685,6 +733,7 @@ void reset() {
     s.confirms.clear();
     s.stash = Stash{};
     for (Runner& r : s.run) r = Runner{};
+    for (HabitatOffer& h : s.habitat) h = HabitatOffer{};
     s.content_refused = LastRefused{};
 }
 

@@ -221,7 +221,12 @@ void on_session_change() {
     s.read_at = -1e9;
 }
 
-void on_member_joined() { st().sent = false; }
+void send_whole() {
+    st().sent = false;
+    st().read_at = -1e9;
+}
+
+bool whole_due() { return !st().sent; }
 
 void reset() { st() = State{}; }
 

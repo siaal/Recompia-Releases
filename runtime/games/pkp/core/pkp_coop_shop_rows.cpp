@@ -14,7 +14,7 @@
 //   The game sends a row's record only after the host raises it (0x4b1d54 kind 8, from its sweep 0x630460 when the row's answer
 //   changes); a member had the daily rows' records but not the regular rows', so every regular row's conditions read 0 there.
 // Replaced (rule 7), on a member in a session, off Cloud Island: the authority computes each row's record as 0x637988 does, with the
-// game's own functions, and sends the whole set (ShopRows) when it changes, every kResendEvery seconds and when a member joins; the
+// game's own functions, and sends the whole set (ShopRows) when it changes, every kResendEvery seconds and at a member's pull; the
 // member writes it into its copy as 0x57dda0 does, again every kApplyEvery seconds, so the game's own records cannot leave it stale.
 // The two unlock conditions are sent as the host answers them (its record's latch, else live), not live alone as 0x637988 does.
 // The stock (+0x548e, the own record +2) is pkp_coop_stock.cpp's.
@@ -37,7 +37,7 @@ namespace {
 constexpr const char* kTag = "pkp";
 constexpr uint32_t kEntryMax = 0x7ff;        // entries 1..0x7ff
 constexpr uint32_t kPerFrame = 32;           // the authority: rows computed per frame (a pass takes about a second)
-constexpr double kPassEvery = 5.0;           // the authority: seconds between the starts of two passes (a join starts one)
+constexpr double kPassEvery = 5.0;           // the authority: seconds between the starts of two passes (a pull starts one)
 constexpr double kResendEvery = 30.0;        // the authority: the set is sent again after this long without a change
 constexpr double kApplyEvery = 1.0;          // a member: seconds between two writes of the set into its copy
 // The game (2.0.1).
@@ -268,7 +268,10 @@ void on_session_change() {
     s.pass_at = -1e9;
 }
 
-void on_member_joined() { st().sent = false; }
+void send_whole() { st().sent = false; }
+
+// Cloud Island sends nothing (tick_authority), so nothing is owed there.
+bool whole_due() { return !st().sent && stage() != layout::kStageCloudIsland; }
 
 void reset() { st() = State{}; }
 

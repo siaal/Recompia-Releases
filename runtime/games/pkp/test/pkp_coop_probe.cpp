@@ -27,7 +27,7 @@ namespace nxrt::games::pkp {
 namespace {
 
 using nxrt::tt::coop::StateSection;
-constexpr size_t kAbilityBytes = coop::wire::kAbilityBytes;
+constexpr size_t kAbilityBytes = layout::kAbilityBytes;
 
 uint64_t save_root() {
     if (!coop::base()) return 0;

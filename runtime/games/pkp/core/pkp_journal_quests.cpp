@@ -25,6 +25,11 @@
 //                            not readable at entry, left out.
 //   0x10d260 (bus, scene)    the story bus told "scene ended" (runner state 4, 0x47e140): which lines sit on the bus, at which step.
 //   0x11c220 (QL, id)        a closed quest's follow-ups put into list C (the pump's list B close, or co-op's list_quest).
+//   0xba728 (mid)            the story update 0xba660's `tbnz w0, #0` after 0x1186ec(0), slot 0's busy test: set, the pump 0x11b600
+//                            does not run that frame (the scene-class records wait too). One line per run of skipped frames of
+//                            kPumpSkipMin or longer (and one "still busy" line once it passes kPumpSkipLong), with the event
+//                            slot 0 played when it began (PLAN.md slice 4b: the authority's
+//                            pump stays behind its own player's events; the line says for how long).
 // Polls (game_frame, compare and write only what changed): the quest words, the three lists (ids only: the A timers move every
 // frame), the story lines R+0x4a4410+b*0x10 (+8 id, +0xa step, +0xc bits). The whole table (every quest past state 0 with its state,
 // flag and list) is written at the first look of a save and again when the save root moves or many words change at once (a load);
@@ -69,6 +74,11 @@ constexpr uint32_t kLoadBurst = 16;     // more quest words changed in one frame
 constexpr double kRepeatEvery = 30.0;   // a repeated flag attempt: its count written at most this often
 constexpr size_t kPendingMax = 64;
 constexpr uint32_t kPumpRepeatFrames = 1800;   // about kRepeatEvery at 60 fps
+constexpr double kPumpSkipMin = 5.0;           // a shorter skip (a short talk) is not written
+constexpr double kPumpSkipLong = 60.0;         // a skip this long gets a "still busy" line while it runs (event 3707 held minutes)
+constexpr double kPumpSkipGap = 0.5;          // the test not reached this long (the story update did not run): the skip ended
+// The event runners (as pkp_journal_events.cpp has them, anonymous there): *(main + kRunners), slot 0 first, u16 +kRunEvent its event.
+constexpr uint64_t kRunners = 0x35650f8, kRunEvent = 0x10;
 
 struct Caller {
     uint64_t ret;   // return address, main +
@@ -162,6 +172,9 @@ struct State {
     uint64_t clear_from[kQuestMax] = {};
     uint8_t pump_flag[kQuestMax] = {};    // 0x11b6a4: the flag last seen (0xff: not yet), frames seen set
     uint32_t pump_frames[kQuestMax] = {};
+    double skip_since = -1, skip_seen = 0;  // 0xba728: the pump skipped since (-1: it runs), last seen skipped
+    uint16_t skip_event = 0;                // slot 0's event when the skip began
+    bool skip_told = false;                 // the running skip's "still busy" line went
 };
 State& st() {
     static State* s = new State;   // the hooks may run until the registry removes them
@@ -169,6 +182,15 @@ State& st() {
 }
 
 bool quest_id(uint32_t id) { return id - 1u < kQuestMax; }
+
+// The skip that began at s.skip_since ended at `end`: its line when it was long enough.
+void end_skip(State& s, double end) {
+    if (s.skip_since < 0) return;
+    if (end - s.skip_since >= kPumpSkipMin)
+        Rec(kQ, "quest pump").in("slot 0 event=%u", s.skip_event).out("skipped %.1f s (slot 0 busy, 0x1186ec)", end - s.skip_since);
+    s.skip_since = -1;
+    s.skip_told = false;
+}
 
 uint64_t save_root() {
     const uint64_t b = base();
@@ -411,6 +433,7 @@ void game_frame(::Ctx*, bool) {
     std::lock_guard<std::mutex> lk(s.m);
     const uint64_t r = save_root();
     std::vector<uint16_t> confirmed;
+    if (s.skip_since >= 0 && qpc::seconds() - s.skip_seen > kPumpSkipGap) end_skip(s, s.skip_seen);
     poll_lists(s);   // first: the confirm and word lines name the lists as they are now
     confirm(s, r, confirmed);
     if (!r) return;
@@ -523,6 +546,26 @@ void on_effect(::Ctx* c) {
     else rec.note("before co-op's decision (its own line follows in a session)");
 }
 
+void on_pump_busy(::Ctx* c) {
+    const bool busy = c->x[0] & 1;
+    State& s = st();
+    std::lock_guard<std::mutex> lk(s.m);
+    const double now = qpc::seconds();
+    if (!busy) return end_skip(s, now);
+    if (s.skip_since < 0) {
+        const uint64_t er = guest::deref(base() + kRunners);
+        uint16_t event = 0;
+        if (er) guest::read(er + kRunEvent, event);
+        s.skip_since = now;
+        s.skip_event = event;
+    }
+    s.skip_seen = now;
+    if (!s.skip_told && now - s.skip_since >= kPumpSkipLong) {   // a held slot 0 (a quit, a crash or a leave would lose the end line)
+        Rec(kQ, "quest pump").in("slot 0 event=%u", s.skip_event).out("skipped since %.1f s, still busy (0x1186ec)", now - s.skip_since);
+        s.skip_told = true;
+    }
+}
+
 void on_pump_flag(::Ctx* c) {
     const uint32_t id = static_cast<uint32_t>(c->x[22]) & 0xffff;
     if (!quest_id(id)) return;
@@ -611,6 +654,7 @@ void reset() {
     forget_attempts(s);
     std::memset(s.pump_flag, 0xff, sizeof s.pump_flag);
     std::memset(s.pump_frames, 0, sizeof s.pump_frames);
+    end_skip(s, s.skip_seen);   // a skip still running gets its line
 }
 
 constexpr WatchSite kSites[] = {
@@ -621,6 +665,7 @@ constexpr WatchSite kSites[] = {
     {{0x10afc0, kPacibsp, true}, &on_line_actions, "step action dispatcher 0x10afc0"},
     {{0x10d260, kPacibsp, true}, &on_bus_scene, "story bus scene end 0x10d260"},
     {{0x11c220, kPacibsp, true}, &on_follow_ups, "follow-up listing 0x11c220"},
+    {{0xba728, 0x370001e0u, false}, &on_pump_busy, "story update busy test 0xba728"},   // tbnz w0, #0, 0xba764
 };
 
 }  // namespace

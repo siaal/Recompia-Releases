@@ -51,7 +51,6 @@ constexpr const char* kTag = "pkp";
 constexpr uint64_t kPlaced = 0x35616f0, kPlacedRoot = 0x46d0;
 constexpr uint64_t kNodeLeft = 0, kNodeRight = 8, kNodeObject = 0x28;
 constexpr uint64_t kKindOf = 0x50, kGimmickOf = 0x310, kOneSlot = 0x328, kOwnerOf = 0x2c8, kSetOwner = 0x2e0;   // vtable +
-constexpr uint64_t kPlayerSlots = 4, kNetSlot = 0x5a38;
 constexpr uint8_t kSlots = 3, kFree = 0xff, kMembers = 4;
 constexpr size_t kMaxNodes = 0x10000;   // a walk that long is a broken tree, not a world
 
@@ -70,19 +69,6 @@ struct State {
 State& st() {
     static State s;
     return s;
-}
-
-// Bit i: a player character with member index i is in this world.
-uint32_t present() {
-    const uint64_t pm = guest::rd<uint64_t>(base() + layout::kPlayerManager);
-    if (!guest::ok(pm, layout::kManagerPlayer + kPlayerSlots * 8)) return 0;
-    uint32_t bits = 0;
-    for (uint64_t i = 0; i < kPlayerSlots; ++i) {
-        const uint64_t ch = guest::rd<uint64_t>(pm + layout::kManagerPlayer + i * 8);
-        uint8_t slot = kFree;
-        if (ch && guest::read(ch + kNetSlot, slot) && slot < kMembers) bits |= 1u << slot;
-    }
-    return bits;
 }
 
 uint64_t virt(uint64_t obj, uint64_t slot) {
@@ -111,7 +97,7 @@ int free_orphans(::Ctx* c, uint64_t g, uint32_t here) {
 void sweep(::Ctx* c) {
     const uint64_t mgr = guest::deref(base() + kPlaced);
     if (!mgr || !guest::ok(mgr + kPlacedRoot, 8)) return;
-    const uint32_t here = present();
+    const uint32_t here = players_present();
     if (!here) return;   // no character read: the world is not up
     std::vector<uint64_t> todo;
     if (const uint64_t root = guest::rd<uint64_t>(mgr + kPlacedRoot)) todo.push_back(root);

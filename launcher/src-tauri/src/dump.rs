@@ -9,7 +9,8 @@
 //! the base game's files under it has the right exefs and only the files the update changes (fork #128: 22 of 36 files), and the game
 //! then crashes at start (code 4). When the dump also has base/romfs and the two together are complete, the base is layered under the
 //! update (`romfs_base`, served by pkp's `[fs] romfs_base`), as the .nup unpacker does.
-//! Add-on content (DLC) goes in `<dump>/aoc/<16-digit hex id>/romfs/`; that folder becomes pkp's `[fs] aoc_dir`.
+//! Add-on content (DLC) goes in `<dump>/aoc/<16-digit hex id>/romfs/`; that folder becomes pkp's `[fs] aoc_dir`. It is found from the
+//! dump folder and from an `updates/<version>`, `base` or exefs/ folder picked inside it.
 
 use serde::Serialize;
 use std::fs;
@@ -66,16 +67,16 @@ pub struct DumpReport {
     pub errors: Vec<String>,
     pub candidates: Vec<Candidate>,
     pub chosen: Option<Candidate>,
-    /// `<dump>/aoc` when it holds at least one add-on, else empty: served by pkp's `[fs] aoc_dir`.
+    /// The dump's add-on folder (`add_ons_near`) when it holds at least one add-on, else empty: served by pkp's `[fs] aoc_dir`.
     pub aoc_dir: String,
     /// The add-on ids found there (16 hex digits, upper case), sorted.
     pub aoc: Vec<String>,
 }
 
-/// Add-ons in `<root>/aoc`: subfolders named by a 16-digit hex id that hold a `romfs/` folder. pkp checks that they are this title's.
-fn add_ons(root: &Path) -> (String, Vec<String>) {
-    let dir = root.join("aoc");
-    let mut ids: Vec<String> = fs::read_dir(&dir)
+/// The add-ons in an add-on folder: its subfolders named by a 16-digit hex id that hold a `romfs/` folder (upper case, sorted).
+/// pkp checks that they are this title's.
+pub(crate) fn add_on_ids(dir: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())
@@ -85,7 +86,31 @@ fn add_ons(root: &Path) -> (String, Vec<String>) {
         })
         .unwrap_or_default();
     ids.sort();
-    if ids.is_empty() { (String::new(), ids) } else { (fwd(&dir), ids) }
+    ids
+}
+
+/// The dump folder above a folder of game files: `<dump>` for `<dump>/base` and `<dump>/updates/<version>`, also when `p` is the
+/// exefs/ or romfs/ inside them (or an exefs picked by its files). None when `p` is none of these (it may be the dump itself).
+pub(crate) fn dump_root_of(p: &Path) -> Option<PathBuf> {
+    let named = |q: &Path, n: &str| q.file_name().map_or(false, |f| f.eq_ignore_ascii_case(n));
+    let exefs_files = p.join("main").is_file() && p.join("main.npdm").is_file();
+    let p = if named(p, "exefs") || named(p, "romfs") || exefs_files { p.parent()? } else { p };
+    if named(p, "base") {
+        return p.parent().map(Path::to_path_buf);
+    }
+    p.parent().filter(|up| named(up, "updates")).and_then(Path::parent).map(Path::to_path_buf)
+}
+
+/// Add-ons for a picked folder or a folder of game files: `<p>/aoc`, else `<dump>/aoc` of the dump above it (an `updates/<version>`
+/// or `base` folder picked by hand, or exefs/ itself). The folder (forward slashes) and its ids; empty when neither has any.
+pub(crate) fn add_ons_near(p: &Path) -> (String, Vec<String>) {
+    for dir in std::iter::once(p.join("aoc")).chain(dump_root_of(p).map(|d| d.join("aoc"))) {
+        let ids = add_on_ids(&dir);
+        if !ids.is_empty() {
+            return (fwd(&dir), ids);
+        }
+    }
+    (String::new(), Vec::new())
 }
 
 pub fn fwd(p: &Path) -> String {
@@ -322,7 +347,7 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
     }
 
     report.chosen = report.candidates.iter().find(|c| c.ok).cloned();
-    (report.aoc_dir, report.aoc) = add_ons(&root);
+    (report.aoc_dir, report.aoc) = add_ons_near(&root);
     if report.chosen.is_none() {
         let failed = |pat: &str| report.candidates.iter().any(|c| c.checks.iter().any(|k| k.label.contains(pat) && !k.ok));
         let mut msg = String::new();
@@ -360,4 +385,38 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
         report.errors.push(msg);
     }
     report
+}
+
+#[cfg(test)]
+mod add_on_tests {
+    use super::*;
+
+    fn add_on(dir: &Path) {
+        fs::create_dir_all(dir.join("0400A3A01EE4D001").join("romfs")).unwrap();
+    }
+
+    #[test]
+    fn add_ons_are_found_from_the_dump_or_a_folder_inside_it() {
+        let dump = std::env::temp_dir().join(format!("pkp-aoc-near-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dump);
+        let update = dump.join("updates").join("655360");
+        fs::create_dir_all(update.join("exefs")).unwrap();
+        fs::create_dir_all(dump.join("base").join("romfs")).unwrap();
+        fs::write(update.join("exefs").join("main"), b"").unwrap();
+        fs::write(update.join("exefs").join("main.npdm"), b"").unwrap();
+        // no add-ons anywhere
+        assert!(add_ons_near(&dump).1.is_empty());
+        // a folder that is not an add-on id, or has no romfs/, does not count
+        fs::create_dir_all(dump.join("aoc").join("notanid").join("romfs")).unwrap();
+        fs::create_dir_all(dump.join("aoc").join("0400A3A01EE4D002")).unwrap();
+        assert!(add_ons_near(&dump).1.is_empty());
+        add_on(&dump.join("aoc"));
+        let want = (fwd(&dump.join("aoc")), vec!["0400A3A01EE4D001".to_string()]);
+        for picked in [dump.clone(), update.clone(), update.join("exefs"), dump.join("base"), dump.join("base").join("romfs")] {
+            assert_eq!(add_ons_near(&picked), want, "picked {}", picked.display());
+        }
+        assert_eq!(dump_root_of(&update.join("exefs")), Some(dump.clone()));
+        assert_eq!(dump_root_of(&dump), None);
+        let _ = fs::remove_dir_all(&dump);
+    }
 }

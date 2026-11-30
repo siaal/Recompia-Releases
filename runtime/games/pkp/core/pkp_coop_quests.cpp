@@ -20,9 +20,11 @@
 // which clears. 0x5d8774 returns nothing and 0x11d4a0's result does not depend on it, so a set skipped at its entry changes
 // nothing else in the caller.
 //
-// On a member in the session (the same condition the catch-up runs under), every set is skipped, except the catch-up's own
-// (set_flag): the pump then steps only what the authority's states bring. A set that stands for the member's own player is asked
-// of the authority instead (QuestFlagAsk: the quest and the member's state of it):
+// On a member in the session every set is skipped: its quests move only to the authority's states (pkp_coop_story_steps.cpp), and
+// its pump is held as well (pkp_coop_memberhold.cpp), so a flag its save still holds steps nothing. This gate stays: it is what
+// turns the member's own player's steps into asks, and the ask path walks the member's lists C and B (RE-Q9-Q10-pump.md section 4).
+// A set that stands for the member's own player is asked of the authority instead (an intent, pkp_coop_intents.cpp: the quest and
+// the member's state of it):
 // - the C and B passes when the condition is one that reads the member's own player or records (F4): 1 / 0x13 the unique request
 //   records, 5 the player stands in a box (0x117838: the player manager's +0x30 actor's position in 100-unit blocks, so not a clock;
 //   tested a0..a2 <= pos < a3..a5), 9 (save root +0x73b264), 0xe (save root +0x7416dc), 0x1a (a bit at save root +0x98), 0x11 the
@@ -35,14 +37,12 @@
 // On the authority, an ask is applied when its own state of the quest is the member's (a flag means "the next step of this state")
 // and the quest is in that state's list (QL = GM+0x3b9328, as 0x119920 reads it: C ids +4, A {id, timer} +0x64, B ids +0x1bc, 40 at
 // most): its flag is set and its own pump makes the step, whose new state reaches every member through the share and the digest.
-// An ask the authority cannot apply yet (its state is the member's, but the quest is not listed) waits for the session, retried
-// each frame, until it is applied or the authority's state of the quest moves on (another way made that step): a talk or a scene
-// asks once and cannot be made again, so an ask given up on would leave the quest where it is. One slot per quest (the authority
-// is at one state of it, and only an ask for that state waits), so the waiting asks are bounded by the quest count and a new one
-// never finds the list full. One for a state the authority is past or not at is dropped (a member ahead of the authority does not
-// move the group's quest). On a member, an ask waits in one slot per quest too until the channel carries it: it is not dropped
-// while the member is in the session, whatever the game's session bits say that frame. Single player, and a process outside a
-// session, run every set as the game does.
+// An ask the authority cannot apply yet (it is not at that state yet, or its state is the member's but the quest is not listed) waits
+// in the intent queue for the session, tried once a second (kRetry there), until it is applied or the authority's state of the quest
+// moves past it (another way made that step: then it is refused): a talk or a scene asks once and cannot be made again. A member
+// ahead of the authority does not move the group's quest: its ask waits until the authority's own quests bring it there. An ask equal to one the member has not seen retired is not made
+// again (the C and B passes ask again while they hold); a newer state of the same quest replaces the older on the authority. Single
+// player, and a process outside a session, run every set as the game does.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -50,7 +50,6 @@
 
 #include <cstddef>
 #include <cstring>
-#include <vector>
 
 #include "nxrt/log.h"
 #include "nxrt/qpc.h"
@@ -80,21 +79,10 @@ constexpr uint8_t kPlayerTypes[] = {0x01, 0x05, 0x09, 0x0e, 0x11, 0x13, 0x1a};
 
 constexpr double kAskEvery = 2.0;      // a polled condition that still holds: asked again at most this often
 
-struct Ask {
-    uint16_t id;
-    uint8_t state;
-};
-
 struct State {
-    bool own_set = false;                 // the catch-up's own set is running (set_flag)
-    std::vector<Ask> asks;                // a member's asks not sent yet, one per quest (at most kQuestMax)
     double asked_at[kQuestMax] = {};      // per quest (id - 1): when it was last asked, and for which state
     uint8_t asked_state[kQuestMax] = {};
     uint8_t logged_state[kQuestMax] = {}; // per quest: the state a skipped set was last logged for
-    uint8_t pending[kQuestMax] = {};      // the authority, per quest: the state of a waiting ask (0: none), and whose it is
-    uint8_t pending_origin[kQuestMax] = {};
-    uint32_t pending_count = 0;
-    uint8_t refused_state[kQuestMax] = {};   // the authority, per quest: the asked state last logged as not applied (state + 1)
     alignas(8) uint8_t cond[0x20] = {};   // 0x11e1bc's out, guest-readable
 };
 State& st() {
@@ -161,72 +149,6 @@ Kind kind_of(::Ctx* c, uint64_t from, uint32_t id, uint8_t* type) {
     return Kind::Ask;   // 0x11d4a0, 0x11598c, or a caller not known: the authority checks its state and lists
 }
 
-// Sets the flag on the authority when the quest is in its state's list; false when it is not listed (yet).
-bool apply(::Ctx* c, uint32_t id, uint8_t state, uint8_t origin) {
-    const uint64_t s = story(), ql = quest_lists();
-    if (!s || !ql || !listed(ql, id, state)) return false;
-    if (guest::call(c, base() + kFlagOf, s, id) & 1) return true;   // set already: the pump steps it
-    set_flag(c, s, id);
-    NXLOG_I(kTag, "Co-op quests: quest %u at state %u moved on here for node %u (its ask)", id, state, origin);
-    journal::Rec(journal::Area::Quest, "ask-answer").in("node=%u id=%u state=%u", origin, id, state).out("flag set here, the pump steps it");
-    return true;
-}
-
-// A member's asks to the authority, once the channel carries them. Kept while the member is in the session (a stage move can clear
-// the game's session bits for a few frames); the session change empties them (on_session_change).
-void send_asks() {
-    State& s = st();
-    if (s.asks.empty() || !link::in_session()) return;
-    if (link::is_authority()) {
-        s.asks.clear();
-        return;
-    }
-    size_t sent = 0;
-    for (const Ask& a : s.asks) {
-        if (!link::to_authority(wire::Type::QuestFlagAsk, wire::Writer(link::self()).u16(a.id).u8(a.state).take())) break;
-        ++sent;
-    }
-    s.asks.erase(s.asks.begin(), s.asks.begin() + static_cast<std::ptrdiff_t>(sent));
-}
-
-void clear_pending() {
-    State& s = st();
-    std::memset(s.pending, 0, sizeof s.pending);
-    std::memset(s.pending_origin, 0, sizeof s.pending_origin);
-    s.pending_count = 0;
-}
-
-// The authority's waiting asks, each frame: applied once the quest is listed; done once the quest's state here moved on.
-void run_pending(::Ctx* c) {
-    State& s = st();
-    if (!s.pending_count) return;
-    if (!link::is_authority() || !link::in_session()) {
-        clear_pending();
-        return;
-    }
-    const uint64_t story_obj = story();
-    if (!story_obj) return;   // the save is not there this frame (a load): kept
-    for (uint32_t i = 0; i < kQuestMax; ++i) {
-        const uint8_t want = s.pending[i];
-        if (!want) continue;
-        const uint32_t id = i + 1;
-        const uint8_t here = state_of(c, story_obj, id);
-        bool done = here != want;   // stepped meanwhile (by its own pass, or another ask)
-        if (done) {
-            NXLOG_I(kTag, "Co-op quests: node %u's waiting ask for quest %u at state %u ends: it is at %u here", s.pending_origin[i], id,
-                    want, here);
-            journal::Rec(journal::Area::Quest, "ask-answer")
-                .in("node=%u id=%u state=%u (waiting)", s.pending_origin[i], id, want)
-                .out("dropped: at state %u here (another way made that step)", here);
-        } else {
-            done = apply(c, id, want, s.pending_origin[i]);
-        }
-        if (!done) continue;
-        s.pending[i] = 0;
-        --s.pending_count;
-    }
-}
-
 }  // namespace
 
 bool member_rules() {
@@ -234,16 +156,11 @@ bool member_rules() {
     return link::in_session() && !link::is_authority();
 }
 
-void set_flag(::Ctx* c, uint64_t s, uint32_t id) {
-    State& own = st();
-    own.own_set = true;
-    guest::call(c, base() + kSetFlag, s, id, 1);
-    own.own_set = false;
-}
+void set_flag(::Ctx* c, uint64_t s, uint32_t id) { guest::call(c, base() + kSetFlag, s, id, 1); }
 
 int on_quest_flag(::Ctx* c) {
     State& s = st();
-    if (s.own_set || !(c->x[2] & 1) || !member_rules()) return 0;
+    if (!(c->x[2] & 1) || !member_rules()) return 0;
     const uint64_t story_obj = story();
     const uint32_t id = static_cast<uint32_t>(c->x[1]) & 0xffff;
     if (!story_obj || c->x[0] != story_obj || !quest_id(id)) return 0;
@@ -274,67 +191,37 @@ int on_quest_flag(::Ctx* c) {
                     id, state, static_cast<unsigned long long>(from), type);
             journal::Rec(journal::Area::Quest, "flag-decision")
                 .in("id=%u state=%u by=main+0x%llx condition type=0x%02x", id, state, static_cast<unsigned long long>(from), type)
-                .out("asked of the authority (QuestFlagAsk), the set itself skipped here")
+                .out("asked of the authority (an intent), the set itself skipped here")
                 .note("logged once per state; asked again every %.0f s while it holds", kAskEvery);
         }
         s.asked_at[i] = now;
         s.asked_state[i] = state;
-        bool queued = false;   // one per quest: a quest not sent yet is asked once, at its latest state
-        for (Ask& a : s.asks)
-            if (a.id == id) {
-                a.state = state;
-                queued = true;
-            }
-        if (!queued) s.asks.push_back({static_cast<uint16_t>(id), state});
+        intents::add(intents::Kind::QuestAsk, 0, id, state);
     }
     return 1;
 }
 
-void on_ask_message(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
-    State& s = st();
-    const uint16_t id = r.u16();
-    const uint8_t state = r.u8();
-    const uint64_t story_obj = story();
-    if (!r.ok() || !quest_id(id) || state < kListed || state > kComplete || !story_obj) return;
-    const uint8_t here = state_of(c, story_obj, id);
-    if (here != state) {
-        if (s.refused_state[id - 1] != state + 1) {   // a held condition asks again every few seconds: logged once per state
-            s.refused_state[id - 1] = static_cast<uint8_t>(state + 1);
-            NXLOG_I(kTag, "Co-op quests: node %u asked for quest %u's step at state %u; it is at %u here, not applied", origin, id, state,
-                    here);
-            journal::Rec(journal::Area::Quest, "ask-answer")
-                .in("node=%u id=%u state=%u", origin, id, state)
-                .out("state %u here", here)
-                .expect("state %u here", state)
-                .refused("the authority is %s that state", here > state ? "past" : "not yet at");
-        }
-        return;
-    }
-    if (apply(c, id, state, origin)) return;
-    uint8_t& slot = s.pending[id - 1];
-    if (slot == state) return;   // waiting already
-    if (!slot) ++s.pending_count;
-    slot = state;   // the authority is at this state of the quest now: any other waiting state of it was done already
-    s.pending_origin[id - 1] = origin;
-    NXLOG_I(kTag, "Co-op quests: node %u's ask for quest %u at state %u waits: the quest is not listed here yet (kept for the session)",
-            origin, id, state);
-    journal::Rec(journal::Area::Quest, "ask-answer")
-        .in("node=%u id=%u state=%u", origin, id, state)
-        .out("waits: not in the state's list here yet (retried each frame for the session)");
-}
+bool valid_intent(const intents::Intent& it) { return quest_id(it.a) && it.b >= kListed && it.b <= kComplete; }
 
-void tick(::Ctx* c) {
-    send_asks();
-    run_pending(c);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool) {
+    using intents::Verdict;
+    const uint64_t story_obj = story(), ql = quest_lists();
+    if (!story_obj || !ql) return {Verdict::Wait, 0, "the save is not there this frame"};
+    const uint8_t here = state_of(c, story_obj, it.a);
+    if (here > it.b) return {Verdict::Refused, 0, "the authority is past that state of the quest"};
+    if (here < it.b) return {Verdict::Wait, 0, "the authority is not yet at that state of the quest"};
+    if (!listed(ql, it.a, here)) return {Verdict::Wait, 0, "the quest is not in its state's list here yet"};
+    if (guest::call(c, base() + kFlagOf, story_obj, it.a) & 1) return {Verdict::Done, 0, "its flag is set here already: the pump steps it"};
+    set_flag(c, story_obj, it.a);
+    NXLOG_I(kTag, "Co-op quests: quest %u at state %u moved on here for node %u (its ask)", it.a, here, it.origin);
+    journal::Rec(journal::Area::Quest, "ask-answer").in("node=%u id=%u state=%u", it.origin, it.a, here).out("flag set here, the pump steps it");
+    return {Verdict::Applied, 0, "flag set here, the pump steps it"};
 }
 
 void on_session_change() {
     State& s = st();
-    s.asks.clear();
-    clear_pending();
     std::memset(s.asked_state, 0, sizeof s.asked_state);
     std::memset(s.logged_state, 0, sizeof s.logged_state);
-    std::memset(s.refused_state, 0, sizeof s.refused_state);
 }
 
 void reset() { st() = State{}; }

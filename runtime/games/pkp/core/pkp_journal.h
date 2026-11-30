@@ -44,6 +44,7 @@ enum class Area : uint8_t {
     Discovery,   // the dex, habitats, recipes, unlock lists
     Service,     // creatures' work, NPC services, requests, shop
     Interact,    // the player's presses on world objects (doors, gates, boxes, signs)
+    Tip,         // the game's tip pop-ups: shown, dropped
     Count
 };
 const char* area_name(Area a);

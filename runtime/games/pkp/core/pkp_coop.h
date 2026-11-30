@@ -56,8 +56,40 @@ struct CoopLaunch {
 // authority's seeded from its own records and a member's from the authority's StageTable; a build without it reads and writes those
 // fields in its own records (a member: its copy of the host's), so the two would keep a creature's walk-up timer and event-talk flag
 // in different records, and its authority would never answer a member's StageAsk.
+// 13: the area entry (pkp_coop_entry.cpp): nothing is applied while a process's area loads (its trip window), and a member pulls
+// the group's state from the authority after each of its own area entries (EntryPull / EntryDone, wire version 4) instead of the
+// authority pushing it at the member's join; a build without it would neither ask nor answer, so a member would never get the
+// group's state.
+// 14: audit and repair (pkp_coop_digest.cpp, pkp_coop_fields.cpp; wire version 5): a member and the authority repair each other's
+// union domains (dex, habitats, recipes, unlocks, played scenes, tips; a member takes the host's visited areas) from the digests'
+// compares, the StateReport carries every difference, and the authority audits the shared save fields (FieldDigest); a build
+// without it would neither repair nor read the new StateReport, so the two would keep different knowledge for good.
+// 15: durable intents (pkp_coop_intents.cpp; wire version 6): a member's talks, scene ends, presses, feeds, first talks, quest asks
+// and request outcomes travel as one acknowledged queue (Intent / IntentAck) that waits for its area and is retired only by its
+// rules, instead of the four relays that dropped on a stage change or a timer; a build without it would send and read the old
+// relays, so the authority would never make a member's actions happen.
+// 16: the trainer level is the authority's on every member (story record 10, pkp_coop_records.cpp; wire version 7), and a gate a
+// content refused is asked of the group after its scene (pkp_coop_travel.cpp); a build without them would keep its own level, so
+// the same gate would answer each player differently again.
+// 17: the group record (pkp_coop_group.cpp; wire version 8): the town flags and targets, the stage flags, the mission UI
+// rows, the trainer level and the story flags are the authority's record, kept outside save memory with sequence numbers, applied
+// on every process at each area load and carried in the group-state file with the save copy; a build without it would neither
+// send nor read GroupState, so a member would keep its own copies of them.
+// 18: a member's discovery scene plays on the member, not on the authority's slot 0, and every receiver checks its own placed index (pkp_coop_discovery.cpp; wire version 9); intents post on the scheduler's own gate (pkp_coop_intents.cpp).
+// 19: where-a-player-is triggers (box, owner area, placed near, near a creature, quest condition 5) answer for every player on the
+// authority and a member defers to it when a teammate is present (pkp_coop_party_answers.cpp); a build without it would run
+// such a record on its own and the other build would run it again.
+// 20: the group record's fields 7..10 (wire version 10): the abilities, the story lines, the story's save flag and the area levels
+// are the authority's too, a member's talk writes of abilities and its own line steps are asked of the authority (AbilitySet,
+// StoryLines); a build without them would keep the old union of abilities and lines, so a step one player's process took back
+// would come back from another.
+// 21: a content scene a member's talk caused plays on that member (pkp_coop_scenes_route.cpp; wire version 11); a build without it would play it on the host's screen as before.
+// 22: a polled scene whose start aborts on a member is asked of the authority once and started there with a bounded retry (pkp_coop_scenes_polled.cpp; wire version 12); a build without it would retry it on the member for ten minutes.
+// 23: a member steps no quest and runs no content record (pkp_coop_memberhold.cpp, pkp_coop_story_steps.cpp; wire version 13); a
+// build without it would run the same records a second time and step quests its save still flags.
+// 24: ScenePolled is gone with the polled-scenes part (no member runs a content record since 23); the story's lost-scene rows ask with a bounded retry and give a scene up until its condition stops holding (pkp_coop_contents.cpp; wire version 14).
 // The launcher knows the "Recompia co-op rules" prefix.
-inline constexpr const char* kCoopRules = "Recompia co-op rules 12";
+inline constexpr const char* kCoopRules = "Recompia co-op rules 24";
 
 // Pure: the launch's co-op facts from the settings' text. False when a value is missing or malformed, with the reason in *why.
 bool coop_launch_parse(const std::string& role, const std::string& group, const std::string& member, CoopLaunch* out, const char** why);

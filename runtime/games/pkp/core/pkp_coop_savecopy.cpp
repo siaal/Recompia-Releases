@@ -5,9 +5,10 @@
 // CMNDAT and SYDAT stay each player's own).
 //
 // The authority (the session's authority, or before and outside a session the process the launcher started as host):
-//   - a save point: the game commits its save and the world files on disk change (polled every kPollEvery; nothing hooks the save
-//     writers 0x241324 / 0x245200 / 0x5a8a34, the runtime's commit is where the files are whole). Once they held still for kStable
-//     and no commit is pending, they are read (a worker thread) and, when their hashes differ from the last copy, stamped: seq =
+//   - a save point: the game commits its save and the world files or CMNDAT on disk change (polled every kPollEvery; nothing hooks
+//     the save writers 0x241324 / 0x245200 / 0x5a8a34, the runtime's commit is where the files are whole). Once they held still for
+//     kStable and no commit is pending, the group-state file is written from the group record (pkp_coop_groupfile.cpp), then the
+//     world files and it are read (a worker thread) and, when their hashes differ from the last copy, stamped: seq =
 //     the highest seq it knows (its own, every member's) + 1, saved_at = now, stamp.json written after the files (they are on disk
 //     already). The first read of a launch whose files are not newer than its stamp keeps that stamp (nothing changed since).
 //   - each member that said hello (SaveHave: its member key, its copy's stamp and file hashes) is sent SaveOffer (the stamp, every
@@ -105,7 +106,7 @@ bool get_files(wire::Reader& r, std::vector<ss::File>* files, std::vector<uint8_
         r.bytes(reinterpret_cast<uint8_t*>(f.name.data()), len);
         f.size = r.u32();
         f.hash = r.u64();
-        if (!ss::world_name(f.name, false) || f.size > ss::kMaxFileBytes) return false;
+        if (!ss::copy_name(f.name) || f.size > ss::kMaxFileBytes) return false;
         files->push_back(std::move(f));
         if (sent) sent->push_back(r.u8() ? 1 : 0);
     }
@@ -179,8 +180,6 @@ State& st() {
     static State s;
     return s;
 }
-
-bool acting_authority() { return link::in_session() ? link::is_authority() : role() == CoopRole::Host; }
 
 // The hold's state, read on the committing thread (not part of State: the filter may run while a reset clears State).
 struct Hold {
@@ -343,7 +342,7 @@ void poll_world() {
     const double now = qpc::seconds();
     if (now - s.polled_at >= kPollEvery) {
         s.polled_at = now;
-        std::vector<ss::Seen> cur = ss::scan();
+        std::vector<ss::Seen> cur = ss::scan_saves();
         if (!s.seen_init || cur != s.seen) {
             if (!s.seen_init) s.changed_at = now - kStable;   // the launch's first look: read it at once
             else s.changed_at = now;
@@ -352,7 +351,9 @@ void poll_world() {
             s.dirty = !s.seen.empty();
         }
     }
-    if (s.dirty && !job_busy() && now - s.changed_at >= kStable) start_read();
+    if (!s.dirty || job_busy() || now - s.changed_at < kStable) return;
+    groupfile::write();   // the group record of this save point, so the copy carries it (pkp_coop_groupfile.cpp)
+    start_read();
 }
 
 void stream(int node, Node& n) {
@@ -631,7 +632,7 @@ void tick(::Ctx*) {
         else on_finish_done(r);
     }
     if (s.pending && !job_busy() && qpc::seconds() - s.finish_at >= kFinishEvery) start_finish();
-    const bool authority = acting_authority();
+    const bool authority = link::acting_authority();
     if (authority != s.authority_mode) {   // the side changed (a launch role the session did not keep)
         s.authority_mode = authority;
         s.nodes.clear();

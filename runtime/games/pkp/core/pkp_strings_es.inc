@@ -21,6 +21,7 @@ T(CoopEntriesOne, "{0} completó una entrada de criatura. ¡Tú también la tien
 T(CoopEntriesMany, "{0} completó {1} entradas de criaturas. ¡Tú también las tienes!")
 T(CoopHabitatsOne, "{0} encontró un hábitat. ¡También está en tu lista!")
 T(CoopHabitatsMany, "{0} encontró {1} hábitats. ¡También están en tu lista!")
+T(CoopSceneOnHost, "La escena de lo que acabas de hacer se ve en la pantalla de {0}.")
 T(CoopBuyRetry, "La compra de un compañero aún no se pudo añadir (¿bolsa llena?). Se reintentará pronto.")
 T(CoopBuyFailed, "La compra de un compañero no se pudo añadir aquí.")
 T(CoopBought, "Un compañero compró {0}. ¡Tú también lo tienes!")

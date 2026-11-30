@@ -21,6 +21,7 @@ T(CoopEntriesOne, "{0}が図鑑を1件うめました。あなたの図鑑にも
 T(CoopEntriesMany, "{0}が図鑑を{1}件うめました。あなたの図鑑にも追加！")
 T(CoopHabitatsOne, "{0}が生息地を1つ見つけました。あなたのリストにも追加！")
 T(CoopHabitatsMany, "{0}が生息地を{1}つ見つけました。あなたのリストにも追加！")
+T(CoopSceneOnHost, "今の行動のシーンは{0}の画面で再生されます。")
 T(CoopBuyRetry, "仲間の買い物をまだ追加できません（バッグがいっぱい？）。もうすぐ再試行します。")
 T(CoopBuyFailed, "仲間の買い物を追加できませんでした。")
 T(CoopBought, "仲間が{0}を買いました。あなたにも届きました！")

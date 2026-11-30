@@ -2,14 +2,16 @@
 // Game layer: seamless co-op's shared event history (pkp_coop_internal.h). When a talk or a scene ends, the game writes what it
 // leaves behind (which scene was played, which conversation was seen, how far each story line got) into the save of the player
 // who was in it, on that player's process only: the other members kept offering the same conversations, and the story lines that
-// wait for that scene never moved on in their saves (nor in the authority's, which is the group's save). Every process shares
-// those records (EventHistory, StoryLines) and every member takes the furthest any member has (a union: a member that is behind
-// never takes one away).
+// wait for that scene never moved on in their saves (nor in the authority's, which is the group's save). Every process shares the
+// played scenes and seen conversations (EventHistory) and every member takes what any member has (a union: a member that is behind
+// never takes one away). The story lines are a field of the group record (pkp_coop_group.cpp): a member's own steps go to the
+// authority (StoryLines), which makes them through the bus's own step, and every member takes the authority's lines from the record.
 //
 // The game, 2.0.1 (modding-docs coop-v2/EVENT-END-RE.md). The event runner's state 4 (0x47e140) writes, for the scene id s (1..2998)
 // and the event id e of the slot's event:
 //   save root + 0x4a2cec + s / 8     m_playedContentsSkitFlag (CMNDAT): bit s & 7, set by kPlayed(s, 1), the runner its only caller.
-//   save root + 0x4a4100 + row       m_storyQuestUIState (CMNDAT): kQuestUi(s) moves the rows of table slot 0x1a9 tied to s to 5
+//   save root + 0x4a4100 + row       m_storyQuestUIState (CMNDAT; a group record field, pkp_coop_group.cpp, so on a member the
+//                                    authority's): kQuestUi(s) moves the rows of table slot 0x1a9 tied to s to 5
 //                                    (their first time also gives the row's character its friendship) or 3. Each row only once.
 //   save root + 0x73b2f8 + row       m_crossTalkV2 (CMNDAT), rows 1..300 (event id -> row, map 0xa59bc0): bit 0 at state 4 (bit 1, from
 //                                    the cleanup 0x47f360 and 0x2c6bc0, is not known well enough to share). The game has no setter
@@ -29,11 +31,21 @@
 // own end actions 0x481b40 (they queue events on the talker's slot), the replay counters (m_skitHistoryV7, no reader) and m_flags
 // bit 8 of event 0xe0f (one script condition; no setter).
 // Rules on a receiver, at a safe moment (in the group's world, can walk, talks to no one): a played scene that is clear here is
-// played here through kPlayed and kQuestUi; a seen conversation row gets the bits it lacks; on the authority only (a step runs world
-// actions), a story line with the same id that is
-// a step behind here gets all its bits and one kStep, repeated each frame until it is level, and one at the same step gets the bits
-// it lacks (kStep once all are set). A line that kStep does not move gets its own bits back, and is let go after kStepTries tries. Each process reads the three
-// areas each frame and shares what grew, and all of it every kAllEvery seconds and when it or another member joins.
+// played here through kPlayed and kQuestUi; a seen conversation row gets the bits it lacks. Each process reads the two areas each
+// frame and shares what grew, and all of it every kAllEvery seconds and when it joins and at a member's pull.
+// The story lines (the record's field 8). A member's line moves on its own process when its own scene ends (its bus sets the bits,
+// kStep runs the step's actions there: story flags, abilities, a stage flag, the trainer level; the town register is the
+// authority's, pkp_coop_story.cpp on_town_action). Each frame a member compares its lines with the record's copy: a line ahead of
+// the record's (started here and not there, or the same id at a later step, or at the same step with bits the record's lacks) is
+// held over the record (group::hold_bytes, so the record does not take the step back, also over an area load) and sent to the
+// authority (StoryLines), again every kAgain while the record does not show it, the hold renewed with each ask (the authority steps
+// a line only while it is in the line's area), up to kAskTries asks. The hold ends (group::let_go) once the record's line is level
+// with what was asked or is another line; when it ran out first, the asked line is let go and the record's is taken. So at a
+// join a member's lines that are further than the group's are asked once (the "highest wins once" of PLAN.md 3.5), and after that
+// every step a member makes is made by the authority. On the authority, at a safe moment (a step runs world actions), a member's line
+// with the same id that is a step behind here gets all its bits and one kStep, repeated each frame until it is level, and one at the
+// same step gets the bits it lacks (kStep once all are set). A line that kStep does not move gets its own bits back, and is let go
+// after kStepTries tries; the record then shows the member the authority's line.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -58,8 +70,9 @@ constexpr size_t kPlayedBytes = kSceneMax / 8 + 1;
 constexpr uint64_t kSeenRows = 0x73b2f8;      // save root +: the conversation rows
 constexpr size_t kRowCount = 301;             // rows 0..300 (1..300 used)
 constexpr uint8_t kRowBits = 0x01;   // bit 0: seen to the end (state 4)
-constexpr uint64_t kLines = 0x4a4410;         // save root + b * kLineSize
-constexpr uint64_t kLineSize = 0x10, kLineId = 8, kLineStep = 0xa, kLineBits = 0xc;
+constexpr uint64_t kLines = layout::kSaveStoryLines;   // save root + b * kLineSize
+constexpr uint64_t kLineSize = layout::kStoryLineSize, kLineId = layout::kStoryLineData, kLineStep = 0xa, kLineBits = 0xc;
+constexpr size_t kLineData = layout::kStoryLineDataEnd - layout::kStoryLineData;   // the bytes of a line the record holds
 constexpr uint32_t kLineMax = 0xfe;
 constexpr uint16_t kAllBits = 0xffff;
 constexpr uint64_t kBus = 0xd0;               // GM +: the event bus
@@ -69,6 +82,10 @@ constexpr uint64_t kQuestUi = 0x1188c0;       // (s): the quest UI rows tied to 
 constexpr uint64_t kStoryOn = 0x10bc94;       // (b) -> bit 0: the bus may move line b
 constexpr uint64_t kStep = 0x10b580;          // (&entry): line *entry moves on while its bits are all set
 constexpr double kAllEvery = 30.0;
+constexpr double kAgain = 5.0;                // a member: a line asked of the authority that the record does not show, asked again
+constexpr unsigned kAskTries = 24;            // and its hold renewed with each ask, this many times (2 min: the authority may be in
+                                              // another area, where the line's bus entry is not loaded)
+constexpr group::Domain kLinesField = group::Domain::StoryLines;
 constexpr unsigned kApplyPerTick = 16;        // played scenes per frame
 constexpr unsigned kStepsPerTick = 4;         // kStep calls per frame
 constexpr unsigned kStepTries = 8;
@@ -83,14 +100,20 @@ bool operator==(const Line& a, const Line& b) { return a.id == b.id && a.step ==
 struct State {
     uint8_t played_seen[kPlayedBytes] = {};   // what was last sent (or taken from a member)
     uint8_t rows_seen[kRowCount] = {};
-    Line lines_seen[kLineMax + 1];
     std::bitset<kSceneMax + 1> played_want;   // another member played it, not played here yet
     uint8_t played_origin[kSceneMax + 1] = {};
     uint8_t rows_want[kRowCount] = {};        // bits another member has, not set here yet
-    Line lines_want[kLineMax + 1];            // the furthest another member has (id 0: none)
+    // The authority: members' lines to make here.
+    Line lines_want[kLineMax + 1];            // the furthest a member asked for (id 0: none)
     uint8_t line_origin[kLineMax + 1] = {};
     uint8_t line_tries[kLineMax + 1] = {};
-    std::bitset<kLineMax + 1> line_waits;     // logged once: a line another member has waits here (not started, not on the bus)
+    std::bitset<kLineMax + 1> line_waits;     // logged once: a line a member asked for waits here (not started, not on the bus)
+    // A member: its own lines asked of the authority.
+    Line asked[kLineMax + 1];                 // the line last asked for (id 0: none)
+    uint8_t asked_bytes[kLineMax + 1][kLineData] = {};   // its +8..+0xd as asked, held over the record
+    uint8_t asks[kLineMax + 1] = {};          // asks of that line made
+    std::bitset<kLineMax + 1> asking;         // asked, the record does not show it yet, the hold still on
+    double asked_at = -1e9;
     bool have_seen = false;
     bool send_all = true;
     double all_at = 0.0;
@@ -124,6 +147,27 @@ Line line(uint64_t root, uint32_t b) {
     return l;
 }
 bool valid(const Line& l) { return l.id >= 1 && l.id <= kLineMax && l.step >= 0; }
+// The record's line b (its +8..+0xd bytes as the group record's copy has them); id 0 without one.
+Line record_line(uint32_t b) {
+    uint8_t d[kLineData];
+    Line l;
+    if (!group::bytes(kLinesField, b * kLineSize + kLineId, d, sizeof d)) return l;
+    l.id = d[0];
+    l.step = static_cast<int16_t>(d[2] | d[3] << 8);
+    l.bits = static_cast<uint16_t>(d[4] | d[5] << 8);
+    return l;
+}
+// Line a is further than line b: started where b is not, or the same line at a later step or with more of the step's bits.
+bool further(const Line& a, const Line& b) {
+    if (!valid(a)) return false;
+    if (!valid(b)) return true;
+    return a.id == b.id && (a.step > b.step || (a.step == b.step && (a.bits & ~b.bits)));
+}
+// The record's line is level with what was asked (or is another line now): the ask is over.
+bool shows(const Line& rec, const Line& asked) {
+    if (!valid(rec)) return false;
+    return rec.id != asked.id || rec.step > asked.step || (rec.step == asked.step && (rec.bits & asked.bits) == asked.bits);
+}
 
 bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
 bool safe_now(bool in_game) {
@@ -157,30 +201,74 @@ bool share_history(uint64_t root, bool all) {
     return true;
 }
 
-// StoryLines: every valid line that changed since the last send, or (all) every valid line.
-bool share_lines(uint64_t root, bool all) {
+// A member: its lines ahead of the record's are held and asked of the authority (StoryLines); the asks the record shows end.
+void ask_lines(uint64_t root) {
     State& s = st();
-    std::vector<uint8_t> changed;
+    if (link::is_authority() || !group::have(kLinesField)) return;
+    std::vector<uint8_t> ask;
+    const double now = qpc::seconds();
+    const bool again = now - s.asked_at >= kAgain;
     for (uint32_t b = 1; b <= kLineMax; ++b) {
-        const Line l = line(root, b);
-        if (!valid(l)) continue;
-        if (all || !s.have_seen || !(l == s.lines_seen[b])) changed.push_back(static_cast<uint8_t>(b));
+        const Line here = line(root, b), rec = record_line(b);
+        const uint64_t at = b * kLineSize + kLineId;
+        if (s.asked[b].id && shows(rec, s.asked[b])) {   // the authority made it: the record's line is the group's again
+            group::let_go(kLinesField, at, kLineData);
+            if (s.asking.test(b))
+                journal::Rec(journal::Area::Event, "line shown")
+                    .in("line=%u id=%u step=%d asked %u times", b, s.asked[b].id, s.asked[b].step, s.asks[b])
+                    .out("the group's record shows id %u step %d", rec.id, rec.step)
+                    .ok(true);
+            s.asked[b] = Line{};
+            s.asking.reset(b);
+            continue;
+        }
+        if (further(here, rec) && !(here == s.asked[b])) {   // a step of this player's own, not asked yet
+            std::memcpy(s.asked_bytes[b], reinterpret_cast<const void*>(root + kLines + at), kLineData);
+            group::hold_bytes(kLinesField, at, s.asked_bytes[b], kLineData);
+            const bool first = !s.asked[b].id;
+            s.asked[b] = here;
+            s.asks[b] = 1;
+            s.asking.set(b);
+            ask.push_back(static_cast<uint8_t>(b));
+            journal::Rec(journal::Area::Event, "line ask")
+                .in("line=%u id=%u step=%d bits=0x%04x (the record's: id %u step %d)", b, here.id, here.step, here.bits, rec.id, rec.step)
+                .out("held over the group's record, asked of the authority")
+                .note(first ? "this player's own step" : "a further step of a line already asked")
+                .note("its end: a \"line shown\" line");
+            continue;
+        }
+        if (!s.asking.test(b)) {
+            if (s.asked[b].id && here == rec) s.asked[b] = Line{};   // given up, and the record's line taken here since
+            continue;
+        }
+        bool held = false;   // a byte the record already had is let go on its own: the hold is on while any byte of the line is held
+        for (size_t k = 0; k < kLineData; ++k) held |= group::held(kLinesField, at + k, 0xff);
+        if (!held) {   // the hold ran out: the authority did not make it; the record's line is taken
+            s.asking.reset(b);
+            journal::Rec(journal::Area::Event, "line shown")
+                .in("line=%u id=%u step=%d asked %u times", b, s.asked[b].id, s.asked[b].step, s.asks[b])
+                .refused("the group's record never showed it before the hold ran out; the record's line (id %u step %d) taken here",
+                         rec.id, rec.step);
+            continue;
+        }
+        if (!again) continue;
+        if (s.asks[b] >= kAskTries) {   // the authority never stepped it: the hold is left to run out, the record's line then taken
+            if (s.asks[b] == kAskTries) {
+                ++s.asks[b];
+                NXLOG_W(kTag, "Co-op events: story line %u (id %u, step %d) asked %u times, the authority has not stepped it; no more asks",
+                        b, s.asked[b].id, s.asked[b].step, kAskTries);
+            }
+            continue;
+        }
+        ++s.asks[b];
+        group::hold_bytes(kLinesField, at, s.asked_bytes[b], kLineData);   // the authority may step it only when in the line's area
+        ask.push_back(static_cast<uint8_t>(b));
     }
-    if (changed.empty()) return true;
+    if (ask.empty()) return;
     wire::Writer w(link::self());
-    w.u8(static_cast<uint8_t>(changed.size()));
-    for (uint8_t b : changed) {
-        const Line l = line(root, b);
-        w.u8(b).u8(l.id).u16(static_cast<uint16_t>(l.step)).u16(l.bits);
-    }
-    if (!link::share(wire::Type::StoryLines, w.take())) return false;
-    for (uint8_t b : changed) {
-        const Line l = line(root, b);
-        if (s.have_seen && l.step != s.lines_seen[b].step)
-            NXLOG_I(kTag, "Co-op events: story line %u (id %u) at step %d here, shared", b, l.id, l.step);
-        s.lines_seen[b] = l;
-    }
-    return true;
+    w.u8(static_cast<uint8_t>(ask.size()));
+    for (uint8_t b : ask) w.u8(b).u8(s.asked[b].id).u16(static_cast<uint16_t>(s.asked[b].step)).u16(s.asked[b].bits);
+    if (link::to_authority(wire::Type::StoryLines, w.take())) s.asked_at = now;
 }
 
 // The bus entry of line b (0: none in this stage).
@@ -242,7 +330,6 @@ void apply_lines(::Ctx* c, uint64_t root) {
         const Line here = line(root, b);
         const bool level = valid(here) && (here.step > want.step || (here.step == want.step && (here.bits & want.bits) == want.bits));
         if (level || (valid(here) && here.id != want.id)) {
-            if (level) s.lines_seen[b] = here;   // as far as the member: not sent back as new
             s.lines_want[b] = Line{};
             s.line_tries[b] = 0;
             s.line_waits.reset(b);
@@ -275,8 +362,16 @@ void apply_lines(::Ctx* c, uint64_t root) {
         }
         NXLOG_I(kTag, "Co-op events: story line %u (id %u) from node %u: step %d -> %d here (the member's %d)", b, want.id,
                 s.line_origin[b], here.step, after.step, want.step);
+        journal::Rec(journal::Area::Event, "line step")
+            .in("line=%u id=%u from n%u: here step %d, the member's %d", b, want.id, s.line_origin[b], here.step, want.step)
+            .out("step %d -> %d here (the group record shows it at the next look)", here.step, after.step)
+            .expect("step %d", here.step < want.step ? here.step + 1 : want.step)
+            .ok(after.step > here.step || after.step >= want.step);   // a member further ahead moves one step a call
         if (after.step == here.step && bits == kAllBits && ++s.line_tries[b] >= kStepTries) {
-            NXLOG_W(kTag, "Co-op events: story line %u does not move on here past step %d; let go", b, here.step);
+            journal::Rec(journal::Area::Event, "line step")
+                .in("line=%u id=%u from n%u: here step %d, the member's %d", b, want.id, s.line_origin[b], here.step, want.step)
+                .refused("the bus's step does not move it on here after %u tries; let go (the record shows the member this line)",
+                         kStepTries);
             s.lines_want[b] = Line{};
             s.line_tries[b] = 0;
         }
@@ -310,7 +405,7 @@ void on_history_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
 void on_lines_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint8_t n = r.u8();
-    if (!r.ok() || !shared_here()) return;
+    if (!r.ok() || !shared_here() || !link::is_authority()) return;
     for (uint8_t k = 0; k < n; ++k) {
         const uint8_t b = r.u8();
         Line l;
@@ -339,13 +434,13 @@ void tick(::Ctx* c, bool in_game) {
         apply_rows(root);
         apply_played(c, root);
         // A line's step runs that step's actions, some of them world ones (kind 6: the house arrival 0x9bdf50): the authority's save is
-        // the group's, so only the authority moves its lines on for another member; a member's own lines move by its own scenes.
+        // the group's, so only the authority moves its lines on for a member; a member's own lines move by its own scenes.
         if (link::is_authority()) apply_lines(c, root);
     }
+    ask_lines(root);   // every frame, before the group record's take writes the lines (pkp_coop.cpp's order)
     const double now = qpc::seconds();
     const bool all = s.send_all || now - s.all_at >= kAllEvery;
-    const bool history_sent = share_history(root, all);
-    const bool sent = share_lines(root, all) && history_sent;   // both every time: one failed send never holds the other back
+    const bool sent = share_history(root, all);
     s.have_seen = true;
     if (!sent || !all) return;
     s.send_all = false;
@@ -357,7 +452,26 @@ void on_session_change() {
     s = State{};
 }
 
-void on_member_joined() { st().send_all = true; }
+void send_whole() { st().send_all = true; }
+
+bool whole_due() { return st().send_all; }
+
+bool asking_lines() { return st().asking.any(); }
+
+// The digest's repair (pkp_coop_digest.cpp): the scenes wait in the same queue EventHistory fills, marked played at a safe moment.
+size_t repair_scenes(const digest::Entries& theirs, int origin) {
+    State& s = st();
+    const uint64_t root = save_root();
+    if (!root || !shared_here()) return 0;
+    size_t queued = 0;
+    for (const digest::Entry& e : theirs) {
+        if (e.id < 1 || e.id > kSceneMax || !e.value || played(root, e.id) || s.played_want.test(e.id)) continue;
+        s.played_want.set(e.id);
+        s.played_origin[e.id] = static_cast<uint8_t>(origin);
+        ++queued;
+    }
+    return queued;
+}
 
 void reset() { st() = State{}; }
 

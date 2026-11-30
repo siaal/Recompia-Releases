@@ -44,7 +44,10 @@
 //     offline process) replays one only while its player exists and stands in the shop row's area, waiting without a try and
 //     without holding the later entries back, and counts it as given only when a cabinet record is occupied after the call that was
 //     free before (kGrant's 1 is true even when the block write failed); not there: tried again later. A kit the game refused to place
-//     (kGrant's 0: no room next to the player) is tried again without a limit: it cannot be bought a second time;
+//     (kGrant's 0: no room next to the player) is tried again without a limit: it cannot be bought a second time. A kit placed in
+//     this world (a replayed one once verified, or this process's own buy in a session at its grant) owes a written save at once
+//     (pkp_coop_savenow.cpp): the game wrote nothing after a placement until its next autosave, so a session that ended first lost
+//     the kit and its mark together (modding-docs coop-v2/SHOP-PLACED-ITEMS-RE.md 1(d));
 //   - the entries applied are kept in this player's own save, in unused elements of the unique request record array
 //     (layout::kSaveUniqueRequests; pkp_coop_outcomes.cpp uses 201..208, readers check id <= 200): element 209 kMarkMagic, 210 the
 //     mark (every entry up to it is applied), 211..212 the log id; 213 kDoneMagic, 214 the entries applied past the mark (bit i =
@@ -388,8 +391,13 @@ Result give(::Ctx* c, const Entry& e) {
     if (name.empty())
         notice::post(e.count > 1 ? strings::fmt(base(), Str::CoopBoughtSomethingCount, e.count) : strings::get(base(), Str::CoopBoughtSomething));
     else notice::post(e.count > 1 ? strings::fmt(base(), Str::CoopBoughtCount, name, e.count) : strings::fmt(base(), Str::CoopBought, name));
-    NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u x%u, category 0x%x) %s", e.seq, e.entry, e.count, cat,
-            placed ? "placed and verified in the world" : "given here");
+    if (placed) {   // the kit and the mark set below live in the world and the save: a written save is owed at once
+        const uint32_t n = savenow::owe();
+        NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u x%u, category 0x%x) placed and verified in the world; the game save is "
+                      "owed (change %u)", e.seq, e.entry, e.count, cat, n);
+    } else {
+        NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u x%u, category 0x%x) given here", e.seq, e.entry, e.count, cat);
+    }
     return Result::Done;
 }
 
@@ -490,6 +498,14 @@ int on_grant(::Ctx* c) {
     e.count = static_cast<uint16_t>(count);
     s.unsent.push_back(e);
     NXLOG_I(kTag, "Co-op purchases: bought shop entry %u x%u here; shared with the group", entry, count);
+    // This process's own kit in a session: the game's grant places it in the host's world right after this entry if it has room next
+    // to the player, so a written save is owed for it as for a replayed one (a save starts only at a later frame, after the grant).
+    const uint32_t item = entry_item(c, e.entry);
+    if (!member_in_session() && world::is_place_class(c, item, category(c, item))) {
+        const uint32_t n = savenow::owe();
+        NXLOG_I(kTag, "Co-op purchases: shop entry %u is a kit the game places next to this player if it has room; the game save is owed "
+                "(change %u)", entry, n);
+    }
     return 0;
 }
 
@@ -571,6 +587,14 @@ void on_session_change() {
     s.pending.clear();
     s.retries.clear();
     s.known_log = 0;   // learnt again: from the authority's answer, or (the authority) from its own log at the next tick
+}
+
+bool logged(uint16_t entry) {
+    const State& s = st();
+    if (!s.known_log || s.known_log != s.log_id) return false;   // not taken as this world's yet (load_log here could start a log)
+    for (const Entry& e : s.log)
+        if (e.entry == entry) return true;
+    return false;
 }
 
 void reset() { st() = State{}; }

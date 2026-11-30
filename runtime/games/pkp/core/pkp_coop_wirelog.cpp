@@ -93,7 +93,7 @@ journal::Who who() {
 const char* type_name(uint32_t type) {
     switch (static_cast<wire::Type>(type)) {
     case wire::Type::StoryStates: return "StoryStates";
-    case wire::Type::Ability: return "Ability";
+
     case wire::Type::TalkAsk: return "TalkAsk";
     case wire::Type::TalkDone: return "TalkDone";
     case wire::Type::TalkHolder: return "TalkHolder";
@@ -102,7 +102,6 @@ const char* type_name(uint32_t type) {
     case wire::Type::StoryDigest: return "StoryDigest";
     case wire::Type::MemberName: return "MemberName";
     case wire::Type::ReqUnique: return "ReqUnique";
-    case wire::Type::ReqOutcome: return "ReqOutcome";
     case wire::Type::RecipeKnown: return "RecipeKnown";
     case wire::Type::WildPop: return "WildPop";
     case wire::Type::Purchase: return "Purchase";
@@ -114,12 +113,11 @@ const char* type_name(uint32_t type) {
     case wire::Type::HabitatScene: return "HabitatScene";
     case wire::Type::EventHistory: return "EventHistory";
     case wire::Type::StoryLines: return "StoryLines";
-    case wire::Type::QuestFlagAsk: return "QuestFlagAsk";
     case wire::Type::UnlockKnown: return "UnlockKnown";
     case wire::Type::TutorialKnown: return "TutorialKnown";
     case wire::Type::TipClosed: return "TipClosed";
     case wire::Type::HabitatHints: return "HabitatHints";
-    case wire::Type::AbilityCleared: return "AbilityCleared";
+
     case wire::Type::AreaMusic: return "AreaMusic";
     case wire::Type::ChallengesClaimed: return "ChallengesClaimed";
     case wire::Type::StateDigest: return "StateDigest";
@@ -131,9 +129,7 @@ const char* type_name(uint32_t type) {
     case wire::Type::StoryRecord: return "StoryRecord";
     case wire::Type::FriendAsk: return "FriendAsk";
     case wire::Type::FriendState: return "FriendState";
-    case wire::Type::CreatureEvent: return "CreatureEvent";
     case wire::Type::TravelAsk: return "TravelAsk";
-    case wire::Type::NewcomerAsk: return "NewcomerAsk";
     case wire::Type::DepositAsk: return "DepositAsk";
     case wire::Type::DepositState: return "DepositState";
     case wire::Type::StoryFollow: return "StoryFollow";
@@ -155,11 +151,21 @@ const char* type_name(uint32_t type) {
     case wire::Type::PartyBags: return "PartyBags";
     case wire::Type::PartyEscorts: return "PartyEscorts";
     case wire::Type::EscortRelease: return "EscortRelease";
-    case wire::Type::AreaLevels: return "AreaLevels";
-    case wire::Type::StoryFlags: return "StoryFlags";
+
     case wire::Type::StoryFlagSet: return "StoryFlagSet";
     case wire::Type::StageAsk: return "StageAsk";
     case wire::Type::StageTable: return "StageTable";
+    case wire::Type::EntryPull: return "EntryPull";
+    case wire::Type::EntryDone: return "EntryDone";
+    case wire::Type::FieldDigest: return "FieldDigest";
+    case wire::Type::Intent: return "Intent";
+    case wire::Type::IntentAck: return "IntentAck";
+    case wire::Type::GroupState: return "GroupState";
+    case wire::Type::HabitatFind: return "HabitatFind";
+    case wire::Type::SceneRoute: return "SceneRoute";
+    case wire::Type::SceneRouteEnd: return "SceneRouteEnd";
+    case wire::Type::SceneElsewhere: return "SceneElsewhere";
+    case wire::Type::AbilitySet: return "AbilitySet";
     }
     return "?";
 }
