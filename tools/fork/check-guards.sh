@@ -8,6 +8,7 @@
 # Guards:
 # - release.yml downloads no earlier release of this project (no base package); `gh release download` only from ALLOWED_DOWNLOADS
 # - release.yml fetches the Windows tools with fetch-windows-tools.ps1, and make-release.ps1 takes no base package
+# - release.yml uploads every file SHA256SUMS.txt lists and checks they are all there before publishing
 # - release.yml creates releases as drafts and attests them with attest-build-provenance at the commit the launcher was checked with
 # - the launcher updates from the fork (releases.rs REPO) and verifies the attestation before installing (update.rs, attest.rs)
 # - Zonith's setup is downloaded only from an immutable release whose attestation verifies (zonith.rs, zonith_cmds.rs)
@@ -61,6 +62,9 @@ grep -qE '[$]Base\b|-Base\b' <<<"$mr$wf" && fail "make-release.ps1 or release.ym
 # drafts until complete, and attested with the action the launcher's verifier was checked against
 grep -qE 'gh release create .*--draft' <<<"$wf" || fail "release.yml no longer creates the release as a draft"
 grep -qF "$ATTEST_PIN" <<<"$wf" || fail "release.yml no longer attests with $ATTEST_PIN"
+# Upload sends exactly what Checksums listed, and checks it is all there before Publish locks the release (v0.19.0 shipped no APK)
+grep -qF 'mapfile -t archives < <(sed -E' <<<"$wf" || fail "release.yml Upload no longer takes its files from SHA256SUMS.txt"
+grep -qF '::error::not on the release:' <<<"$wf" || fail "release.yml no longer checks every file is on the release before publishing"
 
 # the launcher: the fork's releases, verified
 repo=$(grep -oE '^pub const REPO: &str = "[^"]+"' <<<"$rel" | sed -E 's/.*"([^"]+)"/\1/' || true)

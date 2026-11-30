@@ -1642,8 +1642,12 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           cd build/assets
-          archives=(./*.zip ./*.tar.gz ./*.tar.bz2)
+          # exactly the files Checksums hashed and the attestation covers: one list, so an archive type added there is uploaded too
+          mapfile -t archives < <(sed -E 's/^[0-9a-f]{64} [ *]//' SHA256SUMS.txt)
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${archives[@]}" SHA256SUMS.txt --clobber
+          # publishing locks the release: every listed file must be on it first
+          missing=$(comm -23 <(printf '%s\n' "${archives[@]}" SHA256SUMS.txt | sort) <(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort))
+          if [ -n "$missing" ]; then echo "::error::not on the release: $missing"; exit 1; fi
 
       # Publishing locks the release when immutable releases are on, so a release missing a platform stays a draft: re-run the
       # failed jobs and this step publishes it with every archive.
