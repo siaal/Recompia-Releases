@@ -38,7 +38,7 @@ object GameSession {
         read(ctx)?.let { write(ctx, it.put("end", System.currentTimeMillis())) }
     }
 
-    private fun gameRunning(ctx: Context): Boolean = ctx.getSystemService(ActivityManager::class.java).runningAppProcesses
+    fun gameRunning(ctx: Context): Boolean = ctx.getSystemService(ActivityManager::class.java).runningAppProcesses
         ?.any { it.processName == ctx.packageName + ":game" } == true
 
     /**

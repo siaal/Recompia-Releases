@@ -35,7 +35,7 @@ namespace nxrt {
 namespace {
 
 #if defined(__APPLE__)
-extern "C" uintptr_t nxos_fault_pthread();   // os_posix.cpp: pthread_self() of the thread that faulted (0 if not captured)
+extern "C" uintptr_t nxos_fault_pthread();   // os_posix_seh.cpp: pthread_self() of the thread that faulted (0 if not captured)
 // Reporter progress on fd 2: if the reporter itself dies, the last marker says which section killed it.
 void rep_mark(const char* s) { (void)::write(2, s, std::strlen(s)); }
 #else
@@ -52,7 +52,7 @@ extern "C" int nxos_recent_fault_details(uint64_t* guard_ptrs, uint64_t* slots, 
 constexpr DWORD kTrapCode = 0xE0000001u;
 constexpr DWORD kUntranslatedCode = 0xE0000002u;
 constexpr DWORD kGuestBreakCode = 0xE0000003u;
-constexpr DWORD kAbortCode = 0xE0000004u;      // os_posix.cpp: SIGABRT (the guest's abort()/std::terminate)   // svcBreak / svcReturnFromException (svc_thread.cpp)
+constexpr DWORD kAbortCode = 0xE0000004u;      // os_posix_seh.cpp: SIGABRT (the guest's abort()/std::terminate)   // svcBreak / svcReturnFromException (svc_thread.cpp)
 constexpr size_t kMaxHostFrames = 32;
 constexpr int kMaxGuestFrames = 24;
 constexpr DWORD kOverflowWaitMs = 30000;
@@ -466,8 +466,17 @@ DWORD WINAPI overflow_thread(LPVOID) {
     return 0;
 }
 
+// 0x406D1388 is the old way to name a thread for a debugger: RaiseException with this code, which the debugger takes and the
+// raiser's own __except swallows. Code built without that __except (or a library that only raises while a debugger seems to be
+// attached) lets it reach the unhandled filter, which reported it as a crash on the first boot (#711). It is continuable and
+// carries no error, so it is dismissed here before any report.
+constexpr DWORD kThreadNameException = 0x406D1388;
+
 LONG WINAPI crash_vectored(EXCEPTION_POINTERS* ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    if (ep->ExceptionRecord->ExceptionCode == kThreadNameException &&
+        (ep->ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE) == 0)
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
     if (g_in_handler.exchange(true)) second_exception();
     g_ov_rec = *ep->ExceptionRecord;

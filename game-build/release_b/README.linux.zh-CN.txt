@@ -1,4 +1,4 @@
-# source-sha256: 5cbb87d01e3e7fefcc22735bcc5a27585b9aca77f56d6fbef640c1799de09fb6
+# source-sha256: d6310ed7d7eb81d86b916c15f73219d3a4906f290a306160f96e58d37ce17989
 这是英文文本的机器翻译，可能包含错误；英文文本是权威版本。
 
 Recompia @VERSION@，适用于 Linux、SteamOS 和 Steam Deck
@@ -13,6 +13,6 @@ Recompia @VERSION@，适用于 Linux、SteamOS 和 Steam Deck
 
 更新：把新版本解压覆盖到你的安装目录。如果更新改变了游戏代码，启动器会提示你：再点一次 Set up，它会重新编译 pkp。你的着色器和存档都会保留。
 
-社区与帮助：https://discord.recompia.com
+社区与帮助：https://discord.gg/VyRcUUQNKH
 
 许可证：见 LICENSE.txt 和 licenses/。

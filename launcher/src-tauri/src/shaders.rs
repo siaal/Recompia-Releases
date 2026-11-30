@@ -40,6 +40,11 @@ pub const RUNTIME_REL: &str = "shader_cache/runtime";
 /// Run-time blocks a translator fix changes whose old translation is in the shader archive (it cannot be deleted one by one there):
 /// one hash per line. translate_missing translates them again, as if they had no translation, and empties the list.
 const RETRANSLATE_REL: &str = "shader_cache/runtime/retranslate.txt";
+/// Written once a finished cache holds the shaders of the romfs root's link data (extract_corpus.py reads it since #964): a cache
+/// finished before lacks up to 239 of them for 2.0.1 (the link data has 479, 240 of them in the RDB files too), and `add_linkdata`
+/// translates the ones it lacks in one short step instead of a new setup. The Android app (tools/android/shaders/build_shaders.py)
+/// keeps the same file, and copies it with an imported cache.
+const LINKDATA_REL: &str = "shader_cache/linkdata.done";
 /// Blocks per translator run. Every run pays its own process start (the .NET start and a cold JIT everywhere) and its own commit,
 /// so a chunk of 1,000 cost about 7 s of overhead on a 24-thread Windows PC: 99 runs of 12 s for what one run of 413 s does. 7,000
 /// blocks is about 1.8 GB of SPIR-V (preflight CHUNK_BYTES) and 15 runs, and a stopped run no longer loses its work (the harness
@@ -983,12 +988,81 @@ pub fn run(job: &Job, tools: &Tools, cancel: &AtomicBool, mut report: impl FnMut
         return Ok(true);
     }
 
-    // 3. done: the corpus is only needed to translate, drop it (several GB)
+    // 3. done: the corpus is only needed to translate, drop it (several GB). A corpus with the link data's blocks (column 6, the
+    // first source) needs no add_linkdata; one extracted before (a setup paused across the update) gets it afterwards.
     report(p("finish", total, total, "Cleaning up...".into()));
+    if urows.iter().any(|r| col(r, 6).starts_with("LD_")) {
+        let _ = fs::write(job.game_dir.join(LINKDATA_REL), "");
+    }
     let _ = fs::remove_dir_all(&corpus);
     marker.extracted = false;
     marker.complete = true;
     marker.translator = TRANSLATOR_REV;
     write_marker(&job.game_dir, &marker)?;
+    Ok(true)
+}
+
+/// A finished cache without LINKDATA_REL: the blocks of the romfs root's link data it has no row for, translated and added to it
+/// (extract_corpus.py --linkdata-only, about 250 MB read; 27 blocks for a 2.0.1 cache that already has the 212 the title and the
+/// island draw with). No new setup, no translator revision, nothing translated again: the marker and the other rows stay as they
+/// are. Ok(false): cancelled, and the next Set up tries again.
+pub fn add_linkdata(job: &Job, tools: &Tools, cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Result<bool, String> {
+    let stamp = job.game_dir.join(LINKDATA_REL);
+    if stamp.is_file() || !is_complete(&job.game_dir) {
+        return Ok(true);
+    }
+    let corpus = cache_dir(&job.game_dir).join("linkdata");
+    let stage = cache_dir(&job.game_dir).join("stage_linkdata");
+    let clean = || {
+        let _ = fs::remove_dir_all(&corpus);
+        let _ = fs::remove_dir_all(&stage);
+    };
+    clean();
+    let p = |phase: &str, done: u64, total: u64, message: String| Progress { state: RunState::Running, phase: phase.into(), done, total, message };
+    report(p("extract", 0, 0, "Finding the game's shaders in your game files...".into()));
+    let mut cmd = crate::host::command(&tools.python);
+    cmd.arg("-I").arg("-B").arg(&tools.extract).arg("--romfs").arg(&job.romfs).arg("--out").arg(&corpus).args(["--jobs", "1", "--linkdata-only"]);
+    if let Some(b) = &job.romfs_base {
+        cmd.arg("--romfs-base").arg(b);
+    }
+    if !run_tool(cmd, cancel, job.idle, job.log.as_ref(), None, |_| {})? {
+        clean();
+        return Ok(false);
+    }
+    let spirv = job.game_dir.join(SPIRV_REL);
+    let (_, rrows) = read_tsv(&spirv.join("results.tsv"))?;
+    let done: HashSet<&str> = rrows.iter().map(|r| first_col(r)).collect();
+    let (uheader, urows) = read_tsv(&corpus.join("unique.tsv"))?;
+    let todo: Vec<&String> = urows.iter().filter(|r| !done.contains(first_col(r))).collect();
+    if let Some(l) = &job.log {
+        l(&format!("link data: {} shader blocks, {} of them not in the cache yet", urows.len(), todo.len()));
+    }
+    if !todo.is_empty() {
+        let total = todo.len() as u64;
+        report(p("translate", 0, total, format!("Translating shaders: {} of {}", 0, total)));
+        let mut text = format!("{}\n", uheader);
+        for r in &todo {
+            text.push_str(r);
+            text.push('\n');
+        }
+        fs::write(corpus.join("unique.tsv"), text).map_err(|e| format!("cannot write {}: {}", corpus.display(), e))?;
+        let mut mode = crate::harness::Mode::Fast;
+        if !crate::harness::run(&tools.harness, &corpus, &stage, job.jobs, &mut mode, cancel, job.idle, job.log.as_ref(), |_| {})? {
+            clean();
+            return Ok(false);
+        }
+        // as Set up commits a chunk: straight into the archive when the cache has one, else loose; the rows last
+        let (rheader, rows) = stage_rows(&stage)?;
+        if crate::shader_archive::exists(&job.game_dir) {
+            let hashes: Vec<String> = rows.iter().map(|r| first_col(r).to_string()).collect();
+            crate::shader_archive::compact(&job.game_dir, Some(&stage), Some(&hashes), &AtomicBool::new(false), |_, _| {})?;
+            append_rows(&spirv, &rheader, &rows)?;
+        } else {
+            commit_stage(&stage, &spirv)?;
+        }
+        report(p("translate", total, total, format!("Translating shaders: {} of {}", total, total)));
+    }
+    clean();
+    fs::write(&stamp, "").map_err(|e| format!("cannot write {}: {}", stamp.display(), e))?;
     Ok(true)
 }

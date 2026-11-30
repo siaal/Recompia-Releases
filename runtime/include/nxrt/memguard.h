@@ -22,6 +22,9 @@ uint64_t memguard_footprint();       // bytes of private commit of this process 
 // Without it a game at 4K, with 5 GB of textures and render targets in video memory, ran into the 8 GB limit with only 3 GB of host memory.
 void memguard_set_discount(uint64_t (*gpu_bytes)());
 uint64_t memguard_footprint_host();  // memguard_footprint() minus the discount (what the guard compares with the limit)
+// The guard's last reading of memguard_footprint_host() and its peak since start (what the 30 s log line shows), without a new query.
+// False while the guard is not running or has not polled yet.
+bool memguard_reading(uint64_t* footprint, uint64_t* peak);
 double memguard_limit_gb(const char* env_text);   // positive number or 8.0
 void memguard_start(const MemGuardOptions& opt = {});
 void memguard_stop();                // joins the guard thread

@@ -317,6 +317,22 @@ bool perf_gpu_load(GpuLoad* out) {
     return true;
 }
 
+uint64_t perf_mem_available() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms = {};
+    ms.dwLength = sizeof ms;
+    return GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys : 0;
+#else
+    // the POSIX GlobalMemoryStatusEx reports the total as available (os_posix_mem.cpp), so the kernel's own estimate is read
+    std::ifstream f("/proc/meminfo");
+    std::string line;
+    unsigned long long kb = 0;
+    while (std::getline(f, line))
+        if (std::sscanf(line.c_str(), "MemAvailable: %llu kB", &kb) == 1) return static_cast<uint64_t>(kb) * 1024;
+    return 0;
+#endif
+}
+
 std::string perf_pcie_link(const perf::GpuFacts& g) {
     if (!g.pci_valid) return "unknown (the driver gives no PCI address)";
     Link l;

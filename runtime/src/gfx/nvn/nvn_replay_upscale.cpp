@@ -6,6 +6,7 @@
 #include "extras/smaa_scene.h"
 #include "extras/sgsr_spatial.h"
 
+#include "nxrt/game.h"
 #include "nxrt/game_render.h"
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/platform_facts.h"
@@ -44,6 +45,33 @@ bool tsr_jitter(uint32_t* words, size_t n_words) {
 // The temporal pass ran in the frame before (temporal_run gave a result): only then is the camera jittered (tsr_cam_copy), so a frame
 // that is shown without the pass (no camera found, the stretch never came, the mode just switched on) is not a raw jittered frame (only the first frame without the pass can be, the one that shows it lost).
 static bool g_tsr_live = false;
+// The game's jitter decal pass (game::Render::jitter_decal_vs / _fs): drawn with depth test and write before the frame's camera block is
+// bound, from a projection block of its own (slot 0 of the vertex stage, a view-projection in floats 0..15). Left unjittered while the
+// ground is drawn jittered, the ground won the depth test at some jitter phases and the decal flickered under a temporal upscaler; that
+// projection now gets the same frame jitter.
+bool marker_draw(int stage, int slot, uint64_t size) {
+    if (stage != kVertex || slot != 0 || size < 64 || !g_tsr_live || !S.stage[kVertex] || !S.stage[kFragment]) return false;
+    const game::Render* gr = game::info().render;
+    return gr && gr->jitter_decal_vs && gr->jitter_decal_fs && S.stage[kVertex]->hash == gr->jitter_decal_vs &&
+           S.stage[kFragment]->hash == gr->jitter_decal_fs;
+}
+
+bool marker_jitter(float* vp) {
+    Texture* depth = S.depth_tex.get();
+    if (!g_tsr_live || !depth || !tex_gpu(depth)) return false;
+    const VkExtent3D e = tex_image_extent(depth, 0);
+    float fx = 1.0f, fy = 1.0f;
+    extras::scene_fraction(&fx, &fy);   // the scene's viewport is that part of the target, as for the camera (tsr_jitter)
+    const uint32_t w = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(e.width * fx)));
+    const uint32_t h = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(e.height * fy)));
+    static bool told = false;
+    if (!told) {
+        told = true;
+        NXLOG_I(kTag, "temporal: the game's decal projection gets the frame jitter too (%ux%u)", w, h);
+    }
+    return extras::temporal_jitter_matrix(vp, w, h, g_tsr_frame);
+}
+
 bool tsr_cam_copy(uint64_t addr, uint32_t* words) {
     if (!g_tsr_live || g_tsr.bytes > kTsrMaxWords * 4 || !gw_settled_fast(addr, g_tsr.bytes) || out_overlaps(addr, g_tsr.bytes)) return false;
     std::memcpy(words, host_ptr(addr), g_tsr.bytes);
@@ -126,6 +154,18 @@ void temporal_gbuffer_note() {
     if (g_tsr_live) tsr_jitter(w, n);                                     // the camera as the draw sees it (tsr_cam_copy jitters the bound copy alike)
     extras::temporal_note_gbuffer(w, n);
     if (extras::temporal_camera_ready()) g_tsr_depth = S.depth_tex;
+}
+
+// [gfx] shadow_half: a hash of the game's camera block as a G-buffer draw binds it (0 when this draw is not one or the block is not
+// readable: guest memory holds it only when no GPU write is in flight over it). The camera standing still keeps the shadow cascades still.
+uint64_t camera_block_hash() {
+    if (!g_tsr.resolved || !g_tsr.bytes || g_tsr.bytes > kTsrMaxWords * 4 || S.ncolor < g_tsr.colors || !S.depth_tex || !S.stage[g_tsr.stage]) return 0;
+    const GState::Bind& u = S.ubo[g_tsr.stage][g_tsr.slot];
+    if (!u.addr || u.size < g_tsr.bytes || !gw_settled_fast(u.addr, g_tsr.bytes) || out_overlaps(u.addr, g_tsr.bytes)) return 0;
+    const uint8_t* p = host_ptr(u.addr);
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (uint32_t i = 0; i < g_tsr.bytes; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h | 1;
 }
 
 // The game's scene covers only part of its targets (extras::scene_fraction, the game's [upscale] scene_scale, #116): the part of a scene
@@ -445,6 +485,7 @@ void scene_stretch_for_draw(const ProgLayout& pl) {
         }
         if (part.width >= te.width && part.height >= te.height) return;
         if constexpr (facts::kPhone) publish_res(part, out, cheap ? (std::string(extras::scene_upscale_name()) == "sgsr" ? 1 : 2) : 0);
+        const bool extended_input = cheap && extras::hdr_scene_active();
         extras::SpatialUpscaler* su = cheap ? static_cast<extras::SpatialUpscaler*>(cheap) : extras::scene_upscaler(&device(), part, out);
         if (!su) return;
         end_pass();                                                           // compute work cannot run inside a render pass
@@ -457,7 +498,7 @@ void scene_stretch_for_draw(const ProgLayout& pl) {
             // its input at uv x fraction, so handing it the result needed an image of out / fraction (at 15 %: an RGBA16F image 6.7 times the screen per side, 1.4 GB,
             // made when the Resolution was lowered: a phone was killed for memory); this needs one of the target's size.
             if (cheap && (part.width < se.width || part.height < se.height)) {
-                VkImageView up = cheap->upscale(F->cb, src, part, VkExtent2D{se.width, se.height}, out, false, 1.0f, 0.0f, out);
+                VkImageView up = cheap->upscale(F->cb, src, part, VkExtent2D{se.width, se.height}, out, extended_input, 1.0f, 0.0f, out);
                 shadow_invalidate();
                 memory_barrier(F->cb);
                 if (up && tex_blit_from(target, *F, cheap->image(), VK_FORMAT_R16G16B16A16_SFLOAT, out)) {
@@ -466,14 +507,15 @@ void scene_stretch_for_draw(const ProgLayout& pl) {
                     static bool told_phone = false;
                     if (!told_phone) {
                         told_phone = true;
-                        NXLOG_I(kTag, "scene upscale: %s on the scene stretch %s, %ux%u -> %ux%u, written into its target (the draw is skipped)",
-                                extras::scene_upscale_name(), S.stage[kFragment]->hash.c_str(), part.width, part.height, out.width, out.height);
+                        NXLOG_I(kTag, "scene upscale: %s on the scene stretch %s, %ux%u -> %ux%u, written into its target (the draw is skipped)%s",
+                                extras::scene_upscale_name(), S.stage[kFragment]->hash.c_str(), part.width, part.height, out.width, out.height, extended_input ? " (HDR input)" : "");
                     }
                 }
                 return;   // without the blit the game's own stretch draws (bilinear)
             }
         }
-        VkImageView up = su->upscale(F->cb, src, part, VkExtent2D{se.width, se.height}, out, false, 1.0f, extras::upscale_sharpness(), out_tex);
+        VkImageView up = su->upscale(F->cb, src, part, VkExtent2D{se.width, se.height}, out, extended_input, 1.0f,
+                                     extras::upscale_sharpness(), out_tex);
         shadow_invalidate();
         if (up) {
             g_su.tex = r.tex;
@@ -482,8 +524,8 @@ void scene_stretch_for_draw(const ProgLayout& pl) {
         static bool told = false;
         if (!told) {
             told = true;
-            NXLOG_I(kTag, "scene upscale: %s on the scene stretch %s, %ux%u -> %ux%u", cheap ? extras::scene_upscale_name()
-                    : extras::upscale_mode() == extras::UpscaleMode::Nis ? "NIS" : "FSR 1", S.stage[kFragment]->hash.c_str(), part.width, part.height, out.width, out.height);
+            NXLOG_I(kTag, "scene upscale: %s on the scene stretch %s, %ux%u -> %ux%u%s", cheap ? extras::scene_upscale_name()
+                    : extras::upscale_mode() == extras::UpscaleMode::Nis ? "NIS" : "FSR 1", S.stage[kFragment]->hash.c_str(), part.width, part.height, out.width, out.height, extended_input ? " (HDR input)" : "");
         }
         return;
     }
@@ -516,7 +558,7 @@ void scene_sharpen_for_draw(const ProgLayout& pl) {
             VkImageView src = tex_sampled_view(r.tex, make_request(b, r));
             if (!src) return;
             const VkExtent2D in{se.width, se.height}, out{te.width, te.height};
-            VkImageView v = cheap->upscale(F->cb, src, in, in, out, false, 1.0f, 0.0f);
+            VkImageView v = cheap->upscale(F->cb, src, in, in, out, extras::hdr_scene_active(), 1.0f, 0.0f);
             shadow_invalidate();
             if (!v) return;
             g_su.tex = r.tex;

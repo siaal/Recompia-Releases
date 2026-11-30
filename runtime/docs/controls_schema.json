@@ -2,7 +2,7 @@
   "file": "controls.ini",
   "sections": [
     {"name": "meta", "keys": [
-        {"key": "defaults_rev", "type": "int", "default": "6", "min": 0, "max": 1000, "doc": "The factory-defaults revision the file was written with (the game writes it; a file without it counts as 0). An older file gets the newer factory bindings and values at the next start."},
+        {"key": "defaults_rev", "type": "int", "default": "7", "min": 0, "max": 1000, "doc": "The factory-defaults revision the file was written with (the game writes it; a file without it counts as 0). An older file gets the newer factory bindings and values at the next start."},
         {"key": "display_rev", "type": "int", "default": "0", "min": 0, "max": 1000, "doc": "The display-defaults revision the file was written with (the game writes it; a file without it counts as 0). macOS turns vsync on for an older file."}
     ]},
     {"name": "mouse", "keys": [
@@ -44,7 +44,7 @@
         {"key": "render_mode", "type": "choice", "default": "console", "choices": ["console", "window"], "doc": "What an unset internal resolution follows: console renders 1920x1080 docked (1280x720 handheld) and the window upscales, window renders at the window's size. render_scale and a fixed size override it. Next start."},
         {"key": "window_mode", "type": "choice", "default": "windowed", "choices": ["windowed", "borderless", "exclusive"], "doc": "Exclusive falls back to borderless when the display refuses it. Alt+Enter and the F1 page switch modes while playing."},
         {"key": "vsync", "type": "bool", "default": "0", "doc": "0: no forced vsync (immediate or mailbox presents, VRR friendly) with the frame limit."},
-        {"key": "fps_limit", "type": "int", "default": "auto", "min": 0, "max": 1000, "auto": "auto", "aliases": ["fps_cap"], "doc": "Frame limit: 0 = unlimited, auto = the display's refresh rate. With vsync on, a limit applies only below the refresh rate."},
+        {"key": "fps_limit", "type": "int", "default": "60", "min": 0, "max": 1000, "auto": "auto", "aliases": ["fps_cap"], "doc": "Frame limit: 0 = unlimited, auto = the display's refresh rate. The game's factory value is 60, its console rate. With vsync on, a limit applies only below the refresh rate."},
         {"key": "fps_snap", "type": "choice", "default": "auto", "choices": ["auto", "true", "false"], "overridden_by": {"ini": "display.fps_snap", "env": "NXRT_DISPLAY_FPS_SNAP"}, "doc": "With vsync on, a frame limit below the refresh rate snaps to a divisor of it. auto: on a detected Steam Deck only."},
         {"key": "width", "type": "int", "default": "1280", "min": 320, "max": 16384, "doc": "Windowed client width, remembered."},
         {"key": "height", "type": "int", "default": "720", "min": 320, "max": 16384, "doc": "Windowed client height, remembered."},
@@ -66,6 +66,7 @@
         {"key": "fewer_gpu_waits", "type": "bool", "default": "1", "overridden_by": {"ini": "nvn.pass_barriers", "env": "NXRT_NVN_PASS_BARRIERS"}, "doc": "No full barrier after passes that only wrote their attachments. Next start."},
         {"key": "shader_prewarm", "type": "bool", "default": "1", "overridden_by": {"ini": "nvn.prewarm", "env": "NXRT_NVN_PREWARM"}, "doc": "Build the pipelines recorded by earlier runs ahead of the draws. Next start."},
         {"key": "uniform_snapshot", "type": "choice", "default": "auto", "choices": ["auto", "on", "off"], "overridden_by": {"ini": "nvn.uniform_snapshot", "env": "NXRT_NVN_UNIFORM_SNAPSHOT"}, "doc": "Shader constants read from video memory: auto (discrete GPUs with under 7 GiB of video memory or without resizable BAR), on or off. Next start."},
+        {"key": "shadow_half", "type": "choice", "default": "auto", "choices": ["auto", "on", "off"], "overridden_by": {"ini": "gfx.shadow_half", "env": "NXRT_GFX_SHADOW_HALF"}, "doc": "Far shadows every other frame: the far shadow cascade is redrawn every other frame while it and the camera stand still (a far shadow can be a frame late); auto (phones), on or off. Next start."},
         {"key": "astc_quality", "type": "choice", "default": "high", "choices": ["fast", "high", "uncompressed"], "overridden_by": {"ini": "gfx.astc_quality", "env": "NXRT_GFX_ASTC_QUALITY"}, "doc": "ASTC texture quality on this GPU (uncompressed: RGBA8, lots of video memory). Next start."},
         {"key": "monitor", "type": "int", "default": "auto", "min": 0, "max": 32, "auto": "auto", "doc": "The display the window lives on, 1 = the first; auto = wherever the window opens."}
     ]},
@@ -77,7 +78,7 @@
     {"name": "hdr", "keys": [
         {"key": "mode", "type": "choice", "default": "auto", "choices": ["off", "auto", "on", "native"], "overridden_by": {"ini": "hdr.mode", "env": "NXRT_HDR_MODE"}, "doc": "HDR output."},
         {"key": "format", "type": "choice", "default": "auto", "choices": ["auto", "hdr10", "scrgb"], "overridden_by": {"ini": "hdr.format", "env": "NXRT_HDR_FORMAT"}, "doc": "Swapchain format (auto: HDR10 when offered, else scRGB)."},
-        {"key": "peak_nits", "type": "real", "default": "0", "min": 200, "max": 10000, "zero_ok": true, "overridden_by": {"ini": "hdr.peak_nits", "env": "NXRT_HDR_PEAK_NITS"}, "doc": "0 = the display's reported peak."},
+        {"key": "peak_nits", "type": "real", "default": "0", "min": 200, "max": 10000, "zero_ok": true, "overridden_by": {"ini": "hdr.peak_nits", "env": "NXRT_HDR_PEAK_NITS"}, "doc": "0 = automatic peak (Android: twice the reported peak, capped at 4000 nits)."},
         {"key": "paper_white_nits", "type": "real", "default": "0", "min": 80, "max": 500, "zero_ok": true, "overridden_by": {"ini": "hdr.paper_white_nits", "env": "NXRT_HDR_PAPER_WHITE_NITS"}, "doc": "0 = Windows' SDR content brightness."},
         {"key": "highlight_boost", "type": "real", "default": "1", "min": 0, "max": 2, "overridden_by": {"ini": "hdr.highlight_boost", "env": "NXRT_HDR_HIGHLIGHT_BOOST"}, "doc": "0 = the game's SDR look up to its own white, 1 = highlights reach the peak."}
     ]},

@@ -66,6 +66,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavHostController) {
     ArtBackground(sharp = true) {
         val hero: @Composable ColumnScope.() -> Unit = { Hero(vm, ui, job, nav, coop) }
         val more: @Composable ColumnScope.() -> Unit = {
+            UpdateCard { nav.navigate(Routes.UPDATE) }
             HeapNotice(ui)
             CoopEntry(coop) { nav.navigate(Routes.COOP) }
             ControllerCard()
@@ -139,6 +140,14 @@ private fun Hero(vm: AppViewModel, ui: UiState, job: org.recompia.pkp.build.Buil
             Meter(job.percent, org.recompia.pkp.build.BuildService.stepLabel(LocalContext.current, job), "")
             PlayButton(stringResource(R.string.ui_view_progress), Icons.Rounded.Build) { nav.navigate(Routes.BUILD) }
         }
+        GameStatus.PAUSED -> {
+            PlayButton(stringResource(if (job.kind == org.recompia.pkp.build.JobKind.SHADERS) R.string.ui_shaders_continue else R.string.ui_build_continue),
+                Icons.Rounded.Build) { nav.navigate(Routes.BUILD) }
+            // the game as it is until the build finishes: the installed library and a usable cache, when there are both
+            val ctx = LocalContext.current
+            if (remember(job.run) { org.recompia.pkp.GameLauncher.hasGameLibrary(ctx) && org.recompia.pkp.build.BuildService.shaderCachePresent() })
+                RcButton(stringResource(R.string.ui_play_anyway), { play(act, vm) }, icon = Icons.Rounded.PlayArrow, kind = Kind.QUIET)
+        }
     }
     // a co-op save is played from its own button, under Play and never in its place (Play stays the singleplayer game)
     if (coop.isNotEmpty() && (ui.status == GameStatus.READY || ui.status == GameStatus.SHADERS_MISSING))
@@ -184,6 +193,11 @@ private fun statusLine(ctx: Context, s: GameStatus, job: org.recompia.pkp.build.
     GameStatus.NO_PERMISSION -> Line(ctx.getString(R.string.ui_perm_missing), Rc.warn, Rc.tintWarn, Icons.Rounded.Lock)
     GameStatus.SHADERS_MISSING -> Line(ctx.getString(R.string.ui_status_no_shaders), Rc.warn, Rc.tintWarn, Icons.Rounded.Palette)
     GameStatus.BUSY -> Line(ctx.getString(R.string.ui_status_busy, org.recompia.pkp.build.BuildService.stepLabel(ctx, job)), Rc.info, Rc.tintInfo, Icons.Rounded.Build)
+    GameStatus.PAUSED -> Line(ctx.getString(when {
+        job.session.isNotEmpty() && job.run == org.recompia.pkp.build.RunState.DONE -> R.string.ui_pgo_session_title
+        job.kind == org.recompia.pkp.build.JobKind.SHADERS -> R.string.ui_shaders_paused
+        else -> R.string.ui_build_paused
+    }), Rc.warn, Rc.tintWarn, Icons.Rounded.Build)
 }
 
 @Composable

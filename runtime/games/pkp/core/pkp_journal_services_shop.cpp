@@ -9,8 +9,9 @@
 //   entry 0xe889f8(slot, entry, count, flag)  the grant after a buy (the shop's 0xe88868 tail-calls it; so does the host's answer to a
 //                                    visitor's buy through 0x226280), after the stock was set and, off a visitor, the bought bit
 //   entry 0xe87260(entry)            "this row is for offline play only" (row +0x23 bit 2), asked per row by the list builders
-// The getter and the row test run once per row of every list build: they are written once per key and counted (Seen), the counts go
-// out at most every 30 s.
+// The getter and the row test run once per row of every list build (the PC menu's Shop tile alone walks entries 1..0x7fe): they are
+// keyed by caller and path or session, never by entry, so a list build writes one line, not one per row, and its rows are counted
+// (Seen), the counts going out at most every 30 s. Per-entry keys wrote ~1600 lines in one frame when the Shop opened, ~0.3 s (#994).
 #include "core/pkp_journal_services_internal.h"
 #include "nxrt/qpc.h"
 
@@ -63,7 +64,11 @@ int stock_of(Path p, uint32_t entry, uint64_t shop) {
 uint64_t key_of(bool set, Path p, uint32_t entry, uint32_t value) {
     return static_cast<uint64_t>(set) << 63 | static_cast<uint64_t>(p) << 48 | static_cast<uint64_t>(entry & 0xffff) << 16 | (value & 0xffff);
 }
+constexpr uint64_t kPerCaller = uint64_t{1} << 62;   // a getter key: path and caller, no entry
+uint64_t get_key(Path p, uint64_t from) { return kPerCaller | static_cast<uint64_t>(p) << 48 | (from & 0xffffff); }
 std::string key_text(uint64_t k) {
+    if (k & kPerCaller)
+        return journal::fmt("get path=%s from=main+0x%llx", path_name(static_cast<Path>(k >> 48 & 0xff)), static_cast<unsigned long long>(k & 0xffffff));
     return journal::fmt("%s entry=%u path=%s value=%u", k >> 63 ? "set" : "get", static_cast<unsigned>(k >> 16 & 0xffff),
                         path_name(static_cast<Path>(k >> 48 & 0xff)), static_cast<unsigned>(k & 0xffff));
 }
@@ -75,7 +80,7 @@ void on_stock_get(::Ctx* c) {
     const uint8_t sess = session();
     const Path p = get_path(sess, stage() == kCloudStage);
     const int stock = stock_of(p, entry, c->x[0]);
-    if (!g_stock.hit(key_of(false, p, entry, static_cast<uint32_t>(stock)))) return;
+    if (!g_stock.hit(get_key(p, c->x[30] - base()))) return;
     journal::Rec r(journal::Area::Service, "shop-stock-get");
     r.in("entry=%u sess=%s stage=%u owner=%s from=%s", entry, session_text(sess).c_str(), stage(), owner_text().c_str(), lr_text(c).c_str());
     if (stock >= 0) r.out("path=%s stock=%d", path_name(p), stock);
@@ -114,7 +119,7 @@ void on_offline_row(::Ctx* c) {
     const uint32_t entry = static_cast<uint32_t>(c->x[0]) & 0xffff;
     const uint8_t sess = session();
     const uint64_t off = c->x[30] - base();
-    if (!g_rows.hit(static_cast<uint64_t>(sess) << 56 | (off & 0xffffff) << 16 | entry)) return;
+    if (!g_rows.hit(static_cast<uint64_t>(sess) << 56 | (off & 0xffffff) << 16)) return;
     journal::Rec r(journal::Area::Service, "shop-row-offline-only");
     r.in("entry=%u sess=%s from=%s", entry, session_text(sess).c_str(), lr_text(c).c_str());
     r.note("the list builders hide the row when its +0x23 bit 2 is set and sess bit 0 (online) is set: %s",
@@ -128,7 +133,7 @@ void shop_frame(::Ctx*, bool) {
     const std::vector<std::string> stock = g_stock.grown(&key_text);
     if (!stock.empty()) journal::list(journal::Area::Service, "shop-stock-repeats", stock);
     const std::vector<std::string> rows = g_rows.grown([](uint64_t k) {
-        return journal::fmt("entry=%u from=main+0x%llx sess=0x%02x", static_cast<unsigned>(k & 0xffff), static_cast<unsigned long long>(k >> 16 & 0xffffff), static_cast<unsigned>(k >> 56));
+        return journal::fmt("from=main+0x%llx sess=0x%02x", static_cast<unsigned long long>(k >> 16 & 0xffffff), static_cast<unsigned>(k >> 56));
     });
     if (!rows.empty()) journal::list(journal::Area::Service, "shop-row-repeats", rows);
 }

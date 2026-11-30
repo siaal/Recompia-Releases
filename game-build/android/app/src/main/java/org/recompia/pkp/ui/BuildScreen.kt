@@ -154,6 +154,34 @@ fun BuildPanel(vm: AppViewModel, inWizard: Boolean, onFinish: () -> Unit, onChan
             RcButton(stringResource(if (inWizard) R.string.ui_go_home else R.string.ui_close), { vm.dismissJob(); onFinish() },
                 Modifier.fillMaxWidth().initialFocus(job.run), icon = Icons.Rounded.Check, kind = Kind.PRIMARY, big = true)
         }
+        job.run == RunState.DONE && build && job.session.isNotEmpty() -> {
+            // the optimized build's step 2 (BuildOptions): the game plays the session, then the build continues with its counts
+            Heading(stringResource(R.string.ui_pgo_session_title))
+            Body(stringResource(R.string.ui_pgo_session_body))
+            // the script's own verdict (result.json) of the last play-test: read again when a game session ended (ui.session), as this
+            // page stays composed under the game; a freeze or crash ends it too
+            val result = remember(job.session, ui.session) { sessionResult(job.session) }
+            val passed = result == ""
+            if (passed) Banner(stringResource(R.string.ui_pgo_session_passed), Rc.accent, Rc.tintAccent, Icons.Rounded.Check)
+            else if (result != null) Banner(stringResource(R.string.ui_pgo_session_failed, result), Rc.warn, Rc.tintWarn, Icons.Rounded.Warning)
+            HealthStrip()
+            val playTest: @Composable (Boolean) -> Unit = { lead ->
+                RcButton(stringResource(if (passed) R.string.ui_pgo_session_again else R.string.ui_pgo_session_start),
+                    { org.recompia.pkp.GameLauncher.launchSession(ctx, job.session) },
+                    if (lead) Modifier.fillMaxWidth().initialFocus(job.run) else Modifier.fillMaxWidth(), icon = Icons.Rounded.PlayArrow,
+                    kind = if (lead) Kind.PRIMARY else Kind.SECONDARY, big = lead)
+            }
+            val continueBuild: @Composable (Boolean) -> Unit = { lead ->
+                RcButton(stringResource(R.string.ui_pgo_session_continue), { start(false) },
+                    if (lead) Modifier.fillMaxWidth().initialFocus(job.run) else Modifier.fillMaxWidth(), icon = Icons.Rounded.Build,
+                    kind = if (lead) Kind.PRIMARY else Kind.SECONDARY, big = lead)
+            }
+            // after a play-test that passed, the build goes on: that leads, and playing the test again is the second choice
+            if (passed) { continueBuild(true); playTest(false) } else { playTest(true); continueBuild(false) }
+            // switching Optimized build off here and building again makes the normal library
+            BuildOptionRows()
+            RcButton(stringResource(R.string.ui_dismiss), vm::dismissJob, kind = Kind.QUIET)
+        }
         job.run == RunState.DONE && build -> {
             Heading(stringResource(when {
                 job.fake -> R.string.ui_build_done_fake
@@ -163,6 +191,7 @@ fun BuildPanel(vm: AppViewModel, inWizard: Boolean, onFinish: () -> Unit, onChan
             }))
             if (job.fake) FakeBadge()
             StepRow(if (job.shadersMissing) STEPS.size - 1 else STEPS.size, done = !job.shadersMissing)
+            HouseNote()
             if (inWizard) {
                 // the wizard goes on (graphics driver on Adreno, then shaders): never stuck on a missing shader cache here
                 RcButton(stringResource(R.string.ui_continue), { vm.dismissJob(); onFinish() },
@@ -235,8 +264,14 @@ fun BuildPanel(vm: AppViewModel, inWizard: Boolean, onFinish: () -> Unit, onChan
             if (tools && !buildRoom) Banner(stringResource(R.string.ui_err_no_space, BuildService.gib(buildNeed), BuildService.gib(ui.sizes.free)),
                 Rc.warn, Rc.tintWarn, Icons.Rounded.Warning)
             if (ui.report?.chosen == null) Banner(stringResource(R.string.ui_build_needs_files), Rc.info, Rc.tintInfo, Icons.Rounded.Info)
+            var optimize by remember { mutableStateOf(org.recompia.pkp.build.BuildOptions.optimize(ctx)) }
+            BuildOptionRows { optimize = it }
+            // the optimized build's play-test plays the game: without a finished shader cache it would draw nothing it could learn from
+            val waitShaders = optimize && !BuildService.shaderCachePresent()
+            if (waitShaders) Banner(stringResource(R.string.ui_pgo_needs_shaders), Rc.info, Rc.tintInfo, Icons.Rounded.Info)
+            HouseNote()
             RcButton(stringResource(R.string.ui_build_start), { start(false) }, Modifier.fillMaxWidth().initialFocus(job.run),
-                icon = Icons.Rounded.Build, kind = Kind.PRIMARY, big = true, enabled = tools && buildRoom && ui.report?.chosen != null)
+                icon = Icons.Rounded.Build, kind = Kind.PRIMARY, big = true, enabled = tools && buildRoom && ui.report?.chosen != null && !waitShaders)
             if (ui.report?.chosen == null) RcButton(stringResource(R.string.ui_change_files), onChangeFiles, icon = Icons.Rounded.FolderOpen)
             if (fakeOk) RcButton(stringResource(R.string.ui_build_fake), { start(true) }, Modifier.fillMaxWidth(), icon = Icons.Rounded.BugReport)
             if (fakeOk && BuildService.shaderToolPresent(ctx) && !BuildService.shaderCachePresent())
@@ -249,9 +284,49 @@ fun BuildPanel(vm: AppViewModel, inWizard: Boolean, onFinish: () -> Unit, onChan
             Text(stringResource(R.string.ui_build_faster_body), style = MaterialTheme.typography.bodyMedium, color = Rc.text2)
             NavRow(Icons.Rounded.Memory, stringResource(R.string.ui_import_lib), { pickLib.launch(arrayOf("*/*")) }, detail = stringResource(R.string.ui_import_lib_detail))
             NavRow(Icons.Rounded.Palette, stringResource(R.string.ui_import_shaders), { pickShaders.launch(DATA_ROOT_DOC) }, detail = stringResource(R.string.ui_import_shaders_detail))
+            // the cache can be made here before the game is built (the optimized build's play-test plays with it)
+            if (!BuildService.shaderCachePresent() && BuildService.shaderToolPresent(ctx) && ui.report?.chosen != null)
+                NavRow(Icons.Rounded.Build, stringResource(R.string.ui_shaders_translate), { startKind(JobKind.SHADERS, false) },
+                    detail = stringResource(R.string.ui_shaders_translate_note, BuildService.gib(ui.sizes.free) + " GB"))
             if (inWizard) RcButton(stringResource(R.string.ui_finish_later), onFinish, kind = Kind.QUIET)
         }
     }
+}
+
+/** The last play-test of [session] (the driver's @@SESSION JSON), from its result.json: "" when it passed, why it did not pass
+ *  otherwise (the script's message or its verdict: fail, crash, freeze, timeout), null when it has not run yet. */
+private fun sessionResult(session: String): String? = runCatching {
+    val out = org.json.JSONObject(session).getString("NXRT_TEST_OUT")
+    val r = org.json.JSONObject(java.io.File(out, "result.json").readText())
+    if (r.optInt("exit_code", -1) == 0) "" else r.optString("message").ifEmpty { r.optString("verdict") }
+}.getOrNull()
+
+/** The optimized build's last play-test did not pass, so the normal game was built (pgo/pkp_pgo.py wait_after_play_test writes
+ *  <work>/build/pgo/status.json: "first_house" for a save from before the first house, "play_test" for a run that never got where its
+ *  tour starts); the next optimized build plays it again. */
+@Composable
+private fun HouseNote() {
+    val ctx = LocalContext.current
+    val note = remember {
+        if (!org.recompia.pkp.build.BuildOptions.optimize(ctx)) "" else
+            runCatching { java.io.File(org.recompia.pkp.Paths.buildDir, "build/pgo/status.json").readText() }.getOrDefault("")
+    }
+    when {
+        note.contains("first_house") -> Banner(stringResource(R.string.ui_pgo_no_house), Rc.info, Rc.tintInfo, Icons.Rounded.Info)
+        note.contains("play_test") -> Banner(stringResource(R.string.ui_pgo_not_finished), Rc.info, Rc.tintInfo, Icons.Rounded.Info)
+    }
+}
+
+/** The player's build options (BuildOptions), the same two as the PC launcher's Set up page; read by the next build. */
+@Composable
+private fun BuildOptionRows(onOptimize: (Boolean) -> Unit = {}) {
+    val ctx = LocalContext.current
+    var optimize by remember { mutableStateOf(org.recompia.pkp.build.BuildOptions.optimize(ctx)) }
+    var tune by remember { mutableStateOf(org.recompia.pkp.build.BuildOptions.tuneCpu(ctx)) }
+    SwitchRow(stringResource(R.string.ui_build_optimize), optimize, { optimize = it; org.recompia.pkp.build.BuildOptions.setOptimize(ctx, it); onOptimize(it) },
+        sub = stringResource(R.string.ui_build_optimize_sub))
+    SwitchRow(stringResource(R.string.ui_build_tune), tune, { tune = it; org.recompia.pkp.build.BuildOptions.setTuneCpu(ctx, it) },
+        sub = stringResource(R.string.ui_build_tune_sub))
 }
 
 @Composable

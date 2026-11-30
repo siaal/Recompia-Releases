@@ -21,6 +21,7 @@
 #include "nxrt/host_device.h"
 #include "nxrt/input.h"
 #include "nxrt/platform.h"
+#include "nxrt/platform_facts.h"
 #include "play_game.h"
 
 namespace nxrt::games::pkp::options_detail {
@@ -107,12 +108,15 @@ void res_set(S&, int pos) {   // the game ini at once: the scene follows from th
     gfx::tuning().res_pct.store(phone_res_value(), std::memory_order_relaxed);
 }
 constexpr Row live_row(Row r) { r.live = true; return r; }
+constexpr Row restart_row(Row r) { r.restart = true; return r; }
 // A phone's one Upscaler row: Off, SGSR ([pkp] scene_upscaler) or SGSR 2 ([upscale] mode sgsr2, temporal): the 3D picture alone, enlarged
-// in one step to the screen; menus native. Each choice clears the other key (and FSR 1 of older builds). Applies at once.
+// in one step to the screen; menus native. Each choice clears the other key (and FSR 1 of older builds). Applies on save.
 int phone_upscaler_get(const S& s) {
-    if (s.extras.upscale.mode == extras::UpscaleMode::Sgsr2) return 2;
+    if (s.extras.upscale.mode == extras::UpscaleMode::Sgsr2 && !extras::low_memory_phone()) return 2;
     return settings::get_int(settings::Key::SceneUpscaler) != 0 ? 1 : 0;
 }
+// Off and SGSR only on the low-memory profile (SGSR 2 is not offered there, extras low_memory_phone).
+uint8_t phone_upscaler_choices() { return extras::low_memory_phone() ? 2 : 3; }
 void phone_upscaler_set(S& s, int v) {
     s.extras.upscale.mode = v == 2 ? extras::UpscaleMode::Sgsr2 : extras::UpscaleMode::Off;
     settings::set_int(settings::Key::SceneUpscaler, v == 1 ? 1 : 0);   // the game ini, like a key row
@@ -235,7 +239,7 @@ constexpr Row kDisplay[] = {
           [](S& s, int v) { if (v < kAspectCount) s.display.aspect = kAspectValues[v]; }, true),
     choice("Letterbox", "Black bars keep the picture's shape when it does not fit the window, instead of stretching it.", kOffOn, 2, ROW_BOOL(display.keep_aspect)),
     when(choice("VSync", "Wait for the display between frames: no tearing, a little more delay.", kOffOn, 2, ROW_BOOL(display.vsync)), not_phone),
-    when(names("Frame Rate Limit", "The highest frame rate. Match Display follows the refresh rate.", kFpsNames, kFpsCount + 1,
+    when(names("Frame Rate Limit", "The highest frame rate. 60 is the console's rate; above it the game can show bugs it does not have at 60. Match Display follows the refresh rate.", kFpsNames, kFpsCount + 1,
           [](const S& s) { return index_of(kFpsValues, kFpsCount, s.display.fps_cap, kFpsCount); },
           [](S& s, int v) { if (v < kFpsCount) { s.display.fps_cap = kFpsValues[v]; play::quality_preset_edited(s.display, play::QualityField::FrameLimit); } }), not_phone),
     when(dynamic("Frame Rate Limit", "The highest frame rate, each a whole number of the screen's refreshes (even frames). Lower keeps a hot phone running evenly.",
@@ -261,8 +265,9 @@ const Row kPerformance[] = {
                  upscaler_text, upscaler_max, upscaler_get, upscaler_set), not_phone),
     when(number("Sharpness", "How much FSR 1, FSR 3 or SGSR 2 sharpens the picture.", 0, 20, "%.2f", 0, 0.05, ROW_STEP(extras.upscale.sharpness, 0.0, 0.05)), not_phone),
     // a phone's Upscaler and its Sharpness sit here too, at the same place as the desktop's (the Display tab keeps Resolution)
-    when(choice("Upscaler", "Sharpens the enlarged 3D picture: SGSR (Snapdragon Game Super Resolution), or SGSR 2, which builds detail over several "
-                "frames; menus stay sharp.", {"Off", "SGSR", "SGSR 2"}, 3, phone_upscaler_get, phone_upscaler_set), nxrt::host_is_phone),
+    when(with_choices(choice("Upscaler", "Sharpens the enlarged 3D picture. SGSR is recommended: cheaper and steadier. SGSR 2 builds more detail over several "
+                "frames, but costs more and can shimmer slightly while moving.", {"Off", "SGSR", "SGSR 2"}, 3, phone_upscaler_get, phone_upscaler_set),
+                     phone_upscaler_choices), nxrt::host_is_phone),
     when(live_row(number("Sharpness", "How much SGSR 2 sharpens its picture; SGSR does not use it. Higher is crisper, and fine detail can shimmer more.", 0,
                          20, "%.2f", 0, 0.05, ROW_STEP(extras.upscale.sharpness, 0.0, 0.05))), nxrt::host_is_phone),
     when(number("Scene Resolution", "Renders the 3D scene smaller and keeps the menus sharp. 100% turns it off.", 25, 100, "%.0f%%", 0, 1, ROW_INT(extras.upscale.scene_scale)), not_phone),
@@ -291,6 +296,11 @@ const Row kGraphics[] = {
     names("Shadow Quality", "Makes the game's shadow maps 2x, 3x, 4x or 8x sharper per side. Ultra and Extreme cost a lot of video memory.", kShadowNames, 5,
           [](const S& s) { return static_cast<int>(s.display.shadow_quality); },
           [](S& s, int v) { s.display.shadow_quality = static_cast<gfx::ShadowQuality>(v); play::quality_preset_edited(s.display, play::QualityField::Shadows); }),
+    // [display] shadow_half: auto shows what it runs as (on on a phone); a pick stores on / off
+    choice("Far Shadows", "Every Other Frame redraws distant shadows half as often while the camera stands still: faster, but a distant shadow can lag one frame.",
+           {"Every Frame", "Every Other Frame (Faster)"}, 2,
+           [](const S& s) { return static_cast<int>(s.display.shadow_half == "on" || (s.display.shadow_half == "auto" && nxrt::host_is_phone())); },
+           [](S& s, int v) { s.display.shadow_half = v ? "on" : "off"; }, true),
     number("Texture Sharpness", "Texture level of detail. Negative is sharper.", 0, 80, "%+.2f", -2, 0.05,
            [](const S& s) { return static_cast<int>(std::lround((s.display.lod_bias + 2.0) / 0.05)); },
            [](S& s, int v) { s.display.lod_bias = -2.0 + v * 0.05; play::quality_preset_edited(s.display, play::QualityField::LodBias); }),
@@ -305,15 +315,34 @@ const Row kGraphics[] = {
 };
 
 const Row kPicture[] = {
-    choice("HDR", "High dynamic range output on a display that supports it.", {"Off", "Auto", "On", "Native"}, 4, ROW_ENUM(extras.hdr.mode, extras::HdrMode), true),
-    choice("HDR Format", "The HDR signal sent to the display.", {"Auto", "HDR10", "scRGB"}, 3, ROW_ENUM(extras.hdr.format, extras::HdrFormat), true),
-    autonum("Peak Brightness", "The brightest the display can go in HDR.", 197, "%.0f nits", 150, 50,
-            [](const S& s) { return s.extras.hdr.peak_nits <= 0 ? 0 : std::clamp(static_cast<int>(std::lround((s.extras.hdr.peak_nits - 150) / 50.0)), 1, 197); },
-            [](S& s, int v) { s.extras.hdr.peak_nits = v <= 0 ? 0 : 150 + v * 50; }),
-    autonum("Paper White", "The brightness of white in HDR.", 43, "%.0f nits", 70, 10,
+    when(choice("HDR", "High dynamic range output on a display that supports it.", {"Off", "Auto", "On", "Native"}, 4, ROW_ENUM(extras.hdr.mode, extras::HdrMode), true), extras::hdr_controls_available),
+    when(choice("HDR Format", "The HDR signal sent to the display.", {"Auto", "HDR10", "scRGB"}, 3, ROW_ENUM(extras.hdr.format, extras::HdrFormat), true), extras::hdr_controls_available),
+    when(live_row(dynamic("Peak Brightness", "Auto uses the platform HDR calibration. Manual sets the HDR signal ceiling. Restart to rebuild the highlight curve.",
+            [](int pos, char* out, size_t n) -> const char* {
+                if (pos == 0) {
+                    if constexpr (facts::kOnAndroid) {
+                        const int reported = extras::hdr_reported_peak_nits();
+                        std::snprintf(out, n, reported > 0 ? "Auto (%d nits)" : "Auto (%d nits fallback)", extras::hdr_auto_peak_nits(reported));
+                        return out;
+                    }
+                    return "Auto";
+                }
+                std::snprintf(out, n, "%d nits", std::min(150 + pos * 50, extras::hdr_peak_limit_nits()));
+                return out;
+            },
+            [] { return (extras::hdr_peak_limit_nits() - 150 + 49) / 50; },
+            [](const S& s) {
+                const double peak = std::min(s.extras.hdr.peak_nits, static_cast<double>(extras::hdr_peak_limit_nits()));
+                if (peak == extras::hdr_peak_limit_nits()) return (extras::hdr_peak_limit_nits() - 150 + 49) / 50;
+                return peak <= 0 ? 0 : std::max(1, static_cast<int>(std::lround((peak - 150) / 50.0)));
+            },
+            [](S& s, int v) { s.extras.hdr.peak_nits = v <= 0 ? 0 : std::min(150 + v * 50, extras::hdr_peak_limit_nits()); })),
+         extras::hdr_controls_available),
+    when(live_row(autonum("Paper White", "The brightness of white in HDR.", 43, "%.0f nits", 70, 10,
             [](const S& s) { return s.extras.hdr.paper_white_nits <= 0 ? 0 : std::clamp(static_cast<int>(std::lround((s.extras.hdr.paper_white_nits - 70) / 10.0)), 1, 43); },
-            [](S& s, int v) { s.extras.hdr.paper_white_nits = v <= 0 ? 0 : 70 + v * 10; }),
-    number("Highlight Boost", "How far highlights reach toward peak brightness.", 0, 40, "%.2f", 0, 0.05, ROW_STEP(extras.hdr.highlight_boost, 0.0, 0.05)),
+            [](S& s, int v) { s.extras.hdr.paper_white_nits = v <= 0 ? 0 : 70 + v * 10; })), extras::hdr_controls_available),
+    when(restart_row(number("Highlight Boost", "How far highlights reach toward peak brightness.", 0, 40, "%.2f", 0, 0.05,
+                            ROW_STEP(extras.hdr.highlight_boost, 0.0, 0.05))), extras::hdr_controls_available),
     Row{"Color Preset", "Neutral is the game's own picture.", {"Neutral", "Vivid", "Custom"}, 3, 0, 0, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr,
         [](const S& s) { extras::PictureSettings v; extras::picture_preset("vivid", &v); const auto& p = s.extras.picture; if (p.neutral()) return 0; return p.contrast == v.contrast && p.saturation == v.saturation && p.black == v.black && p.gamma == v.gamma && p.brightness == v.brightness ? 1 : 2; },
         [](S& s, int v) { if (v < 2) extras::picture_preset(v ? "vivid" : "neutral", &s.extras.picture); }, false, true},

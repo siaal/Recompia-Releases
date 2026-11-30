@@ -4,6 +4,7 @@ package org.recompia.pkp.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +26,9 @@ import org.recompia.pkp.build.ShaderCache
 import java.io.File
 
 /** Where the game stands, for Home's Play button. */
-enum class GameStatus { NO_PERMISSION, DUMP_MISSING, NEEDS_BUILD, NEEDS_REBUILD, SHADERS_MISSING, BUSY, READY, READY_FAKE }
+/** PAUSED: a build or shader translation stopped half way (paused, or the app was closed), or an optimized build waits for its
+ *  play-test: Home leads with continuing it, not with the library that is still the old one. */
+enum class GameStatus { NO_PERMISSION, DUMP_MISSING, NEEDS_BUILD, NEEDS_REBUILD, SHADERS_MISSING, BUSY, PAUSED, READY, READY_FAKE }
 
 /** The wizard's pages, in order. DRIVER is optional and only shown on Adreno GPUs ([GpuDriver.isAdreno]); SHADERS comes last
  *  and can be left for later (Home then shows "Shader cache missing"), so a missing cache never blocks the library or driver steps. */
@@ -65,6 +68,7 @@ data class UiState(
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context get() = getApplication()
     private val prefs = app.getSharedPreferences("ui", Context.MODE_PRIVATE)
+    private val iniLock = Any()
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
     val job = BuildService.flow
@@ -88,7 +92,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (was != s.run && !s.active) {
                     if (s.kind == JobKind.COPY_DUMP && s.run == RunState.DONE) useDump(Paths.dumpDir.path, DumpMode.COPIED)
                     refresh()
-                }
+                } else if (was != s.run) update { it.copy(status = statusOf(it)) }   // a job Home started itself shows as busy
                 was = s.run
             }
         }
@@ -110,14 +114,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } else null
             update { it.copy(report = report, scanning = false) }
             update { it.copy(status = statusOf(_ui.value)) }
+            if (_ui.value.status == GameStatus.READY) withContext(Dispatchers.IO) { topUpShaders() }
             refreshSizes()
         }
+    }
+
+    /**
+     * What a finished shader cache lacks, added by a short shader job (build_shaders.py on a finished cache) while the game is closed:
+     * the shaders the game used that the cache has no translation for (PhoneDefaults [nvn] dump_missing), as the PC launcher does
+     * before a start, so the next start draws them without a pause; and once, for a cache finished before the setup read the romfs
+     * root's link data (no linkdata.done), that data's shaders (#964). Started once per dump state and once per app install: a run
+     * that fails is not repeated until the game dumps again or the app is updated.
+     */
+    private fun topUpShaders() {
+        if (GameSession.gameRunning(ctx)) return
+        val stamp = File(Paths.shaderCacheDir, "missing/manifest.tsv").lastModified()
+        val dumped = stamp != 0L && prefs.getLong("dumped_shaders", 0) != stamp
+        val app = BuildService.appStamp(ctx)
+        val link = !File(Paths.shaderCacheDir, "linkdata.done").exists() && prefs.getString("linkdata_tried", null) != app
+        if (!dumped && !link) return
+        prefs.edit().putLong("dumped_shaders", stamp).putString("linkdata_tried", app).apply()
+        startShaders(false)
     }
 
     private fun statusOf(s: UiState): GameStatus {
         if (!s.hasPermission) return GameStatus.NO_PERMISSION
         if (job.value.active) return GameStatus.BUSY
         if (s.report?.chosen == null) return GameStatus.DUMP_MISSING
+        if (paused(job.value)) return GameStatus.PAUSED
         val kind = BuildService.libraryKind(ctx)
         if (kind == "fake") return GameStatus.READY_FAKE
         if (!GameLauncher.hasGameLibrary(ctx)) return GameStatus.NEEDS_BUILD
@@ -126,6 +150,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!BuildService.shaderCachePresent()) return GameStatus.SHADERS_MISSING
         return GameStatus.READY
     }
+
+    // a stopped shader job on a finished cache (Home's short top-up) leaves the game ready to play: only a setup counts as paused
+    private fun paused(j: org.recompia.pkp.build.BuildState) = (j.kind == JobKind.BUILD || (j.kind == JobKind.SHADERS && !BuildService.shaderCachePresent())) &&
+        (j.run == RunState.CANCELLED || j.run == RunState.INTERRUPTED || (j.run == RunState.DONE && j.session.isNotEmpty()))
 
     fun goTo(step: SetupStep) {
         prefs.edit().putString("step", step.name).apply()
@@ -174,8 +202,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * pkp.ini [fs] paths of the chosen dump, plus the phone's platform keys when they are missing (the same values as
      * a test setup that pushes them). Unknown keys and the player's own values are kept (Ini line editor).
      */
-    private fun writePlayPaths(c: DumpScanner.Candidate, r: DumpScanner.Report) {
-        val ini = Ini.load(Paths.pkpIni)
+    private fun writePlayPaths(c: DumpScanner.Candidate, r: DumpScanner.Report) = synchronized(iniLock) {
+        val ini = Ini.loadForEdit(Paths.pkpIni) ?: run {
+            Log.w(Paths.TAG, "pkp.ini could not be read: the dump paths are not written")
+            return@synchronized
+        }
         ini.set("fs", "exefs", c.exefs)
         ini.set("fs", "romfs", c.romfs)
         ini.set("fs", "romfs_base", c.romfsBase)
@@ -184,13 +215,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ensurePhoneDefaults()
     }
 
-    /** [PhoneDefaults] on the two ini files. */
-    private fun ensurePhoneDefaults() {
-        val ini = Ini.load(Paths.pkpIni)
-        val controls = Ini.load(Paths.controlsIni)
+    /** [PhoneDefaults] on the two ini files. One at a time (refresh runs on resume, when a job ends and on Dismiss, and two could
+     *  interleave a read with a save); an ini that exists but cannot be read is left as it is, never replaced with defaults. */
+    private fun ensurePhoneDefaults() = synchronized(iniLock) {
         val facts = DeviceFacts.read(ctx)
         update { it.copy(facts = facts) }
         ensurePromptIcons()
+        val ini = Ini.loadForEdit(Paths.pkpIni)
+        val controls = Ini.loadForEdit(Paths.controlsIni)
+        if (ini == null || controls == null) {
+            Log.w(Paths.TAG, "pkp.ini or controls.ini could not be read: the phone defaults are not applied this time")
+            return@synchronized
+        }
         val changed = PhoneDefaults.apply(ini, controls, Paths.dataRoot.path, facts)
         ini.save(Paths.pkpIni)
         if (changed) controls.save(Paths.controlsIni)

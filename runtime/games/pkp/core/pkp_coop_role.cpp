@@ -22,13 +22,15 @@
 // A row can have callers that must keep the game's answer (PKP_ROLE_KEEP: a caller that writes the member's own save from it). At
 // such a row the function's frame record (x29 + 8, its caller's x30) is read: a listed caller, or a frame that cannot be read,
 // keeps the game's answer. Each listed caller's `bl` is checked with the row; one that fails leaves the row off.
+// A row can wait for its copy (PKP_ROLE_READY): the host's answer reads what only the authority's records fill (the open areas, the
+// shop rows), so until that copy is in this member's save the game's own answer stands: a vanilla visitor's, not an empty host's.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
+#include "core/pkp_site_check.h"
+#include "core/pkp_site_rows.h"
 
-#include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -78,6 +80,26 @@ constexpr Keep kKeeps[] = {
     {~0ull, 0, 0},
 };
 constexpr size_t kKeepCount = sizeof kKeeps / sizeof kKeeps[0] - 1;
+
+// The copies a row can wait for.
+enum class Ready : uint8_t { OpenAreas, ShopRows };
+struct Wait {
+    uint64_t site;
+    Ready what;
+};
+constexpr Wait kWaits[] = {
+#define PKP_ROLE_ROW(ret, getter, word, tag, what)
+#define PKP_ROLE_BIT(site, reg, bit, word, tag, what)
+#define PKP_ROLE_KEEP(site, fn, from, why)
+#define PKP_ROLE_READY(site, what) {site, Ready::what},
+#include "core/pkp_coop_role_table.inc"
+#undef PKP_ROLE_READY
+#undef PKP_ROLE_KEEP
+#undef PKP_ROLE_BIT
+#undef PKP_ROLE_ROW
+    {~0ull, Ready::OpenAreas},
+};
+constexpr size_t kWaitCount = sizeof kWaits / sizeof kWaits[0] - 1;
 constexpr uint64_t kFrameCaller = 8;   // x29 + : the saved x30 of the frame record
 
 constexpr bool has_keeps(uint64_t site) {
@@ -87,30 +109,15 @@ constexpr bool has_keeps(uint64_t site) {
 }
 
 // The same rows sorted by site, for the binary search (the table groups them by kind and system).
-constexpr std::array<Row, kRowCount + 1> sorted_rows() {
-    std::array<Row, kRowCount + 1> a{};
-    for (size_t i = 0; i <= kRowCount; ++i) {
-        size_t j = i;
-        for (; j > 0 && a[j - 1].site > kListed[i].site; --j) a[j] = a[j - 1];
-        a[j] = kListed[i];
-    }
-    return a;
-}
-constexpr std::array<Row, kRowCount + 1> kRows = sorted_rows();
+constexpr std::array<Row, kRowCount + 1> kRows = site_rows::sorted(kListed);
 
-constexpr bool unique() {
-    for (size_t i = 0; i < kRowCount; ++i)
-        if (kRows[i].site == kRows[i + 1].site) return false;
-    return true;
-}
-static_assert(unique(), "pkp_coop_role_table.inc: a site is listed twice");
+static_assert(site_rows::unique(kRows), "pkp_coop_role_table.inc: a site is listed twice");
 constexpr bool well_formed() {
     for (size_t i = 0; i < kRowCount; ++i) {
         const Row& r = kRows[i];
-        if (r.site % 4 != 0 || r.site < 4) return false;
         if (r.kind == Kind::SessionBit && (r.reg > 30 || (r.bit != 1 && r.bit != 2))) return false;
     }
-    return true;
+    return site_rows::aligned(kRows);
 }
 static_assert(well_formed(), "pkp_coop_role_table.inc: a site is not an instruction address, or a session-bit row's register or bit "
                              "is not one it can take (bit 1 host or bit 2 visitor)");
@@ -122,16 +129,19 @@ constexpr bool keeps_listed() {
     }
     return true;
 }
+constexpr bool waits_listed() {
+    for (size_t k = 0; k < kWaitCount; ++k) {
+        bool found = false;
+        for (size_t i = 0; i < kRowCount; ++i) found = found || kRows[i].site == kWaits[k].site;
+        if (!found) return false;
+    }
+    return true;
+}
+static_assert(waits_listed(), "pkp_coop_role_table.inc: a PKP_ROLE_READY names no listed row");
 static_assert(keeps_listed(), "pkp_coop_role_table.inc: a PKP_ROLE_KEEP names no listed row, or an address that is not an instruction");
 
 constexpr uint64_t getter_at(Kind k) { return k == Kind::IsHost ? layout::kIsHost : layout::kIsVisitor; }
 
-// `bl` at main+at calls main+to.
-bool is_bl_to(uint32_t word, uint64_t at, uint64_t to) {
-    if ((word & 0xfc000000u) != 0x94000000u) return false;
-    const int64_t imm = static_cast<int64_t>(static_cast<int32_t>(word << 6) >> 6) * 4;   // imm26, sign-extended, in bytes
-    return at + static_cast<uint64_t>(imm) == to;
-}
 // `ldrb wReg, [xN, #0x90]` (unsigned offset, any base register). The mask keeps size/opc (31..22), imm12 (21..10) and Rt (4..0)
 // and drops only Rn (9..5).
 constexpr bool is_session_load(uint32_t word, uint8_t reg) {
@@ -148,22 +158,22 @@ static_assert(is_session_load(0x39424108u, 8) && is_session_load(0x39424008u, 8)
 static_assert(is_bit_test(0x37100288u, 8, 2) && is_bit_test(0x36100288u, 8, 2) && !is_bit_test(0x37100288u, 8, 1) &&
               !is_bit_test(0xb7100288u, 8, 2), "is_bit_test: tbz / tbnz w8, #2 only");
 
-enum : uint8_t { kUnchecked = 0, kGood = 1, kBad = 2 };
-
 struct State {
-    std::atomic<uint8_t> checked[kRowCount + 1] = {};   // kUnchecked / kGood / kBad, once per run
-    std::atomic<bool> logged[kRowCount + 1] = {};       // this session's first override written
-    bool was_open = false;                              // game thread (tick)
+    site_rows::Marks<kRowCount + 1> marks;   // each row's check (once per run), this session's first override written
+    bool was_open = false;                   // game thread (tick)
 };
 State& st() {
     static State s;
     return s;
 }
 
-const Row* find(uint64_t site) {
-    const Row* end = kRows.data() + kRowCount;
-    const Row* r = std::lower_bound(kRows.data(), end, site, [](const Row& row, uint64_t a) { return row.site < a; });
-    return r != end && r->site == site ? r : nullptr;
+// The row's copy is in this save (a row with no PKP_ROLE_READY always is).
+bool ready(const Row& r) {
+    for (size_t k = 0; k < kWaitCount; ++k) {
+        if (kWaits[k].site != r.site) continue;
+        return kWaits[k].what == Ready::OpenAreas ? records::applied(9) : shoprows::applied();
+    }
+    return true;
 }
 
 bool check_keeps(const Row& r) {
@@ -212,16 +222,11 @@ bool check(const Row& r) {
 
 int on_answer(::Ctx* c, uint64_t site) {
     if (!link::in_session() || link::is_authority()) return 0;
-    const Row* r = find(site);
+    const Row* r = site_rows::find(kRows.data(), kRowCount, site);
     if (!r) return 0;
     State& s = st();
     const size_t i = static_cast<size_t>(r - kRows.data());
-    uint8_t v = s.checked[i].load(std::memory_order_acquire);
-    if (v == kUnchecked) {
-        v = check(*r) ? kGood : kBad;
-        s.checked[i].store(v, std::memory_order_release);
-    }
-    if (v != kGood || kept(*r, c)) return 0;
+    if (!s.marks.good(i, [r] { return check(*r); }) || kept(*r, c) || !ready(*r)) return 0;
     uint64_t& reg = r->kind == Kind::SessionBit ? c->x[r->reg] : c->x[0];
     const uint64_t was = reg;
     if (r->kind == Kind::SessionBit) {
@@ -230,7 +235,7 @@ int on_answer(::Ctx* c, uint64_t site) {
     } else {
         reg = r->kind == Kind::IsHost ? 1 : 0;
     }
-    if (!s.logged[i].exchange(true, std::memory_order_relaxed)) {
+    if (s.marks.first(i)) {
         const char* what = r->kind == Kind::IsHost ? "IsHost" : r->kind == Kind::IsVisitor ? "IsVisitor" : "the session bits";
         NXLOG_I(kTag, "Co-op role: %s at main+0x%llx answers as the host (%s 0x%llx, the game's 0x%llx)", r->tag,
                 static_cast<unsigned long long>(r->site), what, static_cast<unsigned long long>(reg),
@@ -242,15 +247,13 @@ int on_answer(::Ctx* c, uint64_t site) {
 void tick() {
     State& s = st();
     const bool open = link::in_session();
-    if (s.was_open && !open)
-        for (auto& l : s.logged) l.store(false, std::memory_order_relaxed);
+    if (s.was_open && !open) s.marks.new_session();
     s.was_open = open;
 }
 
 void reset() {
     State& s = st();
-    for (auto& v : s.checked) v.store(kUnchecked, std::memory_order_relaxed);
-    for (auto& l : s.logged) l.store(false, std::memory_order_relaxed);
+    s.marks.reset();
     s.was_open = false;
 }
 

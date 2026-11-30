@@ -82,7 +82,7 @@ fn main() {
         compact: std::env::var_os("PKP_LOOSE_SHADERS").is_none(),
         jobs: a.get(5).and_then(|x| x.parse().ok()).unwrap_or(2),
         idle: false,
-        log: None,
+        log: Some(std::sync::Arc::new(|t: &str| println!("{t}"))),
     };
     let tools = shaders::find_tools(&PathBuf::from(&a[3])).unwrap_or_else(|e| {
         eprintln!("{}", e);
@@ -97,12 +97,16 @@ fn main() {
             CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
         });
     }
-    let r = shaders::run(&job, &tools, &CANCEL, |p| {
+    let mut report = |p: shaders::Progress| {
         if p.message != last {
             println!("[{}] {}", p.phase, p.message);
             last = p.message;
         }
-    });
+    };
+    // as Set up does (setup_job.rs): a finished cache of this romfs is not set up again, only given the link data's shaders it lacks
+    let done = shaders::read_marker(&job.game_dir).romfs == job.romfs_key() && shaders::is_complete(&job.game_dir);
+    let r = if done { Ok(true) } else { shaders::run(&job, &tools, &CANCEL, &mut report) }
+        .and_then(|ok| if ok { shaders::add_linkdata(&job, &tools, &CANCEL, &mut report) } else { Ok(false) });
     match r {
         Ok(_) => println!("ok"),
         Err(e) => {

@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -42,6 +43,7 @@ std::condition_variable g_cv;
 bool g_stop = false;          // guarded by g_mu
 std::thread g_thread;         // guarded by g_ctl
 std::atomic<uint64_t> g_peak{0};
+std::atomic<uint64_t> g_last{0};   // the last poll's footprint (0: no poll yet, or the guard is stopped)
 std::atomic<bool> g_tripped{false};
 std::atomic<uint64_t (*)()> g_discount{nullptr};
 
@@ -147,6 +149,7 @@ void guard_loop(Settings s) {
 
         const uint64_t f = memguard_footprint_host();
         raise_peak(f);
+        g_last.store(f, std::memory_order_relaxed);
         const double gb = static_cast<double>(f) / kBytesPerGb;
 
         if (Clock::now() >= next_log) {
@@ -185,6 +188,14 @@ uint64_t memguard_footprint() {
     return static_cast<uint64_t>(pmc.PrivateUsage);
 }
 
+bool memguard_reading(uint64_t* footprint, uint64_t* peak) {
+    const uint64_t f = g_last.load(std::memory_order_relaxed);
+    if (!f) return false;
+    *footprint = f;
+    *peak = std::max(g_peak.load(std::memory_order_relaxed), f);
+    return true;
+}
+
 void memguard_set_discount(uint64_t (*gpu_bytes)()) { g_discount.store(gpu_bytes); }
 
 uint64_t memguard_footprint_host() {
@@ -215,6 +226,7 @@ void memguard_start(const MemGuardOptions& opt) {
         g_stop = false;
     }
     g_peak.store(0);
+    g_last.store(0);
     g_tripped.store(false);
     g_thread = std::thread(guard_loop, s);
 }
@@ -228,6 +240,7 @@ void memguard_stop() {
     }
     g_cv.notify_all();
     g_thread.join();
+    g_last.store(0);
 }
 
 }  // namespace nxrt

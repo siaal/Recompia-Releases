@@ -1,5 +1,204 @@
 # Changelog
 
+## 0.19.0 (build W: Wombat)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (the runtime is relinked; saves and shaders are kept, no shader is rebuilt). On Android, the app updates from inside it. Everyone in a co-op session needs this version: an older build cannot join a newer one.
+
+### Highlights
+- No more black pictures from missing shaders: the shader setup now finds about 240 shaders it used to miss, and a shader that is still missing is translated the first time it is used
+- HDR on Android phones with an HDR display, on by default (Auto)
+- Fixed crashes and garbled graphics on Mali phones and on Adreno 6xx phones and handhelds
+- The optimized build finishes on phones
+- Added Indonesian to the launcher, and a NixOS flake
+
+### Added
+- The full frame rate counter shows the game's memory and its peak, and how much the system has left (`Mem 6.6 GB (peak 6.6)  avail 2.1 GB`)
+
+### Changed
+- In-game Picture settings preview peak brightness and paper white live on PC as well as Android, and refresh HDR metadata when the levels change. Highlight Boost and the Native mode selection take full effect after restarting
+
+### Fixed
+- Fixed a short freeze when opening the Shop or moving between the tabs of the PC menu (since 0.17, solo and co-op): the game's diagnostic log wrote a line for every row of the shop
+- Fixed the professor (or another story follower) following the host in co-op forever after the update from 0.17: telling them to stop now works, and they stay put after a restart
+- Fixed a shader missing from the shader cache leaving what it draws black for the whole session: the game now translates it the first time it is used (a short pause once), on Windows, in the Linux and macOS builds and on Android
+- Fixed about 240 shaders (the title's pictures, menus and character pictures) missing from a fresh shader setup on PC and phone: the setup now also reads the game's link-data archive in the romfs root (#964). An existing shader cache is kept and gets the ones it lacks in a few seconds (at Set up on PC, on the Home screen on a phone); no shader setup again
+- Fixed Set up on Linux and macOS translating every shader again when the game's files hold more shaders than the cache: only the missing ones are translated now
+
+### Android
+- Added HDR on displays that support it, Auto by default: automatic peak brightness targets twice the reported peak, with a 4000-nit ceiling for automatic and manual targets. HDR settings are in the app and in the game's Settings, and SGSR keeps HDR highlights
+- Changed the shader setup on the phone to use every processor core and to keep its work files in app storage: about 7 % faster
+- Changed the shader cache texts to name both ways to get it: translated on the phone or imported from a PC
+- Changed the optimized build to wait for the shader cache: with Optimized build on and no cache yet, the Build page asks for the shader setup first
+- Fixed the game closing with "The graphics device was lost" within a minute or two on Adreno 6xx GPUs (Snapdragon 865 and its family, Adreno 650) on the included Turnip driver: their fragment shaders now read the pixel quad instead of using warp operations the GPU cannot run there (`[nvn] frag_quad_warp`). Other GPUs are unchanged, and no shader is rebuilt
+- Fixed garbled graphics and a crash soon after the start on phones with a Mali GPU and 12 GB or more of memory
+- Fixed the game closing after a few minutes in a large save on Mali phones with 12 GB of memory: they now use the smaller textures and shadows of the Low memory profile
+- Fixed pale, washed-out colours on Mali phones (Tensor G2 / G3) with the Low memory profile: ground, floors and other textures now show their full colour
+- Fixed the player character, the title's pictures and menus drawing black on phones whose shader cache was made before this version (#964): the shaders a game session missed are added to the cache after the session (about 20 s on the Home screen). The shader cache is kept, no shader setup again
+- Fixed the optimized build's play-test on phones: it ended after 13 s at the loading screen, or waited at the title for 15 minutes, and the build could not finish
+- Fixed Home saying "Ready to play" while a build was paused or waiting for its play-test: it now says so and leads with continuing it
+- Fixed the optimized build's play-test page showing nothing after a play-test that froze or crashed, and leading with "Start the play-test" after one that passed
+- Fixed the app sometimes replacing pkp.ini with its defaults when the file could not be read for a moment, which lost the game files it points to and the player's own settings in it
+
+### Linux & Steam Deck
+- Added a NixOS flake (`flake.nix`) providing the wrapped launcher/runtime package (`nix run`) and development shell (`nix develop`); see `docs/nixos.md`
+
+### Launcher
+- Added Indonesian (`Bahasa Indonesia`) to the launcher and translated READMEs: it follows an Indonesian system language on its own, or pick **Bahasa Indonesia** in Settings > About > Language
+
+## 0.18.1 (build V: Vaquita Hotfix a1)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). On Android, the app updates from inside it. Everyone in a co-op session needs this version: an older build cannot join a newer one.
+
+### Highlights
+- Co-op story fixes: story escorts follow you, followers travel with the group, a teammate's building start and story talks are kept, and stand-shop trades work for every player
+- Co-op travel polls count no answer as yes
+- Add-on content shows again after the game files were moved
+
+### Android
+- Added the PC launcher's Sunrise and Meadow looks to the phone app: Automatic (the default) picks Sunrise, Meadow or Dusk by the time of day, or choose one in Settings > Look > Colours
+
+### Changed
+- Changed the frame rate limit to 60 fps by default on every PC and handheld, the rate the game runs at on the console: many bugs only show above 60. Players on the old default (Match Display) move to 60 once; a limit you picked yourself stays. To play above 60, pick Match Display, a higher rate or Unlimited in Settings > Display > Frame Rate Limit
+- Changed the Desktop PC quality preset to 60 fps instead of the display's refresh rate
+
+### Fixed
+- Fixed a co-op member's buy at a creature's stand being refused: the item comes, the stock is sold, and a refused trade gives the payment back
+- Fixed co-op story steps and newly met creatures from a teammate's talk being lost when the host stood still or sat in a menu for two minutes: the host now keeps them until it can run them, so the step happens and the creature moves in
+- Fixed add-on content (extra areas, creatures and shop items) staying hidden after the game files moved: Play now re-checks the add-on folder in pkp.ini like the other game paths and points it at the add-ons in your chosen game files, with a notice when it was missing
+- Fixed a co-op travel poll closing with "Staying in ..." when a player did not answer: no answer now counts as yes, and a No still keeps everyone where they are
+- Fixed a black picture in play with the DLAA upscaler when the window is taller than the game's 1080p frame (1440p, ultrawide)
+- Fixed judder and long frame stalls on NVIDIA cards with `[gfx] gpu_keepalive` on: the keep-alive runs in 0.5 ms slices instead of 2 ms, so a frame's GPU work waits less behind it
+- Fixed the log's pool copy figures counting pages a GPU write left unchanged as copied after a landing
+- Fixed a crash on the first boot on some Windows PCs that reported `HOST EXCEPTION 0x406D1388`: that code only names a thread for a debugger and is now ignored
+- Fixed a co-op member's start of a town building kit being lost: the start now counts like the host's own and is kept in the host's save
+- Fixed creatures the story asks to follow you in co-op following nobody, so story requests that need you to lead them somewhere could not be finished
+- Fixed a creature following you in co-op being sent home when you change areas, even when it was allowed to come along: it now arrives with you
+
+## 0.18.0 (build V: Vaquita)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (the game code is lifted again and there are new hook sites; saves and shaders are kept, no shader is rebuilt). On Android, the app updates from inside it. Everyone in a co-op session needs this version: an older build cannot join a newer one.
+
+### Highlights
+- Co-op talk is the same for the whole group: the creatures' walk-up talks and event talks are shared, as on Cloud Island, and kept through area gates and saves
+- Phones play smoother and load faster: threads wake on time, the phone raises its clocks for the game, and many smaller CPU and GPU savings (each with its gain below)
+- Phones without AHardwareBuffer pools (Tensor G2) use about 350-470 MB less graphics memory
+- Added a **Far Shadows** row to Settings > Graphics: phones draw the far shadows every other frame while the camera stands still
+
+### Performance
+- Added two Set up options, both off by default: **Optimized build** (about 10 % less CPU work per frame measured on a phone; the first build takes about 2.5 times longer, because it builds a test version and plays a short automatic session on a copy of your save to learn how the game runs; later updates reuse what it learned) and **Tune for this CPU** (the game then only runs on that PC or phone)
+- Changed how a waiting game thread sleeps on Linux and Android: it waits on its own word and, on phones, watches it for 50 us before it sleeps. Before, every wake slept a second time on the kernel lock. Now a Snapdragon 8 Gen 3 shows about 14 % more fps. Still not changed on Windows and Proton
+- Added an Android performance hint session for the game's busy threads: before, the phone kept them on the little cores at low clocks; now it raises their clocks only as far as the frame needs (Tensor G2 about 13 % more fps)
+- Changed the guest kernel's locks on Linux and Android to need no system call when nobody waits
+- Changed lifted functions to no longer record their own address on every call (about 1 % of the game's CPU time on a phone, 2.2 MB less code)
+- Changed phones' calls between the game code and the runtime to skip the lookup when the target did not change (the call glue was about 10 % of the CPU time on a Tensor G2)
+- Fixed a game job worker that could spin on a whole phone core with nothing to do: it now yields and then naps until it has work
+- Changed the GPU work of a frame on every platform: fewer full barriers (278 to 157 a frame on a Zen 3 laptop, RADV), one barrier for a draw's layout changes, and full stencil clears without a draw of their own
+- Changed render targets to keep their framebuffer compression (UBWC, AFBC, DCC): images name the formats their views take and get storage usage only when a shader stores to them
+- Changed the exposure histogram to run without its subgroup vote where subgroups are at least 32 wide (Snapdragon 8 Gen 3 about 3 % fewer GPU cycles); same picture. Still not on Mali
+- Changed phones' edge guard to be recorded once per target instead of after every pass
+- Changed the Turnip driver's render mode choice to the GPU time it measured (about 3 % less GPU time on an Adreno 750)
+- Changed the shader preload to keep each shader's reflection beside the preload pack: a launch no longer reflects 1.1 GiB of SPIR-V (Zen 3 laptop, RADV: 13 % less CPU to the title)
+- Changed GPU memory writes to land only on the pages they changed, and binds to skip pages already known to be current
+
+### Graphics
+- Added the **Far Shadows** row to Settings > Graphics (Every Frame / Every Other Frame (Faster), next start): every other frame keeps the far shadow cascade from the frame before while its casters and the camera stand still, about 3 % fewer GPU cycles on a Snapdragon 8 Gen 3. On by default on phones, off on PC. A far caster that moves can be one frame late. Still not bit-exact with Every Frame
+- Fixed characters turning into glowing white shapes, a checkered player and the frame rate halving on PC after the camera went under water or into a waterfall, with a window larger than the game's 1080p frame (1440p, 4K)
+- Phones on the low-memory profile draw the menus, HUD, text and touch controls at the screen's resolution: the 3D keeps the low-memory size (`[gfx] small_targets`, on by default)
+- Added the shaders of the work the GPU had not finished to the log when the graphics device is lost (every GPU vendor), so a GPU hang names the shader behind it
+- Fixed a "graphics device lost" crash on NVIDIA GPUs (and on Linux) when a compute pass read a bad item count: its loop now stops after 16384 items, as it already did on other GPUs
+- Fixed the in-game menu's minimap on screens that are not 16:9 (near-square phones, ultrawide): its creature, chest and house icons were stretched and spread along the screen's longer side, and could show outside the map
+- Fixed the habitat picture on the Habitat Dex card being stretched on screens that are not 16:9
+
+### Memory
+- Changed phones without AHardwareBuffer pools to use 512 KiB pool copy cells and 32 MiB of spares: before, most of the pool copy memory held nothing the GPU used; now a Tensor G2 uses about 560 MB less graphics memory outdoors and survives an area load
+- Added `[memory] zero_reclaim`: large zero fills and freed game memory are given back to the system. On by default on phones whose heap is a shared section (the Tensor G2 profile), off elsewhere
+- Added `[nvn] upload_slot_kb` to size the upload rings (default unchanged)
+
+### Saves
+- Fixed a save file the game opens for writing but that was never made (its create failed): before, every later save of it failed; now it is made at the open and the save goes on
+
+### Gameplay
+- Changed co-op to keep the creatures' talk state (walk-up timers, event talks) in the game's own Cloud Island record set, shared by the whole group as on Cloud Island; everyone in a co-op session needs this version
+
+### Known issues
+- A Cloud Islands account made before 24 November with no signed-in PC left cannot sign in: ask on Discord for a recovery link, and do not make a second account
+- Online presence is paused: its server is gone
+
+## 0.17.7 (build U: Urchin Hotfix a3)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). Everyone in a co-op session needs this version: an older build cannot join a newer one.
+
+### Highlights
+- Co-op story steps work for the whole group: a story creature follows the player who asked for it, an item any one player holds counts, and story flags are the group's, not one player's
+- Fixed the co-op host being refused at area gates and on the map while a story creature follows it
+- Added `[gfx] gpu_keepalive` for NVIDIA desktop cards stuck at ~40 fps with low GPU load: RTX 4060 (PC) ~37 ⇒ 60 fps
+- Fixed render resolution percentages depending on the startup window size
+
+### Known issues
+- A Cloud Islands account made before 24 November with no signed-in PC left cannot sign in: ask on Discord for a recovery link, and do not make a second account
+- Online presence is paused: its server is gone
+
+### Graphics
+- Added `[gfx] gpu_keepalive` (off by default) for NVIDIA desktop cards that run the game at ~40 fps with low GPU load: the driver keeps such a card in a low power state (memory at 810 MHz) because the game's load looks light, and the frame then takes ~22 ms instead of ~2. With `gpu_keepalive = 1` in pkp.ini a tiny workload runs beside the game while it draws, so the card stays at full speed: an RTX 4060 went from ~37 fps to the 60 fps cap at the start of the game. It costs some power. Still not on by default, and not in the launcher's settings
+- Fixed render resolution percentages depending on the startup window size instead of the game's base resolution
+
+### Gameplay
+- Fixed a co-op story step that needs a creature brought through an area gate: pressing the gate no longer makes the creature stop following (followers leave when the group moves to the next area), and the step counts the creature when it follows any player in the session, not only the one who presses the gate
+- Fixed the co-op host being refused at area gates and on the map while a story creature follows it: the group's move is voted on as it is for a teammate
+- Changed co-op story checks of "is this creature following" to count every player's followers, so a creature's talk no longer flips between two lines depending on who looks
+- Fixed a co-op teammate's action playing its scene for the host too: a teammate who pressed a story gate or object and got its message no longer makes the same message appear on the host's screen
+- Fixed co-op story steps that wait on a teammate's action being lost while the host was in a menu or a talk for a long time
+- Changed co-op story and quest checks of "has this item" to count the item when any one player holds it; items are still taken only from the bag of the player who gives them
+- Fixed co-op story creatures only ever following the host: a creature the story sends along now follows the player who asked for it, and every player's game knows it
+- Fixed a co-op story creature being lost before its step was done: only the story itself ends its follow now, not a gate, a trip, parting ways, the creature's mood or a teammate's game; if its player leaves, it follows the host
+- Changed a co-op creature request that only asks you to have two items: it is ready when players of the session hold them, not only when you do
+- Changed a co-op creature request that asks you to bring an item: any player can hand it in while a teammate holds the item (the item stays with that teammate)
+- Fixed a co-op teammate not being treated as a friend of the town's creatures: the talk option to move a creature into a house, the talk lines for creatures you befriended and their friendship values now work for every player, not only the host
+- Changed the co-op talk option to move a creature into a house: any player can offer it while the creature follows any player, not only the player it follows
+- Fixed co-op story flags being kept per player: a flag a story step sets for one player is now set for the whole group, so hint scenes at gates and a creature's story steps no longer differ between players
+
+## 0.17.6 (build U: Urchin Hotfix a2)
+
+**Update:** press **Update** in the launcher. No **Set up again** needed. On Android, install the new APK over the old one once; later versions update from inside the app.
+
+### Highlights
+- **Cloud Islands (Experimental) works again:** sign-in and play failed for everyone after the account server's old address stopped working. A PC that was signed in stays signed in
+- **Cloud Islands accounts made before 24 November need a new passkey, and must not sign out before they have one:** update first, then press **Set up a new passkey** on a PC that is still signed in
+- Fixed three co-op problems: a teammate's rebuilding kit never appearing, a member stuck at the PC right after joining, and players drifting apart after a short network gap (#827)
+- Android updates from inside the app from now on
+
+### Known issues
+- A Cloud Islands account made before 24 November with no signed-in PC left cannot sign in: ask on Discord for a recovery link, and do not make a second account
+- Online presence is paused: its server is gone
+
+### Graphics
+- Fixed the ground wobbling with SGSR 2 while the camera moves, most of all with high Sharpness
+- Fixed the Water Gun target outline flickering with SGSR 2 or FSR 3
+
+### Gameplay
+- Fixed a co-op rebuilding kit bought by a teammate never appearing: the host now places it once its player is in the kit's area, only counts it as delivered when it is in the world, and a purchase with nothing left to give no longer holds back the ones after it
+- Fixed a co-op member who pressed the PC right after joining being stuck in place until the host's data arrived, and the member's shop rows and open areas staying empty while the host was in a menu or a talk
+- Fixed co-op players drifting apart for minutes after a short network gap (#827): one 6 s silence used to leave everyone looking connected while nothing was shared, and story steps finished meanwhile reached nobody. Now the players drop and rejoin each other within a few seconds, and the join shares the story again
+
+### Launcher
+- Fixed Cloud Islands (Experimental) failing for everyone, sign-in and play, after the account server's old address stopped working: the launcher signs in at the server's new address and connects to the server directly. A PC that was signed in stays signed in
+- Added **Set up a new passkey** for Cloud Islands accounts made before 24 November, whose passkeys stopped working when the server's address changed: on a PC that is still signed in, Home and the account screen offer it, and it opens a one-time page that gives the account a new passkey. Sign out is hidden on that PC until the account has one, because signing out would lock the account. With no signed-in PC left, ask on Discord for a recovery link
+- Changed the Discord links in the launcher and the READMEs to the current invite
+- Changed online presence to paused: its server is gone, so the launcher sends nothing even when the switch is on. On an older launcher, switch presence off or update
+- Fixed Zonith's Play only opening Zonith's setup window, so the game had to be started from its own file: once the setup has built the game, **Play** starts the game itself. Until then the button says **Set up** (or **Finish update** after a Zonith update), and a small **Set up** button next to Play opens the setup window again. Open folder now opens the game's folder
+
+### Linux & Steam Deck
+- Fixed FSR 3 showing as unavailable in native Linux releases
+
+### Android
+- Added updates from inside the app: Home shows when a new release is out, with its notes, and **Update** downloads the APK from the official release page, checks it against the release's checksum and installs it (Android confirms the first one). **Settings > Updates** has **Check for updates automatically** (on) and **Check now**
+- Fixed a blurry HUD on a foldable's cover screen and other screens that are not 16:9: the picture is drawn at the screen's own size
+- Fixed the first (+) in the world opening the "Close the game?" prompt; (+) on the title screen still opens it
+- Fixed a changed Upscaler row applying before the settings were saved, and staying after a discard
+- Changed the Upscaler hint to recommend SGSR
+- Changed the low-memory profile to offer Off and SGSR only: a stored SGSR 2 choice runs as SGSR there
+- Changed the README's Android settings to match the app
+
 ## 0.17.5 (build U: Urchin Hotfix a1)
 
 **Update:** press **Update** in the launcher, then **Set up again** once (new game hook points for storage box tabs; saves and shaders are kept, no shader is translated again). On Android, install the new APK over the old one: the app builds the game library again once (faster phone code), and saves, settings and shaders are kept.

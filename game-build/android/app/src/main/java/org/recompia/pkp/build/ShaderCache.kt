@@ -17,7 +17,8 @@ import java.nio.ByteOrder
 object ShaderCache {
     enum class State { READY, MISSING, NO_SETUP, INCOMPLETE }
 
-    /** Shader blocks the extractor finds in update 655360 (romfs + exefs/main), the same count on the PC and on a phone. */
+    /** Shader blocks the extractor found in update 655360 (romfs RDB files + exefs/main) before it read the romfs root's link data
+     *  (#964: 239 more, 99,251 in all): the least a sound cache holds, also one made before (it gets the rest from add_linkdata). */
     const val BLOCKS_655360 = 99_012
     /** TRANSLATOR_REV of launcher/src-tauri/src/shaders.rs and build_shaders.py. */
     const val TRANSLATOR_REV = 2

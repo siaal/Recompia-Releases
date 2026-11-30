@@ -182,6 +182,7 @@ function accountState() {
     mockAccount = 'signed_in';
   }
   if (mockAccount === 'signed_out') return { ...base, state: 'signed_out' };
+  if (mockAccount === 'needs_passkey') return { ...base, state: 'signed_in', account_name: 'Island Tester', needs_passkey: true, not_after: Math.floor(Date.now() / 1000) + 90 * 86400 };
   return { ...base, state: mockAccount, account_name: 'Island Tester', not_after: Math.floor(Date.now() / 1000) + (mockAccount === 'expired' ? -86400 : 90 * 86400) };
 }
 // the builds the launcher offers, as list_builds returns them, for a launcher that is 0.8.1-beta.6
@@ -237,7 +238,7 @@ const settings = {
     'pkp.link_interact_everywhere': '0',
   },
   controls: sc.noControls ? {} : {
-    'display.window_mode': 'borderless', 'display.width': '1920', 'display.height': '1080', 'display.render_scale': 'auto', 'display.fps_limit': 'auto', 'display.vsync': '1',
+    'display.window_mode': 'borderless', 'display.width': '1920', 'display.height': '1080', 'display.render_scale': 'auto', 'display.fps_limit': '60', 'display.vsync': '1',
     'display.quality_preset': 'high', 'display.lod_bias': '-0.5', 'display.anisotropy': '8', 'display.keep_aspect': '1',
     'upscale.mode': 'fsr1', 'upscale.quality': 'quality', 'fps.show': '0', 'audio.volume': '0.8', 'audio.mute_unfocused': '1',
     'mouse.yaw': '0.000767945', 'mouse.pitch': '0.000767945', 'mouse.invert_x': '0', 'mouse.invert_y': '0', 'prompts.style': 'auto',
@@ -590,6 +591,7 @@ function handle(cmd, args) {
     case 'cloud_signin_cancel': mockSignin = null; return accountState();
     case 'cloud_sign_out': mockSignin = null; mockAccount = 'signed_out'; return accountState();
     case 'cloud_account_page': console.info('[mock] open the account page'); return null;
+    case 'cloud_passkey_begin': console.info('[mock] open the new passkey page'); setTimeout(() => { mockAccount = 'signed_in'; }, 6000); return accountState();
     case 'steam_remove': mockSteam[`${args.target}_added`] = 0; return 'Removed it from Steam. Start Steam again.';
     case 'backup_status': return { settings: { minutes: 0, keep: 10, on_exit: true }, count: mockBackups.length, bytes: mockBackups.reduce((n, b) => n + b.bytes, 0), last: mockBackups[0] ?? null };
     case 'backup_list': return structuredClone(mockBackups);
@@ -697,8 +699,12 @@ function handle(cmd, args) {
     case 'zonith_status': return structuredClone(zonithStatus());
     case 'zonith_download': zonithDownload(); return null;
     case 'zonith_cancel': zStop = true; return null;
+    case 'zonith_setup':
+      if (!zInstalled) throw 'Zonith is not downloaded yet.';
+      sleep(6000).then(() => { zGame = { path: Z_GAME, release: zInstalled.tag.slice(1), ready: true }; });   // the setup window built the game
+      return null;
     case 'zonith_play':
-      if (!zInstalled) throw 'Zonith is not on this PC yet.';
+      if (!zGame?.ready) throw 'Zonith is not set up yet. Set it up first.';
       zRunning = true; emit('zonith-game', { state: 'running' });
       sleep(2500).then(() => { zRunning = false; emit('zonith-game', { state: 'exited', code: 0 }); });
       return null;
@@ -710,7 +716,9 @@ function handle(cmd, args) {
   }
 }
 
-// Zonith (zonith.rs). &z=<new|installed|update|soon|offline> picks its state; new (the default): out, not on this PC yet.
+// Zonith (zonith.rs). &z=<new|setup|installed|stale|update|soon|offline> picks its state; new (the default): out, not on this PC yet.
+// setup: its setup app is here, the game not built yet (Set up builds it after a few seconds); installed: the game is built; stale: the
+// setup app is newer than the game (Finish update); update: a newer setup app is out.
 const zScenario = params.get('z') || 'new';
 const Z_BODY = `The first Zonith release.
 
@@ -724,7 +732,10 @@ const Z_BODY = `The first Zonith release.
 - A crash on AMD GPUs when the game wrote back small render targets during a frame.`;
 const zRelease = (tag, date, body = Z_BODY) => ({ tag, name: `Zonith ${tag.slice(1)}`, date, body, url: `https://github.com/Dittobyte/Zonith/releases/tag/${tag}`, prerelease: false });
 const Z_RELEASES = [zRelease('v0.5.1', '2026-11-26T18:00:00Z', `### Fixed\n- Stutter when the sky islands stream in on the Steam Deck.\n- The setup keeps your DLSS choice.`), zRelease('v0.5.0', '2026-11-19T03:33:51Z')];
-let zInstalled = { installed: { tag: 'v0.5.1', path: 'C:/Users/Player/AppData/Local/Recompia/zonith/v0.5.1' }, update: { tag: 'v0.5.0', path: 'C:/Users/Player/AppData/Local/Recompia/zonith/v0.5.0' } }[zScenario] ?? null;
+const Z_SETUP = { tag: 'v0.5.1', path: 'C:/Users/Player/AppData/Local/Recompia/zonith/v0.5.1' };
+let zInstalled = { setup: Z_SETUP, installed: Z_SETUP, stale: Z_SETUP, update: { tag: 'v0.5.0', path: 'C:/Users/Player/AppData/Local/Recompia/zonith/v0.5.0' } }[zScenario] ?? null;
+const Z_GAME = 'C:/Games/Zonith';
+let zGame = { installed: { path: Z_GAME, release: '0.5.1', ready: true }, stale: { path: Z_GAME, release: '0.5.0', ready: true }, update: { path: Z_GAME, release: '0.5.0', ready: true } }[zScenario] ?? null;
 let zJob = null;
 let zRunning = false;
 let zStop = false;
@@ -737,6 +748,7 @@ function zonithStatus() {
     latest: soon || offline ? null : zLatest(),
     release_error: soon ? 'not_public' : offline ? 'offline' : null,
     installed: zInstalled,
+    game: zGame && { ...zGame, stale: !!zInstalled && zGame.release !== zInstalled.tag.slice(1) },
     update: !!zInstalled && !soon && !offline && zInstalled.tag !== 'v0.5.1',
     job: zJob,
     running: zRunning,

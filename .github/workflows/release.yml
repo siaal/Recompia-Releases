@@ -140,6 +140,36 @@ jobs:
             gh release create "$REL_TAG" --draft --target "$GITHUB_SHA" --title "$title" --notes-file build-notes.md "${args[@]}"
           fi
 
+  # The optimized build's profile tools for the Windows x64 and Linux x64 packages (tools/build/pgo/tools, pkp_build.py --optimize):
+  # LLVM's profile runtime built with Zig 0.17.0 from the pinned compiler-rt 22.1.8 sources, and llvm-profdata from the pinned
+  # official LLVM 22.1.8 packages (clang 22.1.8 is Zig's, so the raw and indexed profile versions match), every download checked by
+  # sha256 (game-build/scripts/build-pgo-tools.sh). Cached by that script: the about 3 GB of downloads run only when it changes.
+  pgo-tools:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read   # runs downloaded (sha-pinned) tools: no write access
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Profile tools (cache)
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/pgo-tools
+          key: pgo-tools-${{ hashFiles('game-build/scripts/build-pgo-tools.sh') }}
+
+      - name: Profile tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: PGO_DL="$RUNNER_TEMP/pgo-dl" bash game-build/scripts/build-pgo-tools.sh build/pgo-tools
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pgo-tools
+          path: build/pgo-tools
+          if-no-files-found: error
+
   # The shader translator as a self-contained win-x64 publish: Set up runs it once per game folder to translate the shader
   # corpus, so every package carries it. Its own job, because the clone and the publish share nothing with the two compiles.
   windows-payload:
@@ -390,7 +420,7 @@ jobs:
   # The Windows zip: the three artifacts, the checkout, and the unchanged third-party payload (Zig, embedded Python, the FSR and
   # Streamline DLLs and their licences), which fetch-windows-tools.ps1 downloads from each project and checks against pinned SHA-256s.
   windows-package:
-    needs: [windows-payload, windows-runtime, windows-launcher, licenses]
+    needs: [windows-payload, windows-runtime, windows-launcher, licenses, pgo-tools]
     runs-on: windows-2025
     timeout-minutes: 40
     defaults:
@@ -450,11 +480,17 @@ jobs:
       - name: Third-party payload
         run: ./game-build/scripts/fetch-windows-tools.ps1 -Cache build/tools-dl -Out build/tools
 
+      - name: Profile tools from pgo-tools
+        uses: actions/download-artifact@v4
+        with:
+          name: pgo-tools
+          path: build/pgo-tools
+
       - name: Package
         run: |
           ./game-build/scripts/make-release.ps1 -Version $env:VERSION -Tools build/tools -RtDir build/rtdll `
               -Launcher build/launcher/recompia.exe -Stub build/launcher/recompia-stub.exe -Harness build/harness -PokoHex build/pokohex `
-              -Crates build/licenses/THIRD_PARTY_CRATES.txt -Out build/rel
+              -Crates build/licenses/THIRD_PARTY_CRATES.txt -PgoTools build/pgo-tools/windows-x64 -Out build/rel
 
       - name: Check the packages
         run: |
@@ -463,7 +499,8 @@ jobs:
           function Names([string]$zip) { $a = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path); try { $a.Entries.FullName } finally { $a.Dispose() } }
           $new = Names "build/rel/Recompia-$env:VERSION-windows-x64.zip"
           $old = Names "build/rel/PokopiaRecomp-$env:VERSION-win64.zip"
-          foreach ($f in 'Recompia.exe', 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py') {
+          foreach ($f in 'Recompia.exe', 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py',
+                      'tools/build/pgo/pkp_pgo.py', 'tools/build/pgo/tools/llvm-profdata.exe', 'tools/build/pgo/tools/libclang_rt.profile.a') {
             if ("Recompia-$env:VERSION/$f" -notin $new) { throw "missing $f in the Recompia zip" }
           }
           foreach ($f in 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py') {
@@ -543,7 +580,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends g++ ninja-build pkg-config libvulkan-dev libx11-dev libxext-dev \
             libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev libwayland-bin \
             libxkbcommon-dev libdrm-dev libudev-dev libasound2-dev libpulse-dev libgbm-dev libdbus-1-dev \
-            libgl1-mesa-dev libfribidi-dev libthai-dev fonts-dejavu-core
+            libgl1-mesa-dev libfribidi-dev libthai-dev fonts-dejavu-core glslang-tools
 
       - name: CMake
         run: |
@@ -560,7 +597,7 @@ jobs:
                 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
                 -DPython3_EXECUTABLE="$(command -v python3)" \
                 "-DNXRT_DEPS_DIR=$PWD/build/deps" \
-                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON "-DPKP_VERSION=$VERSION"
+                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON -DNXRT_UPSCALER_FSR3=ON "-DPKP_VERSION=$VERSION"
           cmake --build build/rtdll --target pkp_rt
           file build/rtdll/libpkp_rt.so
           # the exe resolves its exports through this list; a missing one links nothing at the player's Set up. The symbols carry
@@ -681,7 +718,7 @@ jobs:
   # The Linux tar.gz: the AppImage, the runtime, the build kit and the shader translator, staged from this checkout (nothing
   # comes from another platform's build), then started once under Xvfb to prove it finds tools/.
   linux-package:
-    needs: [linux-payload, linux-runtime, linux-launcher, licenses]
+    needs: [linux-payload, linux-runtime, linux-launcher, licenses, pgo-tools]
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
@@ -732,6 +769,12 @@ jobs:
           name: release-licenses
           path: build/licenses
 
+      - name: Profile tools from pgo-tools
+        uses: actions/download-artifact@v4
+        with:
+          name: pgo-tools
+          path: build/pgo-tools
+
       - name: Restore executable bits
         run: |
           mkdir -p launcher/src-tauri/target/release/bundle/appimage
@@ -754,9 +797,11 @@ jobs:
                      tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
                      tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
                      LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
-                     licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt; do
+                     licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt \
+                     tools/build/pgo/pkp_pgo.py tools/build/pgo/tools/llvm-profdata tools/build/pgo/tools/libclang_rt.profile.a; do
               test -e "$pkg/$f" || { echo "::error::missing $f in $pkg"; find "$pkg" -maxdepth 3 | head -40; exit 1; }
             done
+            test -x "$pkg/tools/build/pgo/tools/llvm-profdata"
             test -x "$pkg/tools/harness/spirv_harness"
             test -x "$pkg/PokopiaLauncher.AppImage"
           done
@@ -853,7 +898,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends g++ ninja-build pkg-config libvulkan-dev libx11-dev libxext-dev \
             libxrandr-dev libxi-dev libxcursor-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev libwayland-bin \
             libxkbcommon-dev libdrm-dev libudev-dev libasound2-dev libpulse-dev libgbm-dev libdbus-1-dev \
-            libgl1-mesa-dev libfribidi-dev libthai-dev fonts-dejavu-core
+            libgl1-mesa-dev libfribidi-dev libthai-dev fonts-dejavu-core glslang-tools
 
       - name: CMake
         run: |
@@ -870,7 +915,7 @@ jobs:
                 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
                 -DPython3_EXECUTABLE="$(command -v python3)" \
                 "-DNXRT_DEPS_DIR=$PWD/build/deps" \
-                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON "-DPKP_VERSION=$VERSION"
+                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON -DNXRT_UPSCALER_FSR3=ON "-DPKP_VERSION=$VERSION"
           cmake --build build/rtdll --target pkp_rt
           file build/rtdll/libpkp_rt.so
           # the same export check as linux-runtime: the exe resolves its exports through this list

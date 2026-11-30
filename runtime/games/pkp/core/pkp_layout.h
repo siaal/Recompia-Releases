@@ -23,11 +23,28 @@ constexpr uint64_t kSaveAreaLevelMirror = 0x1718490;  // u8[32] the host's level
 constexpr uint64_t kSaveCloudLevel = 0xfd84a7;        // u8 Cloud Island's level
 constexpr uint8_t kCloudStage = 0x11;
 constexpr size_t kAreaStages = 32;
+constexpr uint64_t kLevelOf = 0x58042c;               // (stage) -> u8 the Environment Level the game reads here
+// GM + this: the stage-change record (u32 phase, 0xffffffff idle; a filer files only from phase 5 up). Active while the phase is below 5.
+constexpr uint64_t kStageRecord = 0x3bb600;
+constexpr uint32_t kStageRecordReady = 5;
+// The PC's object (class vtable main + this): +0x4c a press waits to open, +0x4e its menu is open. Slot 48, 0x7d5b04(obj), is its cancel.
+constexpr uint64_t kPcClass = 0x326b918, kPcCancel = 0x7d5b04;
+constexpr uint64_t kPcPending = 0x4c, kPcMenuOpen = 0x4e;
 constexpr size_t kGateHistoryBytes = 32;
 constexpr uint64_t kSaveLastGate = 0x13d3a59;         // u8 STGDAT m_lastGate (the current stage's)
 constexpr uint64_t kSaveSkitInGate = 0x7416d1;        // u8 m_playSkitInGateNum
 constexpr uint64_t kSaveTrainerLevel = 0x4a4400;      // u8 m_trainerLevel (the rank a gate asks for; own save, no visitor copy)
 constexpr uint64_t kSaveCleanCount = 0x4a4401;        // u8 the sludge cleanings counted (1..99; unique request type 0x2c reads it)
+constexpr uint64_t kSaveStoryFlags = 0x4a26c8;        // u8[4] m_storyCtrlFlag: flag n (1..20) is bit n & 7 of byte n >> 3
+constexpr size_t kStoryFlagBytes = 4;
+constexpr uint32_t kStoryFlagMax = 20;
+// The home record per character index (0x20 bytes: +8 u8 its kind 1..3, +0xc u8 its stage); a visitor reads the copy of the host's.
+constexpr uint64_t kSaveHome = 0x8b860, kSaveHomeMirror = 0x154e468, kHomeSize = 0x20, kHomeKind = 8, kHomeStage = 0xc;
+constexpr uint32_t kHomeCount = 0x41a;
+// A creature's friend record, through its component (a resident's part + 0x2ca0; a talk target with none has the stand-in).
+constexpr uint64_t kNoComponent = 0x3567db0;     // main + : the stand-in component
+constexpr uint64_t kHasParents = 0x285100;       // (comp) -> bit 0: its record (as this process selects it) has a parents user id
+constexpr uint64_t kCloudIsland = 0x77ecb0;      // () -> bit 0: the stage is Cloud Island
 constexpr uint64_t kGameState = 0x3561710;       // the game state (stage, session)
 constexpr uint64_t kStateStage = 0x18;           // game state: u8, the stage the player is in
 constexpr uint64_t kStateSession = 0x90;         // game state: u8 Link Play session bits (kSession*); 0 offline
@@ -115,6 +132,8 @@ constexpr uint8_t kCommonFlagShare = 2;
 // none for the index at kOwnMirrorIndex): the host's request checks read and change it.
 constexpr uint64_t kBagMirror = 0x17154a8;
 constexpr uint64_t kOwnMirrorIndex = 0xb3380;   // u8 of **(main + kOwnMemberIndexRef): the member index 0x5bc840 has no mirror for
+constexpr uint64_t kMirrorOf = 0x5bc840;        // (member index) -> that member's mirror; 0 for the own index, >= 4 or offline
+constexpr uint64_t kShopEntryItem = 0xa9577c;   // (&{u16 shop entry, u8 flag}, out slot): the entry's item into slot +8 (id only) / +0xc
 constexpr uint64_t kStageContainerStore = 0x13ea9a8; // save root: stage item slots (pkp_items.h)
 constexpr uint64_t kCabinetRecords = 0xa0ee28;   // save root: stage cabinet records (m_gimmickSaveData)
 constexpr uint32_t kCabinetRecordCount = 0x610;
@@ -329,6 +348,23 @@ constexpr uint64_t kPlayedScenes = 0x4a2cec;        // save root +: m_playedCont
 // ---- co-op, a creature's talk record (pkp_coop_talkrec.cpp): 0x38 bytes per chara (< kFriendCount), save root + ----
 constexpr uint64_t kTalkRecOwn = 0x93ba0, kTalkRecHostCopy = 0x15567a8, kTalkRecCloud = 0xae5138, kTalkRecSize = 0x38;
 constexpr uint64_t kTalkRecArmed = 0x10;   // u8, set by script callback slot 195 (0x4ae68c), read by conditions 29 / 31 of main+0x34c3060
+// talk record + : m_TalkComponentSaveParam (+8 f32 walk-up timer, +0xc u16, +0xe / +0xf / +0x10 / +0x11 u8, +0x12 pad); the story
+// skit fields follow from +0x14 (serializer 0x5eb6c0)
+constexpr uint64_t kTalkRecParams = 0x8, kTalkRecParamBytes = 0xc;
+// ---- co-op stage mode (pkp_coop_stage.cpp): the save and area-load points of Cloud Island's record set (m_saveStage, STGDAT) ----
+// The pre-save fixups (R): called by the autosave snapshot 0x5ae428 (game thread) and by the serialize 0x5aa0e0 for every save type
+// but 5 (TaskMgr thread), before either copies the save data.
+constexpr uint64_t kPreSave = 0x5aa8b8;
+// The save request (MGR, req*, mode, flag), game thread: the type-5 CMNDAT saves (menu save, save_now, the pause menu's Save and
+// Quit), which 0x5aa0e0 later serializes from live data without the pre-save fixups.
+constexpr uint64_t kSaveRequest = 0x241324;
+// A stage data load posted (job, &GM+0x18, mode, slot), from the loader 0x241b20 (0x241cf0 / 0x241e14) and the boot load 0x2458c0:
+// mode 0 with the entry kind (x1 + kLoadEntryKind, GM+0x24) 1 reads a visited area's STGDAT, which replaces all of m_saveStage, the
+// Cloud set included. u8 [x1] is the load's stage.
+constexpr uint64_t kLoadJob = 0x5a8748;
+constexpr uint64_t kLoadEntryKind = 0xc;
+// The post-STGDAT-load fix-up (R), called from stage start 0xb2920 (at 0xb29d4) only when GM+0x24 == 1, before the actors spawn.
+constexpr uint64_t kLoadFixup = 0x5af540;
 // ---- a dropped player is waited for (pkp_coop_drop.cpp; modding-docs coop-session/LEAVE-DOORS-RE.md, DISCONNECT-RE.md) ----
 // The trip filers (main offsets of their entries): 0xbd45c(record, reason, member, flag) files a leave or a send-home, 0xbdc68(record)
 // the host's Close the Connection; both file only while the record's u32 phase (game state + kTripRecord) is >= kTripRecordReady.
@@ -349,5 +385,17 @@ constexpr uint64_t kNetManager = 0x3561a20, kNetQualityTimer = 0xb3374;
 constexpr uint64_t kNetQualityLevel = 0xb336c, kNetQualityLoss = 0xb3378, kNetQualityPing = 0xb337c;
 // Error 3103: KTGL_ONLINE_E_SESSIONP2P_NETWORK_LOST, the result 0x547278 shows when the session's network is gone.
 constexpr uint32_t kErrorSessionLost = 0x80401103;
+
+// The party manager PG = *(main + kPartyManager): the creatures following the players. Its lists start at PG + kPartyLists, each
+// kPartyListSize bytes (+0 the u16 actor ids, +8 u64 their count): lists 0..kPartySlotLists-1 the creatures each session player
+// invited, by the player's session slot (on every process); list kPartyStoryList the story's followers of this process's own
+// player (never sent); list kPartyOwnList every follower of this process's own player (0x373f58 returns it).
+constexpr uint64_t kPartyManager = 0x35659f8, kPartyLists = 8, kPartyListSize = 0x28;
+constexpr uint64_t kPartySlotLists = 4, kPartyStoryList = 9, kPartyOwnList = 10;
+// The follow rows: one per character in the player's own save (save root + kFollowRows, index = the character's save index, the
+// u32 at its party block +0xc; an index of kFollowRowCount or more reads row 0), byte kFollowRowStory the story's mark of a
+// follower. A visiting game reads the host's rows in its mirror (kFollowRowsVisiting), Cloud Island its own copy.
+constexpr uint64_t kFollowRows = 0x23c3d0, kFollowRowsVisiting = 0x16fefd8, kFollowRowSize = 0x10, kFollowRowStory = 0xa;
+constexpr uint32_t kFollowRowCount = 0x41a;
 
 }  // namespace nxrt::games::pkp::layout

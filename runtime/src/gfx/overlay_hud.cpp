@@ -9,6 +9,7 @@
 
 #include "../diag/perf_system.h"
 #include "nxrt/gfx_tuning.h"
+#include "nxrt/memguard.h"
 #include "../os/os_android_thermal.h"
 
 namespace nxrt::gfx {
@@ -102,6 +103,17 @@ void Overlay::Impl::refresh_counter_text(double now_s) {
             counter_lines[counter_n++] = thermal_lines[0];
         }
         if (!thermal_lines[1].empty()) counter_lines[counter_n++] = thermal_lines[1];
+        // this process's memory as the memory guard last measured it (its 30 s log line), and what the system can still give, read
+        // at most once a second
+        uint64_t fp = 0, peak = 0;
+        if (memguard_reading(&fp, &peak)) {
+            if (now_s - avail_s >= 1.0) { avail_s = now_s; avail_bytes = diag::perf_mem_available(); }
+            constexpr double kGb = 1024.0 * 1024.0 * 1024.0;
+            int k = std::snprintf(buf, sizeof buf, "Mem %.1f GB (peak %.1f)", static_cast<double>(fp) / kGb, static_cast<double>(peak) / kGb);
+            if (avail_bytes && k > 0 && k < static_cast<int>(sizeof buf))
+                std::snprintf(buf + k, sizeof buf - k, "  avail %.1f GB", static_cast<double>(avail_bytes) / kGb);
+            counter_lines[counter_n++] = buf;
+        }
         if constexpr (facts::kPhone) {
             // the live 3D resolution: percent of the screen, the scene's pixels, the output and the upscaler; DR: the phone's dynamic
             // resolution is on (the percent is its current one, max the player's Resolution)

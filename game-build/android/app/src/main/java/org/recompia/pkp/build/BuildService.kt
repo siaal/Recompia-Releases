@@ -59,10 +59,12 @@ data class BuildState(
     val lines: List<String> = emptyList(),
     val startedAt: Long = 0,
     val etaMs: Long? = null,
-    /** The build finished without a shader cache on the phone: the game needs one (import from a PC). */
+    /** The build finished without a shader cache on the phone: the game needs one (translate it here or import one from a PC). */
     val shadersMissing: Boolean = false,
     /** Debug test of the real translator on a partial romfs (kept so Continue runs the same way). */
     val small: Boolean = false,
+    /** The optimized build waits for its play-test session: the driver's @@SESSION JSON (GameLauncher.launchSession). */
+    val session: String = "",
 ) {
     val active get() = run == RunState.RUNNING || run == RunState.CANCELLING
     val percent: Int? get() = if (total > 0) ((100 * done) / total).toInt().coerceIn(0, 100) else null
@@ -192,7 +194,7 @@ class BuildService : Service() {
                 Toolchain.python(this).path, "-I", "-u", Toolchain.driver(this).path,
                 "--dump", dump, "--work", work.path, "--out", lib.path, "--jobs", "0",
                 "--native-lib-dir", applicationInfo.nativeLibraryDir, "--toolchain-dir", tc.path,
-            )
+            ) + BuildOptions.driverArgs(this)
             env.putAll(pythonEnv(tc))
         }
         env["HOME"] = filesDir.path
@@ -200,9 +202,15 @@ class BuildService : Service() {
         lib.parentFile?.mkdirs()
         out.println("command: ${cmd.joinToString(" ")}")
         val done = runTool(cmd, env, out)
+        if (state.value.session.isNotEmpty()) {
+            out.println("optimized build: the test version is built, the play-test session is next")
+            return
+        }
         if (!fake) {
             // a PC-built library left in build/ would replace this one at the next start (GameLauncher dev shortcut)
             if (Paths.devGameLibrary.delete()) out.println("removed the older dev library ${Paths.devGameLibrary}")
+            // the optimized build's test version, once its play-test is no longer needed (hundreds of MB of app storage)
+            if (Paths.sessionLibrary(this).delete()) out.println("removed the play-test's test version")
             if (File(done).path != lib.path) File(done).copyTo(lib, overwrite = true)
         }
         record(this, if (fake) "fake" else "built")
@@ -251,7 +259,9 @@ class BuildService : Service() {
             val script = File(dir, "build_shaders.py")
             val args = mutableListOf(
                 Toolchain.python(this).path, "-I", "-u", script.path, "--data", Paths.dataRoot.path,
-                "--native-lib-dir", applicationInfo.nativeLibraryDir, "--extractor", File(dir, "extract_corpus.py").path, "--jobs", "6",
+                "--native-lib-dir", applicationInfo.nativeLibraryDir, "--extractor", File(dir, "extract_corpus.py").path,
+                // one translator job per core: 6 left two of 8 idle (the translator holds about 60 MB per job)
+                "--jobs", Runtime.getRuntime().availableProcessors().toString(),
             )
             if (small) args += listOf("--min-free-gib", "1")
             // a dump read in place lives outside <data>/dump: pass its paths when the script takes them
@@ -273,11 +283,11 @@ class BuildService : Service() {
     private fun dumpForBuild(): String? = exefsForBuild()
 
 
-    /** Shaders: a PC cache already on the phone is used as is; on-device translation is not delivered yet. */
+    /** Shaders: the build only says whether the phone has a usable cache (translated here or imported from a PC); it makes none. */
     private fun shaderStep(out: PrintWriter) {
         step("shaders", 0, 0)
         val ok = shaderCachePresent()
-        out.println(if (ok) "shader cache found in ${Paths.shaderCacheDir}" else "no shader cache on the phone: import one from a PC install")
+        out.println(if (ok) "shader cache found in ${Paths.shaderCacheDir}" else "no shader cache on the phone: translate it here or import one from a PC install")
         state.update { it.copy(shadersMissing = !ok) }
     }
 
@@ -298,6 +308,7 @@ class BuildService : Service() {
                     is BuildEvent.Log -> { state.update { it.copy(message = e.text) }; addLine(e.text) }
                     is BuildEvent.Done -> donePath = e.path
                     is BuildEvent.Error -> { error = e.text; state.update { it.copy(error = e.text) } }
+                    is BuildEvent.Session -> state.update { it.copy(session = e.json) }
                     is BuildEvent.Text -> addLine(e.text)
                 }
             }
@@ -306,6 +317,7 @@ class BuildService : Service() {
         process = null
         out.println("exit code $code")
         if (cancelled || code == 2) throw InterruptedException()
+        if (code == SESSION_EXIT && state.value.session.isNotEmpty()) return ""
         if (code != 0 || donePath == null) throw IOException(error ?: getString(R.string.ui_build_err_exit, code))
         return donePath!!
     }
@@ -551,6 +563,8 @@ class BuildService : Service() {
         }
 
         const val SHADER_TOOL = "libspirv_harness.so"
+        /** The driver's exit when the optimized build's play-test session has to run (recompia_build.py SESSION_EXIT). */
+        private const val SESSION_EXIT = 5
         private val STRAY_TOOLS = listOf(SHADER_TOOL, "libllvm_exec.so", "libpython_exec.so")
         /** Free space build_shaders.py demands at the start (it refuses below that). */
         const val SHADER_FREE = 12L shl 30
@@ -572,7 +586,7 @@ class BuildService : Service() {
                 run = if (run == RunState.RUNNING || run == RunState.CANCELLING) RunState.INTERRUPTED else run,
                 fake = j.optBoolean("fake"), step = j.optString("step"), stepIndex = j.optInt("index"), stepCount = j.optInt("count"),
                 error = j.optString("error"), logFile = j.optString("log"), startedAt = j.optLong("started"),
-                shadersMissing = j.optBoolean("shadersMissing"), small = j.optBoolean("small"),
+                shadersMissing = j.optBoolean("shadersMissing"), small = j.optBoolean("small"), session = j.optString("session"),
             )
         }
 
@@ -586,7 +600,7 @@ class BuildService : Service() {
         private fun persist(ctx: Context, s: BuildState) {
             val j = JSONObject().put("kind", s.kind.name).put("run", s.run.name).put("fake", s.fake).put("step", s.step)
                 .put("index", s.stepIndex).put("count", s.stepCount).put("error", s.error).put("log", s.logFile)
-                .put("started", s.startedAt).put("shadersMissing", s.shadersMissing).put("small", s.small)
+                .put("started", s.startedAt).put("shadersMissing", s.shadersMissing).put("small", s.small).put("session", s.session)
             ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last", j.toString()).apply()
         }
 

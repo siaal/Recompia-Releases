@@ -324,16 +324,19 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     return true;
 }
 
-// [nvn] pool_ahb = auto (default) | off. On a device that imports AHardwareBuffers (features().ahb_import: Android drivers; Adreno
+// [nvn] pool_ahb = auto (default) | on | off. On a device that imports AHardwareBuffers (features().ahb_import: Android drivers; Adreno
 // and Mali), a pool_copy cell is moved onto an AHardwareBuffer at its own address (os_android_ahb.h) and imported, instead
 // of getting a shadow: the CPU and the GPU share its pages as with a host-pointer import, so it needs no copies and no landings, and its
 // bytes are not held twice (guest pages plus shadow). Spans stay shadows (a span can cross two buffers); a cell that cannot be moved or
 // imported gets its shadow as before. Dropping the chunk (idle, pool gone) moves the bytes back onto private memory.
+// auto is off on ARM Mali (0x13b5): on a Mali-G715 the GPU faulted writing to an unmapped address with cells on AHardwareBuffers (garbled
+// 2D and 3D from the first screen, then device lost); on is still offered there for testing.
 bool ahb_on_once() {
     static const bool on = [] {
         const std::string v = config_get_str("nvn", "pool_ahb", "auto");
         const bool can = device().features().ahb_import;
-        const bool r = can && v != "off" && v != "0" && v != "false";
+        const bool asked = v == "on" || v == "1" || v == "true";
+        const bool r = can && v != "off" && v != "0" && v != "false" && (asked || device().properties().vendorID != 0x13b5);
         if (can)   // logged only where it can apply (desktop logs stay as they were)
             NXLOG_I(kTag, "pool_ahb %s (%s)", r ? "on: cells are moved onto AHardwareBuffers and imported, not copied" : "off", v.c_str());
         return r;

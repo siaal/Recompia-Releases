@@ -5,6 +5,8 @@ Sources:
   * romfs motor_asset_re/<platform>/*.fdata and data/*.file: IDRK entries (see .weaver/ktgl_rdb.py); entries whose
     inflated data starts with '_S2G' (G2S shader container, type KTID 0x7bcd279f) or '_DOK' (system resources,
     type KTID 0x20a6a0bb) are searched for GLSLC outputs.
+  * romfs LD_<x>.BIN through LI_<x>.IDX (the link data in the romfs root, chunked zlib entries): searched for GLSLC outputs as
+    is (the title's, the menus' and the character pictures' shaders, which the RDB files do not have; #964).
   * main (decompressed ELF/NSO segment dump, or the ExeFS 'main' NSO itself, decompressed here): searched for GLSLC
     outputs as is.
 
@@ -25,6 +27,8 @@ Deterministic: files and entries are visited in sorted order; "first occurrence"
 Usage: python -I extract_corpus.py --romfs <romfs> [--romfs-base <base romfs>] [--main <main.elf>] --out <dir> [--jobs 4]
                                    [--layout packs|files]
   --romfs-base: the base game's romfs under an update's (the update's files win), for an update dumped without the base game's files
+  --linkdata-only: the romfs root's link data alone (seconds instead of minutes): what a shader cache finished before the setup read it
+    lacks (launcher shaders.rs add_linkdata, tools/android/shaders/build_shaders.py)
 """
 import argparse, collections, hashlib, mmap, os, struct, sys, threading, zlib
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -246,6 +250,84 @@ def nso_image(d):
     return bytes(img)
 
 
+def linkdata(idx, d):
+    """The romfs root's link data (LI_<x>.IDX + LD_<x>.BIN), the game's other archive next to the RDB files: the index is u64
+    {offset, size, stored size, compressed} per entry; a compressed entry is u32 chunk size, u32 chunk count, u32 size, u32 stored
+    size per chunk, then from the next 0x80 boundary each chunk as u32 length + zlib stream (stored as is when it would not
+    shrink), every chunk 0x80-aligned. Yields (entry offset, data)."""
+    def up(x):
+        return (x + 0x7f) & ~0x7f
+    for i in range(len(idx) // 32):
+        o, size, _, packed = struct.unpack_from('<4Q', idx, i * 32)
+        if not size:
+            continue
+        if not packed:
+            yield o, bytes(d[o:o + size])
+            continue
+        try:
+            csize, n, total = struct.unpack_from('<3I', d, o)
+            p, out = up(o + 12 + 4 * n), []
+            for k in range(n):
+                ln, = struct.unpack_from('<I', d, p)
+                c = bytes(d[p + 4:p + 4 + ln])
+                if len(c) != ln:
+                    raise struct.error('chunk cut off by the end of the file')
+                # a chunk shorter than its own size is a zlib stream; one stored as is has its full size (its first byte can be 0x78)
+                out.append(zlib.decompress(c) if ln < min(csize, total - k * csize) else c)
+                p = up(p + 4 + ln)
+        except (struct.error, zlib.error):
+            continue   # a damaged or unknown entry costs only its own blocks, not the setup
+        yield o, b''.join(out)
+
+
+def check_linkdata():
+    """Self-check (--self-check): a zlib chunk, a stored chunk starting with 0x78, and two damaged entries that are skipped (past the
+    end, cut off by the end)."""
+    def entry(chunks, csize):
+        raw = b''.join(chunks)
+        head = struct.pack('<3I', csize, len(chunks), len(raw))
+        body = bytearray()
+        for c in chunks:
+            z = zlib.compress(c)
+            s = z if len(z) < len(c) else c
+            body += struct.pack('<I', len(s)) + s
+            body += b'\0' * (-len(body) % 0x80)
+        stored = head + b''.join(struct.pack('<I', 0) for _ in chunks)
+        return stored + b'\0' * (-len(stored) % 0x80) + bytes(body), raw
+    a, ra = entry([b'A' * 256, b'x' * 100], 256)              # compressible: two zlib streams
+    b, rb = entry([b'\x78' + os.urandom(63)], 64)             # incompressible, stored as is, starts like a zlib header
+    d = a + b'\0' * (-len(a) % 0x80)
+    ob = len(d)
+    d += b
+    idx = struct.pack('<4Q', 0, len(ra), len(a), 1) + struct.pack('<4Q', ob, len(rb), len(b), 1) + \
+        struct.pack('<4Q', len(d) + 4096, 64, 64, 1)          # past the end: skipped
+    c, rc = entry([os.urandom(64)], 64)                        # stored, then cut off by the end of the file: skipped
+    oc = len(d) + (-len(d) % 0x80)
+    d += b'\0' * (oc - len(d)) + c[:0x80 + 4 + 30]          # header block, length word, 30 of its 64 bytes
+    idx += struct.pack('<4Q', oc, len(rc), len(c), 1)
+    got = list(linkdata(idx, d))
+    assert got == [(0, ra), (ob, rb)], got
+    print('linkdata self-check: ok')
+
+
+def scan_linkdata(path, out, nn, layout):
+    """LD_<x>.BIN through its LI_<x>.IDX: the GLSLC outputs in its entries (the shaders the game builds its title, menus and
+    character pictures from: 479 blocks for 2.0.1, 239 of them in no RDB file, #964)."""
+    global OUT
+    OUT = out
+    low_priority()
+    name = os.path.basename(path)
+    with open(os.path.join(os.path.dirname(path), 'LI' + name[2:-4] + '.IDX'), 'rb') as f:
+        idx = f.read()
+    s = sink(out, nn, layout)
+    try:
+        with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+            return slim([(name, eo, 0, 0, 'link', go, si, stage_of(ctrl), ctrl, code, gb)
+                         for eo, data in linkdata(idx, d) for go, gb, secs in glslc_outputs(data) for si, ctrl, code in secs], s)
+    finally:
+        s.close()
+
+
 def scan_main(path, out, nn, layout):
     global OUT
     OUT = out
@@ -269,6 +351,7 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--layout', choices=('packs', 'files'), default='packs', help='how the blocks are written (see above)')
+    ap.add_argument('--linkdata-only', action='store_true', help="scan only the romfs root's link data (LD_<x>.BIN)")
     ap.add_argument('--progress', action='store_true', help='print "done: <file>", "scan: <done> <total>" and, while a file takes long, "running: <file> ..." lines')
     a = ap.parse_args()
     by_rel = {}   # path below motor_asset_re -> host path; the update's (--romfs) files win over the base game's
@@ -281,7 +364,15 @@ def main():
                     by_rel.setdefault(os.path.relpath(p, root).replace(os.sep, '/'), p)
     # (name for the progress lines, host path, function): the results are read in this order (it decides the outputs), but the
     # largest files are submitted first, so the scan doesn't end on a 2.4 GB file started late
-    tasks = [(k, by_rel[k], scan_file) for k in sorted(by_rel)] + ([('main', a.main, scan_main)] if a.main else [])
+    # the romfs root's link data: the update's LD_<x>.BIN when it has the pair, else the base game's (last, so the pack numbers of
+    # the files above stay as they were)
+    links = {}
+    for top in [a.romfs] + ([a.romfs_base] if a.romfs_base else []):
+        for f in sorted(os.listdir(top)):
+            if f.startswith('LD_') and f.endswith('.BIN') and os.path.isfile(os.path.join(top, 'LI' + f[2:-4] + '.IDX')):
+                links.setdefault(f, os.path.join(top, f))
+    tasks = [] if a.linkdata_only else [(k, by_rel[k], scan_file) for k in sorted(by_rel)] + ([('main', a.main, scan_main)] if a.main else [])
+    tasks += [(k, links[k], scan_linkdata) for k in sorted(links)]
     for sub in ('pack',) if a.layout == 'packs' else ('code', 'ctrl', 'glslc'):
         os.makedirs(os.path.join(a.out, sub), exist_ok=True)
     seen = {}
@@ -343,4 +434,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    check_linkdata() if sys.argv[1:] == ['--self-check'] else main()

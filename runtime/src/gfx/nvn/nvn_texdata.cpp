@@ -354,38 +354,27 @@ bool make_linear(const TexLayout& L, const std::vector<LevelGeom>& geo, const Fo
 uint32_t bc_decode_bytes(VkFormat bc) {
     switch (bc_decode_format(bc)) {
         case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: return 1;
-        case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_A1R5G5B5_UNORM_PACK16: return 2;
+        case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: return 2;
         case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
         default: return 4;
     }
 }
 
-// [gfx] bc_decode_small (default false; only where the GPU has no BC): smaller, lossy decode formats: BC1 UNORM without alpha ->
-// R5G6B5, BC1 UNORM with 1-bit alpha -> A1R5G5B5, BC6H UFLOAT -> B10G11R11 (half the memory of RGBA8 / RGBA16F). sRGB BC1 stays RGBA8
-// (no 16-bit sRGB format exists). Read once, so every caller of bc_decode_format agrees.
+// [gfx] bc_decode_small (default false; only where the GPU has no BC): BC6H UFLOAT decoded to B10G11R11 (half the memory of RGBA16F).
+// BC1 is not narrowed: games sample BC1 UNORM textures through sRGB texture views, and a 16-bit image (R5G6B5, A1R5G5B5) has no sRGB
+// partner, so those reads skipped the sRGB decode and the picture went pale on Mali. Read once, so every caller of bc_decode_format agrees.
 bool bc_decode_small() {
     static const bool on = config_get_bool("gfx", "bc_decode_small", false);
     return on;
 }
 
-// The 16 texels of one decoded block (RGBA8 at a pitch of 16 bytes per row, or RGBA16F at 32 for BC6H) packed in place into the small
-// format of bc_decode_format, at the small format's pitch (4 texels per row).
-void pack_small(VkFormat bc, uint8_t* blk) {
-    if (bc == VK_FORMAT_BC6H_UFLOAT_BLOCK) {   // half (unsigned) -> 11/11/10-bit floats: same exponent bias, mantissa cut
-        const uint16_t* in = reinterpret_cast<const uint16_t*>(blk);
-        uint32_t out[16];
-        for (int i = 0; i < 16; ++i)
-            out[i] = ((in[i * 4] >> 4) & 0x7FFu) | (((in[i * 4 + 1] >> 4) & 0x7FFu) << 11) | (((in[i * 4 + 2] >> 5) & 0x3FFu) << 22);
-        std::memcpy(blk, out, sizeof out);
-        return;
-    }
-    uint16_t out[16];
-    const bool alpha = bc == VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-    for (int i = 0; i < 16; ++i) {
-        const uint8_t* t = blk + i * 4;
-        out[i] = alpha ? static_cast<uint16_t>((t[3] >= 128 ? 0x8000u : 0u) | ((t[0] >> 3) << 10) | ((t[1] >> 3) << 5) | (t[2] >> 3))
-                       : static_cast<uint16_t>(((t[0] >> 3) << 11) | ((t[1] >> 2) << 5) | (t[2] >> 3));
-    }
+// The 16 texels of one decoded BC6H block (RGBA16F at a pitch of 32 bytes per row) packed in place into B10G11R11 (4 texels per row):
+// half (unsigned) -> 11/11/10-bit floats, same exponent bias, mantissa cut.
+void pack_small(uint8_t* blk) {
+    const uint16_t* in = reinterpret_cast<const uint16_t*>(blk);
+    uint32_t out[16];
+    for (int i = 0; i < 16; ++i)
+        out[i] = ((in[i * 4] >> 4) & 0x7FFu) | (((in[i * 4 + 1] >> 4) & 0x7FFu) << 11) | (((in[i * 4 + 2] >> 5) & 0x3FFu) << 22);
     std::memcpy(blk, out, sizeof out);
 }
 
@@ -395,8 +384,8 @@ void bc_decode_slice(VkFormat bc, const uint8_t* src, uint32_t bx, uint32_t by, 
     const uint32_t tb = bc_decode_bytes(bc), in_bytes = (bc <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK || bc == VK_FORMAT_BC4_UNORM_BLOCK ||
                                                          bc == VK_FORMAT_BC4_SNORM_BLOCK) ? 8 : 16;
     const VkFormat df = bc_decode_format(bc);
-    const bool small = df == VK_FORMAT_R5G6B5_UNORM_PACK16 || df == VK_FORMAT_A1R5G5B5_UNORM_PACK16 || df == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    const int pitch = static_cast<int>(4 * (small ? (tb == 2 ? 4 : 8) : tb));   // bcdec writes RGBA8 / RGBA16F rows; pack_small narrows them
+    const bool small = df == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    const int pitch = static_cast<int>(4 * (small ? 8 : tb));   // bcdec writes RGBA16F rows for BC6H; pack_small narrows them
     uint8_t blk[4 * 4 * 8];
     uint16_t rgb16[4 * 4 * 3];
     for (uint32_t y = 0; y < by; ++y)
@@ -422,7 +411,7 @@ void bc_decode_slice(VkFormat bc, const uint8_t* src, uint32_t bx, uint32_t by, 
                 }
                 default: bcdec_bc7(s, blk, pitch); break;
             }
-            if (small) pack_small(bc, blk);
+            if (small) pack_small(blk);
             const uint32_t cw = std::min(4u, w - x * 4), ch = std::min(4u, h - y * 4);
             for (uint32_t r = 0; r < ch; ++r)
                 std::memcpy(dst + ((static_cast<uint64_t>(y) * 4 + r) * w + x * 4) * tb, blk + r * (small ? 4 * tb : pitch), cw * tb);
@@ -433,8 +422,7 @@ void bc_decode_slice(VkFormat bc, const uint8_t* src, uint32_t bx, uint32_t by, 
 
 VkFormat bc_decode_format(VkFormat bc) {
     switch (bc) {
-        case VK_FORMAT_BC1_RGB_UNORM_BLOCK: return bc_decode_small() ? VK_FORMAT_R5G6B5_UNORM_PACK16 : VK_FORMAT_R8G8B8A8_UNORM;
-        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return bc_decode_small() ? VK_FORMAT_A1R5G5B5_UNORM_PACK16 : VK_FORMAT_R8G8B8A8_UNORM;
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
         case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK:
         case VK_FORMAT_BC7_UNORM_BLOCK: return VK_FORMAT_R8G8B8A8_UNORM;
         case VK_FORMAT_BC1_RGB_SRGB_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK:

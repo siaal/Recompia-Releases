@@ -6,7 +6,7 @@
 set(_pkp "${CMAKE_CURRENT_SOURCE_DIR}")
 set(_rt "${PROJECT_SOURCE_DIR}")
 set(NXRT_GAME_PKP_INCLUDES "${_rt}/include" "${_rt}/games" "${_pkp}" "${_rt}/src/gfx" "${_rt}/src/gfx/play")
-if(NXRT_TESTTOOLS)
+if(NXRT_TESTTOOLS OR NXRT_TEST_SCRIPTS)
     list(APPEND NXRT_GAME_PKP_INCLUDES "${_rt}/src/testtools")   # test/pkp_tt_probe.cpp
 endif()
 
@@ -20,8 +20,10 @@ target_compile_definitions(nxrt_game_pkp_data PRIVATE PKP_GAMEPLAY_DEFAULTS_CHEC
 target_compile_features(nxrt_game_pkp_data PUBLIC cxx_std_20)
 
 add_library(nxrt_game_pkp_core STATIC "${_pkp}/core/pkp_core.cpp")
-if(NXRT_TESTTOOLS)
-    target_sources(nxrt_game_pkp_core PRIVATE "${_pkp}/test/pkp_tt_probe.cpp")   # the test tooling's probes (registered in pkp_core.cpp)
+if(NXRT_TESTTOOLS OR NXRT_TEST_SCRIPTS)
+    # the test tooling's read-only state probes (registered in pkp_core.cpp); release packages build them for scripted runs (the
+    # optimized build's play-test waits until the player is in the world and outdoors)
+    target_sources(nxrt_game_pkp_core PRIVATE "${_pkp}/test/pkp_tt_probe.cpp")
 endif()
 target_link_libraries(nxrt_game_pkp_core PUBLIC nxrt_game_pkp_data nxrt)
 
@@ -31,6 +33,8 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop.cpp"
         "${_pkp}/core/pkp_coop_bag.cpp"
         "${_pkp}/core/pkp_coop_bags.cpp"
+        "${_pkp}/core/pkp_coop_bags_store.cpp"
+        "${_pkp}/core/pkp_coop_bags_credit.cpp"
         "${_pkp}/core/pkp_coop_catchup.cpp"
         "${_pkp}/core/pkp_coop_curtain.cpp"
         "${_pkp}/core/pkp_coop_events.cpp"
@@ -45,6 +49,7 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_tutorials.cpp"
         "${_pkp}/core/pkp_coop_hints.cpp"
         "${_pkp}/core/pkp_coop_purchases.cpp"
+        "${_pkp}/core/pkp_coop_purchase_world.cpp"
         "${_pkp}/core/pkp_coop_stock.cpp"
         "${_pkp}/core/pkp_coop_shop_rows.cpp"
         "${_pkp}/core/pkp_coop_pclock.cpp"
@@ -66,23 +71,33 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_wirelog.cpp"
         "${_pkp}/core/pkp_coop_digest.cpp"
         "${_pkp}/core/pkp_coop_records.cpp"
+        "${_pkp}/core/pkp_coop_levels.cpp"
+        "${_pkp}/core/pkp_coop_story_flags.cpp"
         "${_pkp}/core/pkp_coop_skits.cpp"
         "${_pkp}/core/pkp_coop_role.cpp"
+        "${_pkp}/core/pkp_coop_party.cpp"
+        "${_pkp}/core/pkp_coop_party_answers.cpp"
+        "${_pkp}/core/pkp_coop_party_bags.cpp"
         "${_pkp}/core/pkp_coop_jobs.cpp"
         "${_pkp}/core/pkp_coop_friendship.cpp"
         "${_pkp}/core/pkp_coop_challenges.cpp"
         "${_pkp}/core/pkp_coop_feed.cpp"
+        "${_pkp}/core/pkp_coop_behalf.cpp"
         "${_pkp}/core/pkp_coop_owner.cpp"
         "${_pkp}/core/pkp_coop_newcomer.cpp"
         "${_pkp}/core/pkp_coop_doors.cpp"
         "${_pkp}/core/pkp_coop_title.cpp"
         "${_pkp}/core/pkp_coop_takeout.cpp"
         "${_pkp}/core/pkp_coop_deposit.cpp"
+        "${_pkp}/core/pkp_coop_buildstart.cpp"
         "${_pkp}/core/pkp_coop_follow.cpp"
+        "${_pkp}/core/pkp_coop_carry.cpp"
+        "${_pkp}/core/pkp_coop_escort_marks.cpp"
         # the one shared save
         "${_pkp}/core/pkp_coop_saveset.cpp"
         "${_pkp}/core/pkp_coop_savecopy.cpp"
         "${_pkp}/core/pkp_coop_talkrec.cpp"
+        "${_pkp}/core/pkp_coop_stage.cpp"
         "${_pkp}/core/pkp_coop_drop.cpp"
         "${_pkp}/core/pkp_coop_quality.cpp"
         "${_pkp}/core/pkp_journal.cpp"
@@ -122,6 +137,7 @@ if(TARGET nxrt_gfx)
         "${_pkp}/render/pkp_wide_text.cpp"
         "${_pkp}/render/pkp_frame_rate.cpp"
         "${_pkp}/render/pkp_gfx_heap.cpp"
+        "${_pkp}/core/pkp_job_spin.cpp"
         "${_pkp}/render/pkp_quality.cpp"
         "${_pkp}/render/pkp_taa.cpp"
         "${_pkp}/render/pkp_shoulder_camera.cpp"

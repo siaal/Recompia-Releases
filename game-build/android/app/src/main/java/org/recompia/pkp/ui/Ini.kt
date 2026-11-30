@@ -11,6 +11,11 @@ import java.io.File
  */
 class Ini private constructor(private val lines: MutableList<String>, private val eol: String, private val finalEol: Boolean) {
 
+    /** Loaded from a file that exists but could not be read: [save] never writes it back (it would replace the file with this
+     *  near-empty ini: pkp.ini lost its [fs] paths that way, and the build failed). */
+    var unreadable = false
+        private set
+
     private fun find(section: String, key: String): Int? {
         val s = section.lowercase()
         val k = key.lowercase()
@@ -73,13 +78,24 @@ class Ini private constructor(private val lines: MutableList<String>, private va
 
     fun text(): String = lines.joinToString(eol) + if (finalEol && lines.isNotEmpty()) eol else ""
 
-    /** Written next to the file and renamed over it, so a crash never leaves half a file. */
+    /** Written next to the file under a name of its own (two saves at once never share one) and moved over it in one step, so a crash
+     *  or another save never leaves half a file. Not for an ini loaded from a file that could not be read ([unreadable]). */
     fun save(file: File) {
+        if (unreadable) {
+            android.util.Log.w(org.recompia.pkp.Paths.TAG, "${file.name} could not be read when it was loaded: it is not written back")
+            return
+        }
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text())
-        if (!tmp.renameTo(file)) {
-            file.writeText(text())
+        val tmp = File(file.parentFile, "${file.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(text())
+            try {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: Exception) {
+                if (!tmp.renameTo(file)) file.writeText(text())
+            }
+        } finally {
             tmp.delete()
         }
     }
@@ -99,8 +115,17 @@ class Ini private constructor(private val lines: MutableList<String>, private va
                 .map { it.removeSuffix("\r") }.toMutableList(), eol, text.endsWith("\n"))
         }
 
-        /** A missing or unreadable file is an empty ini (the runtime then uses its defaults). */
-        fun load(file: File): Ini = runCatching { parse(file.readText()) }.getOrElse { Ini(mutableListOf(), "\n", true) }
+        /** A missing file is an empty ini (the runtime then uses its defaults), and so is a file of 0 bytes. One that exists and cannot be
+         *  read, or reads nothing although it has bytes, is an empty ini marked [unreadable], which [save] refuses to write back. */
+        fun load(file: File): Ini {
+            if (!file.exists()) return Ini(mutableListOf(), "\n", true)
+            val text = runCatching { file.readText() }.getOrNull()
+            if (text == null || (text.isEmpty() && file.length() > 0)) return Ini(mutableListOf(), "\n", true).also { it.unreadable = true }
+            return parse(text)
+        }
+
+        /** [load] for an edit that is saved back: null for a file that could not be read. */
+        fun loadForEdit(file: File): Ini? = load(file).takeUnless { it.unreadable }
 
         private fun sectionName(line: String): String? {
             val t = line.trim()

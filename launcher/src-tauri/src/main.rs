@@ -7,6 +7,7 @@ mod branding;
 mod branding_cmds;
 mod child_lines;
 mod cloud_account;
+mod cloud_passkey;
 mod cloud_signin;
 mod cli;
 mod config;
@@ -189,6 +190,7 @@ fn main() {
             cloud_signin::cloud_signin_cancel,
             cloud_signin::cloud_sign_out,
             cloud_signin::cloud_account_page,
+            cloud_passkey::cloud_passkey_begin,
             open::open_licenses_dir,
             config::save_config,
             readiness::get_overview,
@@ -284,6 +286,7 @@ fn main() {
             zonith_cmds::zonith_status,
             zonith_cmds::zonith_download,
             zonith_cmds::zonith_cancel,
+            zonith_cmds::zonith_setup,
             zonith_cmds::zonith_play,
             zonith_cmds::zonith_open_dir,
             pad::pad_poll,

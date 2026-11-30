@@ -19,9 +19,17 @@
 //     for good.
 // The host's poll is opened for a stage the host has not been to yet, too: 0x580a98 refuses kind 1 when the target's bit in the
 // stages it may name (R + 0x98) is clear, and a gate's first trip leads to such an area. The bit is set for the call alone.
-// A No (or a player who does not answer) leaves everyone where they are: the move is cancelled.
+// A No leaves everyone where they are: the move is cancelled. A player who does not answer counts as yes (bug 7): the game keeps one
+// vote byte per player (status +0x19), 0 for a No and for no answer alike, and its result (0x582ae0, host) fails on any 0. So every
+// process votes yes for its own player through the game's setter (0x417bcc) once its vote phase begins (preset_yes); a No picked
+// in the poll's UI (0xf5f408) writes 0 over it. The vote phase ends on each player's countdown (0x2fbe78), never on the votes, so
+// the yes closes no poll early.
 // The host's own map travel is vanilla already (StartPoll(5), then the departure on a yes), and the Dream Island trips (0xbd5a0 from
 // 0x99ae98 / 0x99bea8) run as they are: neither reaches 0xbda20.
+// The group's followers are released when an agreed move is made (pkp_coop_follow.cpp), which is before the stage changes: at once
+// for a filed move, a passage's walk earlier for a gate, the departure event earlier for the host's map trip. From the release
+// the group is departing (moving()), until the trip record has run a stage change (its phase is below kRecordReady while one
+// runs) and is idle again, or until none began in kDepartWait (kPassageWait while a gate's passage is walked): called off.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_wire.h"
 #include "core/pkp_guest.h"
@@ -46,7 +54,8 @@ constexpr uint64_t kPollStages = 0x98;           // R (layout::kSaveRoot) + this
 constexpr uint64_t kTripRecord = 0x3bb600;       // game state: the trip record; +0 u32 its phase (a move is filed only at >= 5)
 constexpr uint64_t kPoll = 0x4d25b4;             // game state: the poll; +0 kind, +1 state, +2 requester, +3 target, +8 result
 constexpr uint8_t kKindArea = 1;                 // the poll kind of an area move
-constexpr uint8_t kStateResult = 3;              // +1: 1 ask, 2 vote, 3 result, 4 end
+constexpr uint8_t kStateVote = 2;                // +1: 1 ask, 2 vote, 3 result, 4 end
+constexpr uint8_t kStateResult = 3;
 constexpr uint8_t kMaxStage = 31;
 
 constexpr uint64_t kMoveByStage = 0xbd5a0;       // (rec, stage, w2, w3, w4, w5): the area move by stage
@@ -61,6 +70,18 @@ constexpr uint64_t kTriggerKey = 0x18;
 constexpr uint64_t kDoorGate = 0x118;            // the door: s8, its gate id (0..31)
 constexpr uint64_t kGateIndex = 0x7cc01c;        // (gate id) -> the destination index (table slot 401 row +3; 0xff for none)
 
+// A player's poll status (its replicated block at chara +0x5218), as 0x581af4 finds this process's own.
+constexpr uint64_t kPlayerManager = 0x3561928;   // *(main+this) +kOwnPlayer: this process's player actor
+constexpr uint64_t kOwnPlayer = 0x30;
+constexpr uint64_t kActorId = 0x27fe;            // actor + : u16 its actor id
+constexpr uint64_t kStatusOf = 0x417c48;         // (&u16 actor id) -> its status block, or the dummy main+kStatusDummy
+constexpr uint64_t kStatusDummy = 0x3567ab0;
+constexpr uint64_t kStatusKind = 0x15;           // status +: u8 the poll kind it is in
+constexpr uint64_t kStatusRequester = 0x16;      // u8 that poll's requester
+constexpr uint64_t kStatusPhase = 0x17;          // u8 its phase (2 vote; 0x2fbe78 sets 3 when its countdown ends)
+constexpr uint64_t kSetVote = 0x417bcc;          // (status, yes): +0x19 = yes in phase 2 of the running poll, sent as kind 0x21
+constexpr uint8_t kPhaseVote = 2;
+
 constexpr uint8_t kStateEnd = 4;
 constexpr uint32_t kRecordReady = 5;             // the trip record's phase from which a filer files (below it refuses silently)
 
@@ -68,6 +89,8 @@ constexpr double kPassedFor = 15.0;   // a passed poll lets its stage's move thr
 constexpr double kOpenWait = 2.0;     // the host's own poll did not open by then: the move it held is dropped
 constexpr double kAskAgain = 10.0;    // the same stage is not asked about again this soon (a step that tries every frame)
 constexpr double kGoWait = 5.0;       // a decided move waits this long for the trip record to be ready
+constexpr double kDepartWait = 30.0;  // a departure whose stage change did not begin by then was called off
+constexpr double kPassageWait = 60.0; // the same while a gate's passage is walked (4 to 16 s of walking, then its exit files the move)
 
 // A poll as last seen open (the struct is cleared once it ends, so its facts are kept while it runs). Its result is taken once, at
 // the result state (the host writes +8 before it sets the state, 0x582480); the move is made once the poll ended, as vanilla's
@@ -76,6 +99,7 @@ struct Seen {
     bool open = false;
     bool decided = false;
     bool yes = false;
+    bool preset = false;   // this player's yes was set for this poll (once: a later call would undo a No picked since)
     uint8_t state = 0;
     uint8_t requester = 0;
     uint8_t target = 0;
@@ -118,6 +142,9 @@ struct State {
     uint8_t asked_stage = 0;    // the stage this player last asked about, and when
     double asked_at = -1e9;
     uint8_t walk_stage = 0;     // the stage whose gate the host entered after a poll (or alone): its exit is the group's move
+    bool departing = false;     // the group's followers were released for a move whose stage change has not finished
+    bool changing = false;      // that stage change was seen running
+    double departing_since = 0.0;
     bool replaying = false;     // the hook's own call of the index move or the gate entry: let it run
 };
 State& st() {
@@ -146,8 +173,7 @@ uint8_t palette_flag() {
     return guest::ok(r + kPaletteFlag, 1) ? (guest::rd<uint8_t>(r + kPaletteFlag) >> 1) & 1 : 0;
 }
 
-// Scratch below the game thread's stack (free at the frame tick and inside a hook, where the game's frame is above it).
-uint64_t scratch(::Ctx* c) { return (c->x[31] - 0x100) & ~uint64_t{0xf}; }
+using guest::scratch;
 
 // The host opens the area poll in requester's name; the target goes by pointer (a u32 on the scratch stack, the stack pointer below
 // it). 0x580a98 names only a stage whose bit is set in R + kPollStages (0x5810b4: a clear bit refuses kind 1), which is the case for
@@ -195,11 +221,36 @@ uint8_t gate_stage(::Ctx* c, uint64_t trigger, uint32_t* index) {
     return stage <= kMaxStage ? stage : 0;
 }
 
+// The agreed move is being made: the group's followers leave now, and the group is departing until the stage change is over.
+void depart(::Ctx* c, State& s) {
+    follow::release_for_move(c);
+    s.departing = true;
+    s.changing = false;
+    s.departing_since = qpc::seconds();
+}
+
+// Ends the departure once its stage change has run, or when none began in time.
+void watch_departure(State& s, uint64_t gm) {
+    if (!s.departing) return;
+    if (guest::rd<uint32_t>(gm + kTripRecord) < kRecordReady) {
+        s.changing = true;
+        return;
+    }
+    const double waited = qpc::seconds() - s.departing_since;
+    if (!s.changing && waited <= (s.walk_stage ? kPassageWait : kDepartWait)) return;
+    if (!s.changing)
+        NXLOG_I(kTag, "Co-op travel: no stage change began %.0f s after the group's followers were released; the move was called off", waited);
+    s.departing = false;
+}
+
 // A poll that passed, once it ended: the host makes the move when vanilla does not make it by itself.
-void on_passed(State& s, const Seen& p) {
+void on_passed(::Ctx* c, State& s, const Seen& p) {
     if (!is_host()) return;
     if (p.requester == own_slot()) {
-        if (!s.held.on || s.held.stage != p.target) return;   // the host's own map trip or script poll: vanilla moves
+        if (!s.held.on || s.held.stage != p.target) {   // the host's own map trip or script poll: vanilla moves
+            depart(c, s);
+            return;
+        }
         s.go = Go{true, s.held, p.requester, qpc::seconds()};
         s.held = Held{};
         return;
@@ -229,6 +280,7 @@ void make_move(::Ctx* c, State& s, uint64_t gm) {
             return;
         }
         s.walk_stage = g.what.stage;
+        depart(c, s);
         s.replaying = true;
         guest::call(c, base() + kGateEntry, g.what.trigger, 0, 0, 0, 0, scratch(c));
         s.replaying = false;
@@ -244,6 +296,7 @@ void make_move(::Ctx* c, State& s, uint64_t gm) {
     }
     const Go g = s.go;
     s.go = Go{};
+    depart(c, s);
     if (g.what.kind == Kind::Index) {
         s.replaying = true;
         guest::call(c, base() + kMoveByIndex, gm + kTripRecord, g.what.index, g.what.w2, 0, 0, scratch(c));
@@ -253,6 +306,26 @@ void make_move(::Ctx* c, State& s, uint64_t gm) {
     }
     NXLOG_I(kTag, "Co-op travel: the group said yes to player %u's move; the host takes everyone to stage %u (%s, record phase now %u)",
             g.requester, g.what.stage, g.what.kind == Kind::Index ? "by index" : "by stage", guest::rd<uint32_t>(gm + kTripRecord));
+}
+
+// This player's yes for the area poll another player asked for, set once its own status is in the vote phase of that poll (0x581af4
+// writes the phase after the prompt 0xa891f8 opens, and 0x417bcc votes only in that phase): true once set. The game's setter
+// replicates it like a vote picked in the UI, so the host's result reads it as this player's answer unless a No replaces it. The
+// requester's own yes is the game's (0x582ae0 counts the requester as yes).
+bool preset_yes(::Ctx* c, uint8_t requester) {
+    const uint64_t pm = guest::rd<uint64_t>(base() + kPlayerManager);
+    if (!guest::ok(pm + kOwnPlayer, 8)) return false;
+    const uint64_t player = guest::rd<uint64_t>(pm + kOwnPlayer);
+    if (!guest::ok(player + kActorId, 2)) return false;
+    const uint64_t sp = scratch(c);
+    guest::wr<uint16_t>(sp + 0x10, guest::rd<uint16_t>(player + kActorId));
+    const uint64_t status = guest::call(c, base() + kStatusOf, sp + 0x10, 0, 0, 0, 0, sp);
+    if (status == base() + kStatusDummy || !guest::ok(status + kStatusPhase, 1)) return false;
+    if (guest::rd<uint8_t>(status + kStatusKind) != kKindArea || guest::rd<uint8_t>(status + kStatusRequester) != requester ||
+        guest::rd<uint8_t>(status + kStatusPhase) != kPhaseVote)
+        return false;
+    guest::call(c, base() + kSetVote, status, 1, 0, 0, 0, sp);
+    return true;
 }
 
 // A move this player wants to make that needs the group's poll first: false when one runs already (held, decided or open).
@@ -365,6 +438,11 @@ void tick(::Ctx* c) {
         s.seen.requester = guest::rd<uint8_t>(gm + kPoll + 2);
         s.seen.target = guest::rd<uint8_t>(gm + kPoll + 3);
         if (s.held.on && s.seen.requester == own_slot() && s.seen.target == s.held.stage) s.held.opened = true;
+        if (state == kStateVote && !s.seen.preset && s.seen.requester != own_slot() && preset_yes(c, s.seen.requester)) {
+            s.seen.preset = true;
+            NXLOG_I(kTag, "Co-op travel: this player's vote on player %u's move to stage %u starts as yes (a No in the poll replaces it)",
+                    s.seen.requester, s.seen.target);
+        }
         if (state >= kStateResult && !s.seen.decided) {
             s.seen.decided = true;
             s.seen.yes = guest::rd<uint8_t>(gm + kPoll + 8) == 1 && s.seen.target && s.seen.target <= kMaxStage;
@@ -380,9 +458,9 @@ void tick(::Ctx* c) {
     }
     if (s.seen.open && (!area || state >= kStateEnd)) {
         // Ended (or replaced): a yes is carried out now; a poll whose result was not seen leaves a held move off.
-        if (s.seen.decided && s.seen.yes) on_passed(s, s.seen);
+        if (s.seen.decided && s.seen.yes) on_passed(c, s, s.seen);
         else if (!s.seen.decided && s.held.on && s.seen.requester == own_slot()) s.held = Held{};
-        s.seen = area ? Seen{true, true, false, state, s.seen.requester, s.seen.target} : Seen{};   // a lingering end is not re-run
+        s.seen = area ? Seen{true, true, false, true, state, s.seen.requester, s.seen.target} : Seen{};   // a lingering end is not re-run
     }
     if (s.held.on && !s.held.opened && qpc::seconds() - s.held.since > kOpenWait) {
         NXLOG_W(kTag, "Co-op travel: the poll for the host's %s to stage %u did not open; %s", s.held.kind == Kind::Gate ? "gate" : "move",
@@ -390,7 +468,14 @@ void tick(::Ctx* c) {
         s.held = Held{};
     }
     if (s.walk_stage && current_stage(gm) == s.walk_stage) s.walk_stage = 0;   // arrived: the walk is over
+    watch_departure(s, gm);
     make_move(c, s, gm);
+}
+
+bool moving() {
+    if (st().departing) return true;
+    const uint64_t gm = game_state();
+    return gm && guest::rd<uint32_t>(gm + kTripRecord) < kRecordReady;
 }
 
 void reset() { st() = State{}; }

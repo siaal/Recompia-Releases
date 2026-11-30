@@ -4,6 +4,7 @@
 // GPU with its driver, PCIe link (current and maximum generation and width), resizable BAR and video memory. Nothing that identifies the
 // player: no computer or user name, serial number, MAC address or path.
 #pragma once
+#include <cstdint>
 #include <string>
 
 #include "nxrt/perf_report.h"
@@ -21,5 +22,9 @@ struct GpuLoad {
     int mhz = 0, max_mhz = 0;
 };
 bool perf_gpu_load(GpuLoad* out);
+
+// The memory the system can still give without swapping, in bytes: MemAvailable of /proc/meminfo on Linux and Android, ullAvailPhys on
+// Windows; 0 where neither is readable. Reads the source on every call.
+uint64_t perf_mem_available();
 
 }  // namespace nxrt::diag

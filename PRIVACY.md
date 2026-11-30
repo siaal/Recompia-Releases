@@ -23,10 +23,11 @@ Questions about privacy: legal.recompia@gmail.com
 |---|---|---|---|
 | Update check | GitHub | Every launcher start, and the Check for updates button | Cannot be disabled in the launcher; block the launcher in your firewall |
 | Update download | GitHub | Only when you press Update | Do not press it |
+| Android app update check | GitHub | When the app opens, at most every 6 hours, and the Check now button | Settings > Updates, Check for updates automatically |
 | Link Play, same network | Other PCs on your network | Only when you host or visit in the game | Link Play page, Same network off; or Off |
 | Link Play, internet | The public relay (the Recompia maintainers) | Only after you pick Internet on the Link Play page and host or visit | Pick Same network or Off on the Link Play page |
 | Public IP lookup | ipify, icanhazip | Only for an internet host with an own relay or address | Do not use that option |
-| Online presence | api.recompia.com (the Recompia maintainers) | Off by default; asked once | Home chip, Settings > Game, or the game's Online tab |
+| Online presence | Nobody at present: paused, nothing is sent | Off by default; asked once | Home chip, Settings > Game, or the game's Online tab |
 | Mod list and mod downloads | The mod hub (a third party) | When you open the Mods or Achievements page, or the launcher installs Community Achievements | Do not open those pages (see below for the one automatic install) |
 | Community Achievements | The Community Achievements service (a third party) | On by default once the mod is installed | Unlock sharing on the Mods page, then switch it off |
 | DLSS download | NVIDIA's GitHub repository | Only when you press the download button (Windows) | Do not press it |
@@ -47,6 +48,10 @@ Questions about privacy: legal.recompia@gmail.com
 - Kept: GitHub's own logs are governed by GitHub's privacy statement. The launcher keeps the last release list on your PC.
 - Turn it off: the launcher has no switch for the start-up check. You can block it in your firewall; the launcher then works without
   update information.
+- Android app: when it opens, at most every 6 hours, the app asks `api.github.com` for the same list with `Recompia-Android` and its
+  version as the user agent, and keeps the release it offers in its own storage (`update/Releases.kt`). Pressing Update downloads the
+  APK and SHA256SUMS.txt from the release page and checks the APK before Android installs it (`update/Updater.kt`). Turn the check
+  off in **Settings > Updates** (Check for updates automatically); Check now still asks when you press it.
 
 ## Link Play (playing together)
 
@@ -104,7 +109,11 @@ so they see your IP address, and you see theirs. The launcher can show you your 
 - Who runs it: ipify and icanhazip (third parties). Kept in the launcher for the rest of the run, then dropped.
 - Turn it off: do not use that option.
 
-## Online presence (api.recompia.com)
+## Online presence (paused)
+
+**Paused:** the project runs no presence server at present, and the launcher sends nothing, whatever the switch says. Launchers
+before this change send to `api.recompia.com`, a name the project no longer holds: switch presence off there, or update. What follows
+describes presence as it was and as it will be when it returns.
 
 - What it is for: a "players online" list on the project's website.
 - When: off by default. The first time you press Play with a new launcher it asks once, and No is the default answer. You can switch it

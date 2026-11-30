@@ -2,7 +2,7 @@
 //! Starts pkp.exe, watches it, and reports how it ended.
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
@@ -262,12 +262,24 @@ fn game_command(exe: &Path, dir: &Path, clock: Option<ClockOverride>, without_mo
         }
     }
     coop_launch::apply(&mut cmd, coop);
+    if let Some(t) = shader_translator(dir) {
+        cmd.env("NXRT_NVN_TRANSLATOR", t);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no stray console if pkp.exe is a console build
     }
     cmd
+}
+
+/// The release's shader translator for the runtime's `[nvn] translator` (a block missing from the shader cache is translated when
+/// it is first used): the Windows translator, or the Linux and macOS builds' own.
+fn shader_translator(dir: &Path) -> Option<PathBuf> {
+    [crate::paths::exe_dir().join("tools"), crate::host::tools_dir_for(dir)]
+        .iter()
+        .map(|t| crate::shaders::harness_exe(t))
+        .find(|p| p.is_file())
 }
 
 /// One start without mods: the runtime's `[mods] off` through its environment override (runtime/docs/CONFIG.md), so pkp.ini and

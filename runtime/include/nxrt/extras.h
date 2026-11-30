@@ -45,6 +45,11 @@ inline UpscaleMode upscale_mode_enabled(UpscaleMode m) {
 // The mode can run here: Off and the spatial ones always; FSR 3 when the FidelityFX API is found (temporal_ffx_available: built in on Linux, its DLLs on Windows);
 // DLSS / DLAA when the Streamline DLLs are found (the GPU check runs when the renderer starts them). The settings rows list these.
 bool upscale_mode_available(UpscaleMode m);
+// A phone on the low-memory profile (the app sets [gfx] present_scale below 100 there): SGSR 2 is not offered and a stored sgsr2 runs as Off.
+bool low_memory_phone();
+// [gfx] small_targets (default on): on that profile the swapchain stays at the screen's size, so the 2D ([gfx] ui_native) is sharp while
+// the 3D targets keep the profile's smaller size ([gfx] present_scale caps them).
+bool small_targets();
 // Temporal quality preset: the input scale per side (native 1, quality 1/1.5, balanced 1/1.7, performance 1/2, ultra performance 1/3); Custom
 // keeps scene_scale. The scale only takes effect where the game renders the scene below its output (scene_scale); otherwise the temporal
 // upscalers run at the input size (native anti-aliasing).
@@ -150,6 +155,7 @@ enum class OutputKind : uint8_t { Sdr8 = 0, Hdr10, ScRgb };
 const char* output_kind_name(OutputKind k);
 
 struct HdrState {
+    HdrMode mode = HdrMode::Off;      // mode selected when the renderer was created
     bool scene_hdr = false;          // the game runs the HDR scene pipeline: float window / post targets, patched tone-map shader and curve
     OutputKind output = OutputKind::Sdr8;   // what the swapchain carries
     float paper_white_nits = 203;
@@ -174,6 +180,11 @@ inline bool hdr_scene_active() { return hdr_state().scene_hdr; }
 // Recomputes paper white, peak and the peak ratio from settings() and the display numbers kept in the state (after a live settings change).
 // The swapchain's output kind and scene_hdr never change here (they are decided when the renderer is created).
 void hdr_refresh_levels();
+void hdr_preview_levels(const HdrSettings& settings);
+bool hdr_controls_available();
+int hdr_reported_peak_nits();
+int hdr_auto_peak_nits(float reported);
+int hdr_peak_limit_nits();
 
 // The game's declarations (HdrMode::Native). Thread-safe; each call refreshes the levels and the swapchain metadata, and logs the native decision once.
 void hdr_note_layer_luminance(bool extended, unsigned min_nits, unsigned max_nits);
@@ -182,6 +193,6 @@ void hdr_note_window_hdr(int color_space, const float* display, const float* con
 bool hdr_mode_native();
 
 // Resolves the numbers the settings leave at 0 ("auto") against what the display reports.
-void hdr_resolve_levels(const HdrSettings& s, bool display_hdr, float display_peak_nits, float display_sdr_white_nits, float* paper, float* peak);
+void hdr_resolve_levels(const HdrSettings& s, bool display_hdr, float display_peak_nits, float display_sdr_white_nits, float* paper, float* peak, float native_standard_nits = 0);
 
 }  // namespace nxrt::extras

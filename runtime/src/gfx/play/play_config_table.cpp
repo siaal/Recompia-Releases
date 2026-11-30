@@ -28,6 +28,7 @@ constexpr const char* kWindowModeWords[] = {"windowed", "borderless", "exclusive
 constexpr const char* kRenderModeWords[] = {"console", "window"};
 constexpr const char* kAstcWords[] = {"fast", "high", "uncompressed"};
 constexpr const char* kUniformSnapshotWords[] = {"auto", "on", "off"};
+constexpr const char* kShadowHalfWords[] = {"auto", "on", "off"};
 constexpr const char* kFpsSnapWords[] = {"auto", "true", "false"};
 constexpr const char* kPicturePresetWords[] = {"neutral", "vivid"};
 constexpr int kAnisotropyValues[] = {0, 2, 4, 8, 16};
@@ -283,7 +284,7 @@ const SettingDef kTable[] = {
      .doc = "Exclusive falls back to borderless when the display refuses it. Alt+Enter and the F1 page switch modes while playing."},
     {ROW("display", "vsync", Bool), FLAG(display.vsync), .doc = "0: no forced vsync (immediate or mailbox presents, VRR friendly) with the frame limit."},
     {ROW("display", "fps_limit", Int), WHOLE(display.fps_cap), .lo = 0, .hi = 1000, .auto_word = "auto", .auto_at = -1, .renamed_from = "fps_cap",
-     .doc = "Frame limit: 0 = unlimited, auto = the display's refresh rate. With vsync on, a limit applies only below the refresh rate."},
+     .doc = "Frame limit: 0 = unlimited, auto = the display's refresh rate. The game's factory value is 60, its console rate. With vsync on, a limit applies only below the refresh rate."},
     {ROW("display", "fps_snap", Custom), CUSTOM(read_fps_snap, write_fps_snap), .words = kFpsSnapWords, .syntax = "choice",
      .nxrt_key = "display.fps_snap",
      .doc = "With vsync on, a frame limit below the refresh rate snaps to a divisor of it. auto: on a detected Steam Deck only."},
@@ -323,6 +324,9 @@ const SettingDef kTable[] = {
      .doc = "Build the pipelines recorded by earlier runs ahead of the draws. Next start."},
     {ROW("display", "uniform_snapshot", Choice), TEXT(display.uniform_snapshot), .words = kUniformSnapshotWords, .nxrt_key = "nvn.uniform_snapshot",
      .doc = "Shader constants read from video memory: auto (discrete GPUs with under 7 GiB of video memory or without resizable BAR), on or off. Next start."},
+    {ROW("display", "shadow_half", Choice), TEXT(display.shadow_half), .words = kShadowHalfWords, .nxrt_key = "gfx.shadow_half",
+     .doc = "Far shadows every other frame: the far shadow cascade is redrawn every other frame while it and the camera stand still "
+            "(a far shadow can be a frame late); auto (phones), on or off. Next start."},
     {ROW("display", "astc_quality", Choice), TEXT(display.astc_quality), .words = kAstcWords, .nxrt_key = "gfx.astc_quality",
      .doc = "ASTC texture quality on this GPU (uncompressed: RGBA8, lots of video memory). Next start."},
     {ROW("display", "monitor", Int), WHOLE(display.monitor), .lo = 0, .hi = 32, .auto_word = "auto", .auto_at = 0,
@@ -338,7 +342,7 @@ const SettingDef kTable[] = {
     {ROW("hdr", "format", Choice), ENUM(extras.hdr.format, extras::HdrFormat), .words = kHdrFormatWords, .nxrt_key = "hdr.format",
      .doc = "Swapchain format (auto: HDR10 when offered, else scRGB)."},
     {ROW("hdr", "peak_nits", Real), REAL(extras.hdr.peak_nits), .lo = 200.0, .hi = 10000.0, .ranged = true, .zero_ok = true, .exact = true,
-     .nxrt_key = "hdr.peak_nits", .doc = "0 = the display's reported peak."},
+     .nxrt_key = "hdr.peak_nits", .doc = "0 = automatic peak (Android: twice the reported peak, capped at 4000 nits)."},
     {ROW("hdr", "paper_white_nits", Real), REAL(extras.hdr.paper_white_nits), .lo = 80.0, .hi = 500.0, .ranged = true, .zero_ok = true,
      .exact = true, .nxrt_key = "hdr.paper_white_nits", .doc = "0 = Windows' SDR content brightness."},
     {ROW("hdr", "highlight_boost", Real), REAL(extras.hdr.highlight_boost), .lo = 0.0, .hi = 2.0, .ranged = true, .exact = true,

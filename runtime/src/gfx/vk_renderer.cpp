@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "nxrt/config.h"
+#include "nxrt/extras.h"
 #include "nxrt/frame_limiter.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gfx.h"
@@ -23,7 +24,9 @@
 #include "nxrt/platform.h"
 #include "nxrt/present_timing.h"
 #include "nxrt/text.h"
+#include "extras/gpu_keepalive.h"
 #include "extras/hdr_capture.h"
+#include "nxrt/platform_facts.h"
 #include "extras/hdr_math.h"
 #include "extras/win_display.h"
 #include "vk_gauges.h"
@@ -166,6 +169,7 @@ struct Renderer::Impl {
     VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     uint32_t format_serial = 0;
     std::unique_ptr<extras::LowLatency> latency;
+    std::unique_ptr<extras::GpuKeepAlive> keepalive;          // [gfx] gpu_keepalive (null when off)
     VkExtent2D extent = {0, 0};
     uint32_t headless_w = 0, headless_h = 0;
     struct Target {
@@ -390,19 +394,22 @@ struct Renderer::Impl {
         const extras::HdrState hs = extras::hdr_state();
         md_serial = hs.metadata_serial;
         if (headless || !swapchain || kind == extras::OutputKind::Sdr8 || !dev->features().hdr_metadata) return;
-        const bool native = extras::settings().hdr.mode == extras::HdrMode::Native;
+        const bool native = hs.mode == extras::HdrMode::Native;
         VkHdrMetadataEXT md = {VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
         md.displayPrimaryRed = {0.708f, 0.292f};       // BT.2020
         md.displayPrimaryGreen = {0.170f, 0.797f};
         md.displayPrimaryBlue = {0.131f, 0.046f};
         md.whitePoint = {0.3127f, 0.3290f};
         md.maxLuminance = hs.peak_nits;
-        md.minLuminance = 0.0f;
         md.maxContentLightLevel = hs.peak_nits;
-        md.maxFrameAverageLightLevel = std::max(hs.paper_white_nits, hs.peak_nits * 0.25f);
+        if constexpr (!facts::kOnAndroid) {
+            md.maxFrameAverageLightLevel = std::max(hs.paper_white_nits, hs.peak_nits * 0.25f);
+        }
         if (native) {
-            const float cll = hs.game_max_cll > 0 ? hs.game_max_cll : hs.game_extended_nits;
-            if (cll > 0) md.maxContentLightLevel = std::min(std::max(cll, hs.paper_white_nits), hs.peak_nits);
+            if constexpr (!facts::kOnAndroid) {
+                const float cll = hs.game_max_cll > 0 ? hs.game_max_cll : hs.game_extended_nits;
+                if (cll > 0) md.maxContentLightLevel = std::min(std::max(cll, hs.paper_white_nits), hs.peak_nits);
+            }
             if (hs.game_max_fall > 0) md.maxFrameAverageLightLevel = std::min(hs.game_max_fall, md.maxContentLightLevel);
             else md.maxFrameAverageLightLevel = std::min(md.maxFrameAverageLightLevel, md.maxContentLightLevel);
         }
@@ -422,9 +429,10 @@ struct Renderer::Impl {
         hs.game_max_fall = prev.game_max_fall;
         hs.game_display_max_nits = prev.game_display_max_nits;
         hs.metadata_serial = prev.metadata_serial + 1;
-        const bool forced = es.hdr.mode == extras::HdrMode::On || es.hdr.mode == extras::HdrMode::Native;   // Native: the game's HDR TV path, forced like On
+        hs.mode = headless || extras::hdr_controls_available() ? es.hdr.mode : extras::HdrMode::Off;
+        const bool forced = hs.mode == extras::HdrMode::On || hs.mode == extras::HdrMode::Native;   // Native: the game's HDR TV path, forced like On
         wanted = extras::OutputKind::Sdr8;
-        if (es.hdr.mode != extras::HdrMode::Off) {
+        if (hs.mode != extras::HdrMode::Off) {
             bool o10 = false, osc = false;
             extras::DisplayHdrInfo di;
             if (headless) {
@@ -443,7 +451,7 @@ struct Renderer::Impl {
                 NXLOG_I(kTag, "HDR: surface offers HDR10 %s, scRGB %s; display %s: hdr %s, peak %.0f nits, SDR white %.0f nits (%s)", o10 ? "yes" : "no", osc ? "yes" : "no",
                         di.monitor, di.hdr_enabled ? "on" : "off", di.max_nits, di.sdr_white_nits, di.how);
             }
-            if (!headless && es.hdr.mode == extras::HdrMode::Auto && !(di.valid && di.hdr_enabled)) {
+            if (!headless && hs.mode == extras::HdrMode::Auto && !(di.valid && di.hdr_enabled)) {
                 // the NVIDIA driver on Windows and Mesa on Wayland list HDR10 and scRGB surface formats whether or not HDR is on for the monitor, so
                 // "auto" needs the system's own answer
                 if (o10 || osc) NXLOG_I(kTag, "HDR: the surface lists HDR formats but the system does not report HDR on for this monitor (%s): SDR output (set [hdr] mode = on to force HDR)", di.how);
@@ -457,16 +465,14 @@ struct Renderer::Impl {
             hs.display_hdr = di.hdr_enabled;
             hs.display_peak_nits = di.valid ? di.max_nits : 0.0f;
             hs.display_sdr_white_nits = di.valid ? di.sdr_white_nits : 80.0f;
-            extras::hdr_resolve_levels(es.hdr, di.valid && di.hdr_enabled, di.valid ? di.max_nits : 0.0f, di.sdr_white_nits, &hs.paper_white_nits, &hs.peak_nits);
-            if (es.hdr.mode == extras::HdrMode::Native && es.hdr.paper_white_nits <= 0 && hs.game_standard_nits >= 80.0f) {
-                hs.paper_white_nits = std::clamp(hs.game_standard_nits, 80.0f, 500.0f);
-                hs.peak_nits = std::max(hs.peak_nits, hs.paper_white_nits);
-            }
+            extras::hdr_resolve_levels(es.hdr, hs.display_hdr, hs.display_peak_nits, hs.display_sdr_white_nits,
+                                       &hs.paper_white_nits, &hs.peak_nits,
+                                       hs.mode == extras::HdrMode::Native ? hs.game_standard_nits : 0.0f);
             hs.peak_ratio = wanted == extras::OutputKind::Sdr8 ? 1.0f : extras::peak_ratio(hs.peak_nits, hs.paper_white_nits, static_cast<float>(es.hdr.highlight_boost));
         }
         hs.output = extras::OutputKind::Sdr8;     // the swapchain sets the real one
         extras::hdr_set_state(hs);
-        NXLOG_I(kTag, "HDR: mode %d, scene %s, wanted output %s, paper white %.0f nits, peak %.0f nits, peak ratio %.2f", static_cast<int>(es.hdr.mode), hs.scene_hdr ? "HDR" : "SDR",
+        NXLOG_I(kTag, "HDR: mode %d, scene %s, wanted output %s, paper white %.0f nits, peak %.0f nits, peak ratio %.2f", static_cast<int>(hs.mode), hs.scene_hdr ? "HDR" : "SDR",
                 extras::output_kind_name(wanted), hs.paper_white_nits, hs.peak_nits, hs.peak_ratio);
     }
 
@@ -599,7 +605,9 @@ struct Renderer::Impl {
         // below its own (minImageExtent < currentExtent: Android, whose compositor scales the buffer to the window in hardware), so the
         // output passes and the overlay draw fewer pixels; the game's render scale is separate. Surfaces whose extent is fixed (desktop
         // window systems report min = max = current) keep their size. Overlay mouse positions follow (overlay.cpp handle_event).
-        static const uint32_t present_pct = static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "present_scale", 100), 25, 100));
+        // With [gfx] small_targets (extras::small_targets) the low-memory profile's smaller size is for the 3D targets only.
+        static const uint32_t present_pct = extras::small_targets() ? 100u
+            : static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "present_scale", 100), 25, 100));
         // Not on a taller-than-wide surface of a landscape-only window (the activity turning at start): images of another size than the
         // surface then kept the Android window portrait until the next rotation; the full size is used and the next swapchain,
         // once the surface is landscape, is scaled.
@@ -792,6 +800,7 @@ std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc
     s.decide_output();
     s.latency = std::make_unique<extras::LowLatency>(dev);
     extras::lowlat_set(s.latency.get());
+    if (!s.headless) s.keepalive = extras::GpuKeepAlive::create(dev);
     if (!s.create_slots()) {
         if (error) *error = "could not create the frame slots";
         return nullptr;
@@ -1113,6 +1122,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
             if (pw_wait) s.pw_push(swapchain, present_id, pt_frame);
         }
         if (!s.headless && s.latency) s.latency->present_end();
+        if (s.keepalive) s.keepalive->note_present();
     };
     if (s.submit_queue) {
         if (prefix) prefix->queued = true;

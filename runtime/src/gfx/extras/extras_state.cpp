@@ -9,10 +9,13 @@
 #include <mutex>
 
 #include "nxrt/config.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
+#include "nxrt/platform_facts.h"
 #include "nxrt/text.h"
 #include "extras/hdr_math.h"
 #include "extras/temporal.h"
+#include "extras/win_display.h"
 
 namespace nxrt::extras {
 namespace {
@@ -36,7 +39,24 @@ std::atomic<bool> g_pic_active{false};
 std::atomic<uint32_t> g_seq{0};
 HdrState g_state;
 
+// The modes this build has (upscale_mode_enabled), and on a low-memory phone no SGSR 2: there it showed its first frame and then fell
+// back to no upscaling every frame, a known fault not yet found; the game layer turns SGSR on in its place (pkp_render_size.cpp).
+UpscaleMode upscale_mode_here(UpscaleMode m) {
+    m = upscale_mode_enabled(m);
+    if (m != UpscaleMode::Sgsr2 || !low_memory_phone()) return m;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) NXLOG_I("extras", "upscale: SGSR 2 is not offered on the low-memory phone profile, so it runs as Off here (SGSR in its place)");
+    return UpscaleMode::Off;
+}
+
 }  // namespace
+
+bool low_memory_phone() { return host_is_phone() && config_get_int("gfx", "present_scale", 100) < 100; }
+
+bool small_targets() {
+    static const bool on = low_memory_phone() && config_get_bool("gfx", "small_targets", true);
+    return on;
+}
 
 const char* output_kind_name(OutputKind k) {
     switch (k) {
@@ -61,7 +81,7 @@ Settings settings_from_config() {
 
     const std::string um = lower(config_get_str("upscale", "mode", "off"));
     s.upscale.mode = um == "fsr1" || um == "spatial" ? UpscaleMode::Fsr1 : um == "fsr3" ? UpscaleMode::Fsr3 : um == "dlss" ? UpscaleMode::Dlss : um == "xess" ? UpscaleMode::Xess : um == "nis" ? UpscaleMode::Nis : um == "dlaa" ? UpscaleMode::Dlaa : um == "nearest" ? UpscaleMode::Nearest : um == "sgsr2" ? UpscaleMode::Sgsr2 : UpscaleMode::Off;
-    s.upscale.mode = upscale_mode_enabled(s.upscale.mode);
+    s.upscale.mode = upscale_mode_here(s.upscale.mode);
     const std::string uq = lower(config_get_str("upscale", "quality", "quality"));
     s.upscale.quality = uq == "native" || uq == "nativeaa" || uq == "aa" ? UpscaleQuality::Native : uq == "balanced" ? UpscaleQuality::Balanced
                       : uq == "performance" ? UpscaleQuality::Performance : uq == "ultra_performance" || uq == "ultraperformance" ? UpscaleQuality::UltraPerformance
@@ -115,7 +135,7 @@ void set_scene_scale_live(int pct) { g_scene_scale.store(std::clamp(pct, 25, 100
 
 void set_settings(const Settings& in) {
     Settings s = in;
-    s.upscale.mode = upscale_mode_enabled(s.upscale.mode);
+    s.upscale.mode = upscale_mode_here(s.upscale.mode);
     std::lock_guard<std::mutex> lk(g_mu);
     g_settings = s;
     g_settings_set = true;
@@ -252,21 +272,42 @@ void hdr_set_state(const HdrState& s) {
     g_seq.store(a + 2, std::memory_order_release);
 }
 
-void hdr_refresh_levels() {
+bool hdr_controls_available() {
+    if constexpr (facts::kOnAndroid) {
+        DisplayHdrInfo display{};
+        return query_display_hdr(nullptr, &display) && display.hdr_enabled;
+    }
+    return true;
+}
+
+int hdr_reported_peak_nits() {
+    if constexpr (facts::kOnAndroid) {
+        DisplayHdrInfo display{};
+        if (query_display_hdr(nullptr, &display)) return static_cast<int>(display.max_nits);
+    }
+    return 0;
+}
+
+int hdr_auto_peak_nits(float reported) {
+    return static_cast<int>(std::min((reported >= 200.0f ? reported : 1000.0f) * 2.0f, static_cast<float>(hdr_peak_limit_nits())));
+}
+
+int hdr_peak_limit_nits() { return facts::kOnAndroid ? 4000 : 10000; }
+
+void hdr_preview_levels(const HdrSettings& hdr) {
     HdrState hs = hdr_state();
     if (!hs.scene_hdr) return;
-    const Settings es = settings();
-    hdr_resolve_levels(es.hdr, hs.display_hdr, hs.display_peak_nits, hs.display_sdr_white_nits, &hs.paper_white_nits, &hs.peak_nits);
-    if (es.hdr.mode == HdrMode::Native && es.hdr.paper_white_nits <= 0 && hs.game_standard_nits >= 80.0f) {
-        // the game's SDR-graded range is what a Switch 2 shows at the TV's paper white; [hdr] paper_white_nits, when set, still wins
-        hs.paper_white_nits = std::clamp(hs.game_standard_nits, 80.0f, 500.0f);
-        hs.peak_nits = std::max(hs.peak_nits, hs.paper_white_nits);
-    }
-    hs.peak_ratio = hs.output == OutputKind::Sdr8 ? 1.0f : peak_ratio(hs.peak_nits, hs.paper_white_nits, static_cast<float>(es.hdr.highlight_boost));
+    const float old_paper = hs.paper_white_nits, old_peak = hs.peak_nits;
+    hdr_resolve_levels(hdr, hs.display_hdr, hs.display_peak_nits, hs.display_sdr_white_nits, &hs.paper_white_nits, &hs.peak_nits,
+                       hs.mode == HdrMode::Native ? hs.game_standard_nits : 0.0f);
+    hs.peak_ratio = hs.output == OutputKind::Sdr8 ? 1.0f : peak_ratio(hs.peak_nits, hs.paper_white_nits, static_cast<float>(hdr.highlight_boost));
+    if (hs.paper_white_nits != old_paper || hs.peak_nits != old_peak) ++hs.metadata_serial;
     hdr_set_state(hs);
 }
 
-bool hdr_mode_native() { return settings().hdr.mode == HdrMode::Native; }
+void hdr_refresh_levels() { hdr_preview_levels(settings().hdr); }
+
+bool hdr_mode_native() { return hdr_state().mode == HdrMode::Native; }
 
 namespace {
 std::mutex g_note_mu;
@@ -326,11 +367,21 @@ void hdr_note_window_hdr(int color_space, const float* display, const float* con
     after_note();
 }
 
-void hdr_resolve_levels(const HdrSettings& s, bool display_hdr, float display_peak_nits, float display_sdr_white_nits, float* paper, float* peak) {
+void hdr_resolve_levels(const HdrSettings& s, bool display_hdr, float display_peak_nits, float display_sdr_white_nits, float* paper, float* peak, float native_standard_nits) {
     float pw = static_cast<float>(s.paper_white_nits);
-    if (pw <= 0) pw = display_hdr && display_sdr_white_nits >= 80.0f ? std::clamp(display_sdr_white_nits, 80.0f, 500.0f) : 203.0f;
+    if (pw <= 0) {
+        const float white = native_standard_nits >= 80.0f ? native_standard_nits : display_hdr ? display_sdr_white_nits : 0.0f;
+        pw = white >= 80.0f ? std::clamp(white, 80.0f, 500.0f) : 203.0f;
+    }
     float pk = static_cast<float>(s.peak_nits);
     if (pk <= 0) pk = display_peak_nits >= 200.0f ? std::min(display_peak_nits, 10000.0f) : 1000.0f;
+    if constexpr (facts::kOnAndroid) {
+        if (display_hdr) {
+            pk = s.peak_nits <= 0 ? static_cast<float>(hdr_auto_peak_nits(display_peak_nits))
+                                  : std::min(pk, static_cast<float>(hdr_peak_limit_nits()));
+            pw = std::min(pw, pk);
+        }
+    }
     pk = std::max(pk, pw);
     if (paper) *paper = pw;
     if (peak) *peak = pk;
