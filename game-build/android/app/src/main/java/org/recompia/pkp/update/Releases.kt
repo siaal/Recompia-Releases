@@ -15,7 +15,8 @@ import java.net.URL
  * and is newer than this app. Prereleases (the launcher's Experimental channel) carry no APK, so the phone has no channel to pick.
  */
 object Releases {
-    const val REPO = "Dittobyte/Recompia"
+    // the release fork (FORK.md): updates come from the fork, signed with its own key (Updater checks the installed app's key)
+    const val REPO = "siaal/Recompia-Releases"
     private const val API = "https://api.github.com/repos/$REPO/releases?per_page=30"
     private const val SUMS = "SHA256SUMS.txt"
     private const val TIMEOUT_MS = 20_000

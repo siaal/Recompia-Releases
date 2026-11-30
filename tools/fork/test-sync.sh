@@ -28,6 +28,13 @@ is_ancestor() { git -C "$t/w" merge-base --is-ancestor "$1" "$2" && echo yes || 
 
 git init -q --bare --initial-branch=main "$t/up.git"
 git init -q --bare --initial-branch=main "$t/fork.git"
+git -C "$repo" push -q -f "$t/up.git" "$up_sha:refs/heads/seed"
+# an upstream the fork has already merged has nothing to sync: continue it with two empty commits (the tests need upstream ahead)
+if git -C "$repo" merge-base --is-ancestor "$up_sha" "$fork_sha"; then
+    tree=$(git -C "$t/up.git" rev-parse "$up_sha^{tree}")
+    up_sha=$(git -C "$t/up.git" commit-tree "$tree" -p "$up_sha" -m "upstream: next 1")
+    up_sha=$(git -C "$t/up.git" commit-tree "$tree" -p "$up_sha" -m "upstream: next 2")
+fi
 # the fork's releases.rs must name the fork the guards are run for
 grep -q '^pub const REPO: &str = "' <<<"$(git -C "$repo" show "$fork_sha:launcher/src-tauri/src/releases.rs")" || { echo "FAIL: no REPO in releases.rs"; exit 1; }
 
@@ -35,12 +42,16 @@ grep -q '^pub const REPO: &str = "' <<<"$(git -C "$repo" show "$fork_sha:launche
 # top), fork tags v0.15.2 = upstream's, v0.15.3 = the fork's own build. Leaves a clone of the fork in $t/w at main.
 fresh() {
     rm -rf "$t/w" "$t/u"
-    git -C "$repo" push -q -f "$t/up.git" "$up_sha:refs/heads/main" "$base:refs/tags/v0.15.2"
+    git -C "$t/up.git" update-ref refs/heads/main "$up_sha"
+    git -C "$t/up.git" tag -f v0.15.2 "$base" >/dev/null
     for r in v0.15.3 v0.15.4 v0.15.5; do git -C "$t/up.git" tag -d "$r" >/dev/null 2>&1 || true; done
     git -C "$repo" push -q -f "$t/fork.git" "$fork_sha:refs/heads/main" "$base:refs/tags/v0.15.2"
     git clone -q "$t/fork.git" "$t/w"
     sed -i.bak -E "s#^pub const REPO: &str = \"[^\"]+\"#pub const REPO: \\&str = \"$fork\"#" "$t/w/launcher/src-tauri/src/releases.rs"
     rm "$t/w/launcher/src-tauri/src/releases.rs.bak"
+    apk_rel=$t/w/game-build/android/app/src/main/java/org/recompia/pkp/update/Releases.kt
+    sed -i.bak -E "s#^( *const val REPO = )\"[^\"]+\"#\\1\"$fork\"#" "$apk_rel"
+    rm "$apk_rel.bak"
     git -C "$t/w" commit -q -am "fork: test owner"
     git -C "$t/w" push -q -f origin main
     git -C "$t/w" push -q -f origin main:refs/tags/v0.15.3
@@ -73,7 +84,7 @@ check "$(git -C "$t/w" rev-parse "$head^1")" "$start" "the merge is on the fork'
 
 echo "== upstream released a commit before its main"
 fresh
-up_parent=$(git -C "$repo" rev-parse "$up_sha^1")
+up_parent=$(git -C "$t/up.git" rev-parse "$up_sha^1")
 git -C "$t/u" push -q origin "$up_parent:refs/tags/v0.15.4"
 run v0.15.4
 check "$rc" 0 "exit"

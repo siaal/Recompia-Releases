@@ -18,6 +18,10 @@ gameplay changes. It exists so that its releases can be trusted without trusting
   repository's release workflow on a GitHub-hosted runner, from the commit the release's tag names. Zonith, the launcher's second
   game, is held to the same rule: its setup is downloaded only from an immutable release of the repository named by `zonith_repo!`
   (`launcher/src-tauri/src/zonith.rs`) whose attestation shows that repository's `.github/workflows/release.yml` built it.
+- **An Android app signed with the fork's key.** The APK is signed with this repository's own key (the `ANDROID_*` secrets; a
+  release without them is never published), and the app updates from this fork (`game-build/android/.../update/Releases.kt`,
+  `REPO`) only to an APK signed with the same key as the installed one. Upstream's APK has a different key, so a phone moving to
+  the fork uninstalls upstream's app first (Android keeps an app's data only across updates with the same key).
 
 `CHANGELOG.md` is upstream's, unchanged, so that merging it never conflicts; the fork's own changes are described here.
 
@@ -29,7 +33,8 @@ gameplay changes. It exists so that its releases can be trusted without trusting
 2. If upstream has published a stable release the fork has not, the fork releases **the same version** from upstream's release
    commit merged into the fork, with nothing newer from upstream.
 3. `tools/fork/check-guards.sh` checks the merge still keeps every point above (no base release, pinned tool downloads only,
-   drafts, the pinned attestation action, the launcher's repository and its check, Zonith's check). A merge without conflicts can still undo one.
+   drafts, the pinned attestation action, the launcher's repository and its check, Zonith's check, the Android app's repository,
+   key check and signing). A merge without conflicts can still undo one.
 4. The launcher and recompiler checks run on the merge (branch `upstream-sync`). Only when they pass is `main` pushed and the
    release tag pushed; the tag runs `release.yml`.
 
@@ -53,4 +58,7 @@ Only stable releases are mirrored; upstream's Testing prereleases are not.
 2. Settings > General > Releases: **immutable releases** on, before any release. The launcher refuses releases without it.
 3. The secret `SYNC_TOKEN`: a fine-grained personal access token for this repository only, with **Contents** and **Workflows**
    read and write. The workflow's own token can neither push upstream's workflow changes nor start `release.yml` with a tag.
-4. A git remote for upstream in your clone: `git remote add upstream https://github.com/Dittobyte/Recompia`.
+4. The Android signing key, as four secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64), `ANDROID_KEYSTORE_PASSWORD`,
+   `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Keep a copy of the keystore offline: without it no update can ever reach an
+   installed app again.
+5. A git remote for upstream in your clone: `git remote add upstream https://github.com/Dittobyte/Recompia`.
