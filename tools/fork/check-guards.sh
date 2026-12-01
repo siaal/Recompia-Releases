@@ -8,6 +8,7 @@
 # Guards:
 # - release.yml downloads no earlier release of this project (no base package); `gh release download` only from ALLOWED_DOWNLOADS
 # - release.yml fetches the Windows tools with fetch-windows-tools.ps1, and make-release.ps1 takes no base package
+# - release.yml publishes once, after every package job, and adds nothing to a published release
 # - release.yml uploads every file SHA256SUMS.txt lists and checks they are all there before publishing
 # - release.yml creates releases as drafts and attests them with attest-build-provenance at the commit the launcher was checked with
 # - the launcher updates from the fork (releases.rs REPO) and verifies the attestation before installing (update.rs, attest.rs)
@@ -62,6 +63,13 @@ grep -qE '[$]Base\b|-Base\b' <<<"$mr$wf" && fail "make-release.ps1 or release.ym
 # drafts until complete, and attested with the action the launcher's verifier was checked against
 grep -qE 'gh release create .*--draft' <<<"$wf" || fail "release.yml no longer creates the release as a draft"
 grep -qF "$ATTEST_PIN" <<<"$wf" || fail "release.yml no longer attests with $ATTEST_PIN"
+# One publish with every platform: an immutable release takes no archive or new SHA256SUMS.txt after it is published (upstream
+# publishes after Windows and Linux x64 and adds the rest with add-* jobs and release-sums.sh, which git can merge in without a conflict)
+pub_needs=$(sed -n '/^  publish:/,/^    steps:/p' <<<"$wf" | grep -E '^    needs:' || true)
+for j in windows-package linux-package linux-arm64-package macos-package android-apk sources; do
+    grep -qE "[[ ,]${j}[],]" <<<"$pub_needs" || fail "release.yml publish no longer waits for $j (needs: ${pub_needs:-none}): it would publish an incomplete immutable release"
+done
+grep -qE '^[^#]*scripts/release-sums\.sh|^  add-[a-z0-9-]+:' <<<"$wf" && fail "release.yml adds archives after publishing (add-* jobs or release-sums.sh): an immutable release refuses them"
 # Upload sends exactly what Checksums listed, and checks it is all there before Publish locks the release (v0.19.0 shipped no APK)
 grep -qF 'mapfile -t archives < <(sed -E' <<<"$wf" || fail "release.yml Upload no longer takes its files from SHA256SUMS.txt"
 grep -qF '::error::not on the release:' <<<"$wf" || fail "release.yml no longer checks every file is on the release before publishing"
