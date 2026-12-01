@@ -22,7 +22,9 @@
 //                  cooldown. A visitor outside Cloud Island gets 0 there whatever the record holds (0x3b0b84 / 0x3b0d68).
 // So the flag is the creature's ("this creature's event talk is open"), kept in the host's world as the game keeps it on Cloud Island
 // through bit 40. Here, a member in the session outside Cloud Island: callback 195's set (midhook 0x4ae7e8, reached only off Cloud
-// Island, after the store into the member's copy) is sent to the authority (TalkRecArmed), which sets the flag in its own record, as
+// Island, after the store into the member's copy) is an intent for the authority (intents::Kind::TalkArmed, pkp_coop_intents.cpp:
+// sent, acknowledged and retired, a newer set of the same chara replacing a waiting one; census C-70: a queue of 32 dropped its
+// oldest silently and a lost message was lost), which sets the flag in its own record, as
 // its apply 0x3ad29c does there for the Cloud Island records. A member's clears are not sent: they are its own process's resets of its
 // copy, and the authority's own resets clear the group's record. What the member's conditions 29 / 31 answer is left as it is.
 // With co-op stage mode (pkp_coop_stage.cpp) on, the talk fields live in the Cloud Island set on every process and the game's own
@@ -32,8 +34,6 @@
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
-
-#include <deque>
 
 #include "nxrt/log.h"
 
@@ -46,15 +46,6 @@ constexpr const char* kTag = "pkp";
 constexpr uint64_t kCharaReg = 23;             // at 0x4ae7e8: the talk component's chara (comp +0xc, 0x4ae700 / 0x4ae768 / 0x4ae788)
 constexpr uint64_t kCompReg = 22;              // at 0x4ae7e8: the talk component, or the stand-in main+kNoComponent
 constexpr uint64_t kNoComponent = 0x35691c0;   // main + : the stand-in talk component of an actor that has none (0x4ae780)
-constexpr size_t kQueueMax = 32;
-
-struct State {
-    std::deque<uint16_t> asks;   // a member: charas whose flag was set here, not sent yet, in order
-};
-State& st() {
-    static State s;
-    return s;
-}
 
 }  // namespace
 
@@ -62,49 +53,30 @@ int on_armed(::Ctx* c) {
     if (!quests::member_rules()) return 0;
     const uint32_t chara = static_cast<uint32_t>(c->x[kCharaReg]);
     if (c->x[kCompReg] == base() + kNoComponent || chara >= layout::kFriendCount) return 0;
-    State& s = st();
-    if (s.asks.size() >= kQueueMax) s.asks.pop_front();
-    s.asks.push_back(static_cast<uint16_t>(chara));
     if (stage::on(stage::Family::Talk))
-        NXLOG_W(kTag, "Co-op talk record: chara %u's flag +0x%x set off the Cloud path while stage mode is on here: sent to the "
+        NXLOG_W(kTag, "Co-op talk record: chara %u's flag +0x%x set off the Cloud path while stage mode is on here: an intent for the "
                 "authority (fallback)", chara, static_cast<unsigned>(layout::kTalkRecArmed));
     else
-        NXLOG_I(kTag, "Co-op talk record: chara %u's flag +0x%x set here, stage mode not on: sent to the authority (fallback)", chara,
+        NXLOG_I(kTag, "Co-op talk record: chara %u's flag +0x%x set here, stage mode not on: an intent for the authority (fallback)", chara,
                 static_cast<unsigned>(layout::kTalkRecArmed));
+    intents::add(intents::Kind::TalkArmed, stage_here(), chara);
     return 0;
 }
 
-void on_armed_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
-    const uint32_t chara = r.u16();
-    if (!r.ok() || !link::is_authority() || chara >= layout::kFriendCount) return;
+bool valid_intent(const intents::Intent& it) { return it.a < layout::kFriendCount && it.b == 0; }
+
+intents::Result apply_intent(::Ctx*, const intents::Intent& it, bool) {
     const uint64_t root = guest::rd<uint64_t>(base() + layout::kSaveRoot);
     const uint64_t set = stage::authority_set(stage::Family::Talk);
-    const uint64_t at = root + set + static_cast<uint64_t>(chara) * layout::kTalkRecSize + layout::kTalkRecArmed;
-    if (!root || !guest::ok(at, 1)) return;
-    const char* where = set == layout::kTalkRecCloud ? "the Cloud set (stage mode on)" : "the own set";
-    if (guest::rd<uint8_t>(at)) {
-        NXLOG_I(kTag, "Co-op talk record: node %u's flag +0x%x for chara %u was set already in %s", origin,
-                static_cast<unsigned>(layout::kTalkRecArmed), chara, where);
-        return;
-    }
+    const uint64_t at = root + set + static_cast<uint64_t>(it.a) * layout::kTalkRecSize + layout::kTalkRecArmed;
+    if (!root || !guest::ok(at, 1)) return {intents::Verdict::Wait, 0, "no save data here yet"};
+    const bool cloud = set == layout::kTalkRecCloud;
+    if (guest::rd<uint8_t>(at))
+        return {intents::Verdict::Done, 0, cloud ? "set already in the Cloud set (stage mode on)" : "set already in the own set"};
     guest::wr<uint8_t>(at, 1);
-    NXLOG_I(kTag, "Co-op talk record: node %u set chara %u's flag +0x%x in the group's record, %s (fallback path)", origin, chara,
-            static_cast<unsigned>(layout::kTalkRecArmed), where);
+    NXLOG_I(kTag, "Co-op talk record: node %u set chara %u's flag +0x%x in the group's record, %s (fallback path)", it.origin, it.a,
+            static_cast<unsigned>(layout::kTalkRecArmed), cloud ? "the Cloud set (stage mode on)" : "the own set");
+    return {intents::Verdict::Applied, 0, cloud ? "set in the Cloud set" : "set in the own set"};
 }
-
-void tick() {
-    State& s = st();
-    if (s.asks.empty()) return;
-    if (!quests::member_rules()) {
-        s.asks.clear();
-        return;
-    }
-    while (!s.asks.empty()) {
-        if (!link::to_authority(wire::Type::TalkRecArmed, wire::Writer(link::self()).u16(s.asks.front()).take())) break;   // next frame
-        s.asks.pop_front();
-    }
-}
-
-void reset() { st() = State{}; }
 
 }  // namespace nxrt::games::pkp::coop::talkrec

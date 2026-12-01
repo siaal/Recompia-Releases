@@ -25,9 +25,13 @@
 // and the two autosave words are the same (pkp_layout.h).
 // Journal: "Co-op save now: the game save holds change N" (a written save holds every change up to N), "... ended without writing; it
 // is asked again", and "... has allowed no save for S s" every kOwedLog while one is owed.
+// A change owed for kSlowAfter is asked for every kSlowRetry instead of every kRetry (a game that allows no save, at the title or in
+// a long load, is not asked 60 times a minute; census C-104), and one owed for kTellAfter tells the player once (the message log):
+// a quit then would lose it.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
+#include "core/pkp_strings.h"
 
 #include <atomic>
 #include <cstdint>
@@ -42,6 +46,9 @@ namespace {
 constexpr const char* kTag = "pkp";
 constexpr double kRetry = 1.0;                // seconds between two asks while a save is still owed
 constexpr double kOwedLog = 30.0;             // seconds a save may stay owed before it is logged (again)
+constexpr double kSlowAfter = 60.0;           // owed this long: asked every kSlowRetry
+constexpr double kSlowRetry = 10.0;
+constexpr double kTellAfter = 120.0;          // owed this long: the player is told once
 
 struct State {
     std::atomic<uint32_t> owed{0};    // changes that want a written save (owe())
@@ -55,6 +62,8 @@ struct State {
     double next_ask = 0;
     double owed_since = -1.0;
     double owed_logged = 0;
+    bool slow = false;                // asked every kSlowRetry now
+    bool told = false;                // the player was told this owed change waits
 };
 State& st() {
     static State s;
@@ -110,7 +119,10 @@ void tick(::Ctx* c) {
     }
     s.idle_owed = owed;
     if (s.saved == owed) {
+        if (s.slow || s.told)
+            NXLOG_I(kTag, "Co-op save now: saved after %.0f s owed%s", now - s.owed_since, s.told ? " (the player was told it waited)" : "");
         s.owed_since = -1.0;
+        s.slow = s.told = false;
         return;
     }
     if (s.owed_since < 0) s.owed_since = s.owed_logged = now;
@@ -119,8 +131,18 @@ void tick(::Ctx* c) {
         NXLOG_W(kTag, "Co-op save now: the game has allowed no save for %.0f s; change %u is not on disk yet", now - s.owed_since,
                 owed);
     }
+    if (!s.slow && now - s.owed_since >= kSlowAfter) {
+        s.slow = true;
+        NXLOG_W(kTag, "Co-op save now: change %u owed for %.0f s; asked every %.0f s from now", owed, now - s.owed_since, kSlowRetry);
+    }
+    if (!s.told && now - s.owed_since >= kTellAfter) {
+        s.told = true;
+        notice::post(strings::get(base(), strings::Str::CoopSaveOwed));
+        NXLOG_W(kTag, "Co-op save now: change %u owed for %.0f s; the player is told (autosave %s, step %u)", owed, now - s.owed_since,
+                flags & 1 ? "on" : "off", step);
+    }
     if (now < s.next_ask || !(flags & 1)) return;   // the autosave is off (title, loading): it is asked once it is on
-    s.next_ask = now + kRetry;
+    s.next_ask = now + (s.slow ? kSlowRetry : kRetry);
     guest::wr<uint8_t>(base() + layout::kWorldDirty, 1);
     guest::call(c, base() + layout::kAutosaveNow, game + layout::kStateAutosaveObj, 1, 0);
 }
@@ -133,6 +155,7 @@ void reset() {
     s.next_ask = 0;
     s.owed_since = -1.0;
     s.owed_logged = 0;
+    s.slow = s.told = false;
 }
 
 }  // namespace nxrt::games::pkp::coop::savenow

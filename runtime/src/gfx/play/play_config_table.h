@@ -26,6 +26,14 @@ enum class SettingType : uint8_t {
     Retired,   // a key older builds wrote: read and ignored without a warning, never written
 };
 
+// Whose value a key or a section is (the player's own file, below SettingSection).
+enum class SettingScope : uint8_t {
+    Section,   // a row: its section's
+    Pc,        // the PC's: display, graphics, sound output, the frame counter. In the shared controls.ini
+    Player,    // the person's: bindings, mouse, pad, prompts, timing, tweaks. In the player's file when there is one
+    File,      // every file has its own ([meta]: the revisions the file was written with)
+};
+
 struct SettingDef {
     const char* section;   // lower case, no brackets
     const char* key;       // lower case; nullptr: key_fn names it
@@ -60,6 +68,7 @@ struct SettingDef {
     const char* fallback = nullptr;                   // a key of the section whose value this one takes when the file has that one and not this one
     const char* nxrt_key = nullptr;                   // "section.key" of nxrt.ini / the game ini (or its NXRT_ variable) that wins over this one
     const char* doc = nullptr;                        // one line for the docs and the launcher
+    SettingScope scope = SettingScope::Section;       // whose value it is, when it is not its section's
 };
 
 // The sections of the file in the order the writer writes them. Rows: the table's rows. PadMap, Switch: their own code.
@@ -67,10 +76,21 @@ enum class SectionKind : uint8_t { Rows, PadMap, Switch };
 struct SettingSection {
     const char* name;
     SectionKind kind;
+    SettingScope scope;   // never Section
 };
 std::span<const SettingSection> setting_sections();
 const SettingSection* find_section(const std::string& lower_name);   // nullptr: no such section (retired ones included)
 bool retired_section(const std::string& lower_name);                 // [aim] [camera]: older sections, skipped without a warning
+
+// ---- the player's own file --------------------------------------------------------------------------------------------------------
+// With [play] player_controls (nxrt/play.h) the settings live in two files: the PC's sections and keys are read from the shared
+// controls.ini, the player's from the player's file (play_config_io.cpp); the shared file keeps its own player sections untouched, for a
+// start without a player's file. Each file has its own [meta], so a defaults revision is applied to each file once.
+// A section's scope covers its keys unless a row names its own (SettingDef::scope); every [bindings.<ctx>] is the player's.
+SettingScope setting_scope(const SettingDef& d);                // the row's, else its section's
+SettingScope section_scope(const std::string& lower_name);      // a fixed section's; Player for bindings.<ctx>; Pc for any other
+bool in_part(SettingScope scope, FilePart part);                // a key or section of that scope is read from and written to that file
+const char* scope_word(SettingScope scope);                     // "pc" "player" "file", for the docs and the launcher's schema
 
 std::span<const SettingDef> settings_table();
 // The row of `key` (lower case) in `section`, its older name included; -1 for none.
@@ -93,5 +113,7 @@ bool retired_ctx(const std::string& name);
 
 // The table as docs rows, with the defaults of default_settings() (the registered game's factory settings).
 std::vector<setting_doc::Row> settings_doc_rows();
+// The scope of every section, [bindings.*] included, for the launcher's schema (its routing of a key to the player's file).
+std::vector<setting_doc::SectionScope> settings_doc_section_scopes();
 
 }  // namespace nxrt::play

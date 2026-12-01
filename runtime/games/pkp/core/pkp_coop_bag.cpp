@@ -16,16 +16,17 @@
 //   0x5b0a60 (entry, the host): on Cloud Island, the host's own S entry written over its bag (overflow into the PC). Skipped.
 //   0x5af6a0 (entry, the host): before a host save, each visitor's mirror (and on Cloud Island the host's own bag) stored into S.
 //     Skipped: S is never read back into a bag in co-op, and the records are kept by pkp_coop_bags.cpp.
-//   Five midhooks (a member): the member's handler of the host's answer to a request (0x226280) resets the whole selected bag to the
+//   Six midhooks (a member): the member's handler of the host's answer to a request (0x226280) resets the whole selected bag to the
 //     host's mirror when the host refused one of these request kinds ("Your items have been reset"). Each `cbz x0` right after the
 //     bag selector 0x2ecc04 gets x0 = 0, so the game's own "no bag" path runs. Kind 0xb's null path also skips its wait release
-//     0x46aa6c, which the hook calls itself. Kinds 0xf (PC storage), 0x1a (container), 0x1d (drop) and 0x1f took items out of the bag
+//     0x46aa6c, which the hook calls itself. Kinds 0xf (PC storage), 0x19 and 0x1a (container), 0x1d (drop) and 0x1f took items out of the bag
 //     before the request went: the record, which is not taken while a request is unanswered (pkp_coop_bags.cpp), still holds them
 //     and is written back instead of the mirror. Kind 0xb (a talk's items, added) keeps the bag as it is. Kind 0x1e (a stand trade)
 //     keeps the game's reset: its payment leaves the bag while the bag screen is still open, so the record can already lack it
 //     (bug 10), and the host sets that member's mirror to the bag before the trade instead (bags::on_stand_trade), which the
 //     reset then writes back, payment included.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -72,10 +73,43 @@ int on_bag_to_storage(::Ctx* c) {
     return 1;
 }
 
-int on_host_bag_store(::Ctx*) { return role() == CoopRole::Host ? 1 : 0; }
+int on_host_bag_store(::Ctx*) { return link::acting_authority() ? 1 : 0; }
+
+// The reply's refusal resets are found, not listed: every `bl 0x2ecc04` (the bag selector) followed by `cbz x0` in 0x226280's handlers
+// (RE-Q14-Q16-Q23.md Q16: seven in 2.0.1a). A midhook can only sit where the lift has a site, so the scan checks instead of installing:
+// each one found is logged with whether a site hooks it, and one that no site hooks (a game update, a kind the table missed) is a
+// warning, because there the game's own reset still wipes a member's bag.
+void verify_refusal_sites(const uint64_t* hooked, size_t count) {
+    constexpr uint64_t kFrom = 0x226280, kTo = 0x22b4a0, kSelector = 0x2ecc04, kKept = 0x226684;   // kKept: the stand trade, on purpose
+    if (!guest::ok(base() + kFrom, kTo - kFrom)) return;
+    unsigned found = 0, covered = 0, missing = 0;
+    for (uint64_t at = kFrom; at + 8 <= kTo; at += 4) {
+        const uint32_t bl = guest::rd<uint32_t>(base() + at), next = guest::rd<uint32_t>(base() + at + 4);
+        if ((bl & 0xfc000000u) != 0x94000000u || (next & 0xff00001fu) != 0xb4000000u) continue;   // bl ..., then cbz x0
+        int64_t imm = bl & 0x03ffffffu;
+        if (imm & 0x02000000) imm -= 0x04000000;
+        if (static_cast<uint64_t>(static_cast<int64_t>(at) + imm * 4) != kSelector) continue;
+        const uint64_t site = at + 4;
+        ++found;
+        bool hooked_here = false;
+        for (size_t i = 0; i < count; ++i) hooked_here = hooked_here || hooked[i] == site;
+        if (hooked_here) {
+            ++covered;
+            NXLOG_I(kTag, "Co-op bag: refusal reset skipped at main+0x%llx", static_cast<unsigned long long>(site));
+        } else if (site == kKept) {
+            NXLOG_I(kTag, "Co-op bag: refusal reset at main+0x%llx kept on purpose (a stand trade: the host sets the mirror first)",
+                    static_cast<unsigned long long>(site));
+        } else {
+            ++missing;
+            NXLOG_W(kTag, "Co-op bag: refusal reset at main+0x%llx has no hook site: the game's own reset runs there (a refused request "
+                          "wipes a member's bag to the host's copy)", static_cast<unsigned long long>(site));
+        }
+    }
+    NXLOG_I(kTag, "Co-op bag: %u refusal resets found in the reply handlers, %u skipped, %u not hooked", found, covered, missing);
+}
 
 int on_refusal_reset(::Ctx* c, bool releases_wait) {
-    if (role() != CoopRole::Visit || !c->x[0]) return 0;
+    if (!link::visiting() || !c->x[0]) return 0;
     c->x[0] = 0;
     if (releases_wait) guest::call(c, base() + layout::kResourceWaitEnd, c->x[kOutcomeReg] & 1);
     else bags::on_request_refused();

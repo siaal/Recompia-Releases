@@ -56,7 +56,6 @@ enum class Key : uint8_t {
     CoopRole,
     CoopGroup,
     CoopMember,
-    CoopMembers,
     UuidRepair,
     JumpMomentum,
     JumpMomentumStrength,
@@ -93,6 +92,13 @@ enum class Applies : uint8_t {
     Live,      // read again while the game runs
 };
 
+// Whose value a key is. A player's keys live in the active player's own file when the launcher names one ([play] player_ini, layered
+// over the game ini: nxrt/config.h config_load_layer); every other key, and every key when there is none, lives in the game ini.
+enum class Scope : uint8_t {
+    Pc,       // the PC's: render, performance, diagnostics, launcher-only start switches
+    Player,   // the person's: camera, mouse, prompts, gameplay mods, online
+};
+
 struct Spec {
     Key key;
     const char* name;             // the ini key ([pkp] <name>)
@@ -112,6 +118,7 @@ struct Spec {
     bool opt_in = false;          // a mod switch that is off by default on purpose
     bool hidden = false;          // a mod switch with no launcher row (the ini still takes it)
     Key parent = Key::Count;      // a setting of the mod whose switch this is: the launcher shows it under that switch
+    Scope scope = Scope::Pc;      // player(...) in the table; every gameplay row is the player's (gameplay(), under())
 };
 
 // The table (pkp_settings_table.cpp, in the pure-data library nxrt_game_pkp_data).
@@ -119,8 +126,12 @@ const Spec& spec(Key k);
 // Every key as a doc row (nxrt/setting_doc.h): game::Info::settings_doc, from which runtime/docs/CONFIG.md's [pkp] table and
 // runtime/docs/pkp_ini_schema.json are generated (runtime/scripts/gen_settings_doc.ps1).
 std::vector<setting_doc::Row> doc_rows();
+// Whether `[section] key` of the game ini is a Scope::Player row (names in any case): game::Info::player_key. With a player's file
+// loaded such a key is read from that file alone (nxrt/config.h config_set_layer_owner).
+bool player_key(const char* section, const char* key);
 
-// The value in force: env, then the ini, then the default; Int and Double clamped to the range. A read through the wrong getter for the
+// The value in force: env, then the player's file (a Scope::Player key with one loaded reads nothing from the ini), then the ini, then
+// the default; Int and Double clamped to the range. A read through the wrong getter for the
 // key's type is a programming error (logged once, the default returned).
 bool get_bool(Key k);
 int64_t get_int(Key k);
@@ -129,9 +140,10 @@ std::string get_str(Key k);
 // Set by the env or the ini (a key whose absence means "leave the game's / another page's value": quality_preset, lod_distance).
 bool is_set(Key k);
 
-// Saving a value (the game's own Settings screen, pkp_options.cpp): the [pkp] line of the game ini (game::Info::game_ini, in the game
-// folder) is changed in place (nxrt/ini_edit.h) and the value is in force for the getters at once (config_set), so an Applies::Live key
-// takes effect without a restart. Int and Double are clamped to the key's range; a String with choices takes only one of them. An
+// Saving a value (the game's own Settings screen, pkp_options.cpp): a Scope::Player key goes to the player's file when one is loaded
+// (config_layer_store); any other key, and every key without one, to the [pkp] line of the game ini (game::Info::game_ini, in the game
+// folder), changed in place (nxrt/ini_edit.h). The value is in force for the getters at once (the layer, or config_set), so an
+// Applies::Live key takes effect without a restart. Int and Double are clamped to the key's range; a String with choices takes only one of them. An
 // NXRT_PKP_<KEY> environment variable still wins on read. False when the setter does not match the key's type, the string is not one
 // of the choices, or the file could not be written (the value is then in force until the game closes; the reason is logged).
 bool set_bool(Key k, bool v);

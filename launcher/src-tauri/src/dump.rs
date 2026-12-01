@@ -285,6 +285,25 @@ pub fn scan(path: &str) -> DumpReport {
     scan_need(path, supported(), supported_romfs())
 }
 
+/// Validates the choice, saves it, and points pkp.ini at its game files.
+pub fn save_choice(game_dir: &Path, cfg: &mut crate::config::Config, path: &str) -> Result<DumpReport, String> {
+    use crate::settings::{self, Edit};
+
+    let report = scan(path);
+    let chosen = report.chosen.as_ref().ok_or_else(|| report.errors.join(" "))?;
+    fs::create_dir_all(game_dir).map_err(|e| format!("Cannot create {}: {e}", game_dir.display()))?;
+    cfg.dump_dir.clone_from(&report.path);
+    crate::config::store_config_on_disk(cfg)?;
+    let base = if chosen.romfs_base.is_empty() { String::new() } else { settings::portable(game_dir, &chosen.romfs_base) };
+    let edit = |key: &str, value| Edit { file: "pkp".into(), section: "fs".into(), key: key.into(), value };
+    settings::apply(game_dir, &[
+        edit("exefs", settings::portable(game_dir, &chosen.exefs)),
+        edit("romfs", settings::portable(game_dir, &chosen.romfs)),
+        edit("romfs_base", base),
+    ])?;
+    Ok(report)
+}
+
 fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>) -> DumpReport {
     let root = PathBuf::from(path.trim());
     let mut report = DumpReport {

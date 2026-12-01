@@ -29,16 +29,10 @@
 //      (0x284b10 of its chara index 0x282f18(0x2c)) is this stage: the game's 0x1c9dfc(0, 0x2c, 0, 0), as effect 0x38 creates it
 //      (0x1c9dfc tests presence and the home stage itself; a home outside 0..31 would create it in any stage, so it is required
 //      here).
-//   3. Its walk to a town's point stuck (the three town chains: content 125 / quest 96, 345 / 276, 515 / 406): the quest at 3 in
-//      its own stage, record 1 (`dc3 2c <point> <arg> <dir> <mode>`, the walk) spent and record 2 (`AND{d52 the character at the
-//      point, ran 1} -> 7da` the talk) still waiting in the polled list SC + 0x786b8. A walk issued while the character was held as
-//      an escort, or ended by a talk on the way, leaves record 2 waiting for good. The walk is issued again with record 1's own
-//      arguments through the command's handler 0x11a544(id, point, arg, dir, mode) (the contents action 0x12cb40 reads them from
-//      the command's u32 words +4..+0x10, mode = (+0x14 == 1); 0x122450 is the quest-effect form with u16 words), which first
-//      releases the character from any follow (0x117d44 -> 0x2a1f44 / 0x659bf8: co-op's escort record lets it go there,
-//      pkp_coop_follow.cpp). Record 1 is spent when none of the three polled lists holds it. Each area entry while record 2 waits.
-//      The fourth town's chain (file #7599, quest 566) is not in the table: its content id is not known.
-// The lost "scene ended" notice that comes before record 1 is pkp_coop_contents.cpp's (When::Ended).
+//   3. Its walk to a town's point stuck (the town chains' record 1 `dc3 2c <point> ...` spent, record 2 still waiting on the character at
+//      the point) is the reconcile's (pkp_coop_reconcile.cpp, shape W): the same check for every record that waits on a spent walk, no
+//      content id table.
+// The lost "scene ended" notice that comes before record 1 is the reconcile's too (shape E).
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -62,11 +56,9 @@ constexpr uint64_t kFirstOf = 0x28cc60;     // (player manager, data id) -> the 
 constexpr uint64_t kCharaOf = 0x282f18;     // (data id) -> its chara index
 constexpr uint64_t kHomeOf = 0x284b10;      // (chara index) -> u8 its home stage
 constexpr uint64_t kCreate = 0x1c9dfc;      // (0, data id, 0, 0): the walking character's create (effect 0x38's call)
-constexpr uint64_t kWalkTo = 0x11a544;      // (data id, point, arg, dir, mode): contents command 0xdc3, walk to a block point
 constexpr uint8_t kAwayBit = 4, kAwayKeep = 8;   // stage flag bits 2 / 3: (f & 0xc) == 4 reads "not in this town"
 constexpr uint8_t kTownHere = 8;                 // town flag bit 3: in town
 constexpr uint8_t kStageMax = 0x1f;
-constexpr uint64_t kPolledLists = 3;
 
 // Stage s's bit 2: set by effect 0x2d of `quest`, which runs when the quest reaches `at`.
 struct Away {
@@ -75,21 +67,6 @@ struct Away {
     uint8_t at;
 };
 constexpr Away kAway[] = {{1, 128, 4}, {2, 274, 3}, {3, 418, 4}, {4, 567, 4}};
-
-// The town chains' walk: record `walk` of `content` (quest `quest`) runs `dc3 2c point arg dir mode`; record `wait` waits on it.
-struct Walk {
-    uint32_t quest;
-    uint16_t content;
-    uint32_t walk, wait;
-    uint16_t point;
-    int16_t arg, dir;
-    uint8_t mode;
-};
-constexpr Walk kWalks[] = {
-    {96, 125, 1, 2, 6, 0x1d, 0x10e, 1},     // #7223
-    {276, 345, 1, 2, 0xe7, 2, 0x5a, 1},     // #7406
-    {406, 515, 1, 2, 0x1ba, 1, 0, 1},       // #7499
-};
 
 // The area-1 den kit.
 constexpr uint64_t kShopRecords = 0x6ae708;   // save root + entry * 8: +1 bit 1 bought
@@ -174,35 +151,6 @@ void walker_missing(::Ctx* c, uint64_t root, uint8_t here) {
         .ok(walker(c) != 0);
 }
 
-// The record waits in one of the scheduler's three polled lists (SC + 0x786b8, lists 0..2).
-bool polled(uint16_t content, uint32_t record) {
-    for (uint64_t k = 0; k < kPolledLists; ++k)
-        if (contents::listed(layout::kContentsLists + k * layout::kContentsListSize, content, record)) return true;
-    return false;
-}
-
-// 3: the town chains' walk that never arrived.
-void walk_stuck(::Ctx* c, uint64_t root, uint8_t here) {
-    for (const Walk& w : kWalks) {
-        if (quest_state(root, w.quest) != 3 || (guest::call(c, base() + layout::kQuestStage, w.quest) & 0xff) != here) continue;
-        if (!contents::listed(layout::kContentsPolled, w.content, w.wait) || polled(w.content, w.walk))
-            continue;   // not armed here, or its walk has not run yet: the record's own way
-        if (!walker(c)) continue;   // repair 2 ran first; not in this world: nothing to walk
-        const bool escort = follow::is_escort(kWalker);
-        // 0x11a544 answers 0 when the point has no row or its cell does not resolve, else 0x117d44's result & 1.
-        const bool walked = (guest::call(c, base() + kWalkTo, kWalker, w.point, static_cast<uint64_t>(static_cast<int64_t>(w.arg)),
-                                         static_cast<uint64_t>(static_cast<int64_t>(w.dir)), w.mode) &
-                             1) != 0;
-        journal::Rec(journal::Area::Sync, "save repair")
-            .in("quest %u=3 stage %u: content %u record %u (the walk) spent, record %u still waits; character 0x%x escort=%d", w.quest,
-                here, static_cast<unsigned>(w.content), w.walk, w.wait, kWalker, escort ? 1 : 0)
-            .out("walked it again (0x11a544 point 0x%x arg %d dir %d mode %u): %s", static_cast<unsigned>(w.point), w.arg, w.dir,
-                 static_cast<unsigned>(w.mode), walked ? "taken" : "refused")
-            .expect("the walk taken, released from any follow")
-            .ok(walked && !follow::is_escort(kWalker));
-    }
-}
-
 }  // namespace
 
 void on_stage_data() {
@@ -253,7 +201,6 @@ void tick(::Ctx* c, bool in_game) {
     s.due = false;
     den_bought(c, root, here);
     walker_missing(c, root, here);
-    walk_stuck(c, root, here);
 }
 
 // The session opened or closed: the next frame's settled area is a new edge, so the session-only repair (the den) runs too.

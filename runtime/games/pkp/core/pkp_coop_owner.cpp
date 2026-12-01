@@ -114,6 +114,7 @@
 // to 0x539754, which never takes the byte and, for kind 0x93, tests the object's free check again; the take is 0x539adc, reached
 // only with w1 set).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -133,6 +134,7 @@ constexpr int kAnswerReg = 0, kGimmickReg = 19, kSlotReg = 21;
 constexpr int kReplyReg = 19, kGrantGimmickReg = 23;    // at 0x539b44
 constexpr uint64_t kReplySlot = 0x10;                   // reply +: the granted slot (u8)
 constexpr uint64_t kReplyKind = 0xc, kReplyCell = 0;     // reply +: the kind (u16), the packed cell (u32)
+constexpr uint64_t kHostDropUse = 0x7e78f4;   // the drop's use 0x7e77a4: the `tbz` after the press posting (a UseRefused site)
 constexpr uint64_t kNoGrantUseClass = 0x326dc98;        // main +: the vtable of the class that runs no use from a grant
 constexpr int kGimmickArg = 0;                          // at 0x7e67c0's entry: x0 = the gimmick
 constexpr uint64_t kKindOf = 0x50;                      // gimmick vtable +: its kind (u16)
@@ -146,6 +148,8 @@ constexpr uint64_t kReleaseReason = 6;                       // as the classes p
 
 // The tester log.
 constexpr int kLinesPerMinute = 30;
+constexpr refuse::Reason kTakeRefused{"owner.take_refused", journal::Area::Interact, 10.0};
+constexpr refuse::Reason kBusyShown{"owner.busy_shown", journal::Area::Interact, 10.0};
 constexpr double kPressWindow = 1.0;                         // a busy line names the press this many seconds back at most
 constexpr uint32_t kNoticeCategory = 0x44, kBusyText = 0x10d;
 constexpr uint64_t kNoticeText = 8;                          // the notice's u16 text id
@@ -191,7 +195,7 @@ struct State {
     alignas(16) uint8_t msg[kMsgBytes] = {};   // guest addresses are host addresses
     alignas(8) uint16_t kind = 0;
     alignas(8) uint8_t index = 0;
-    Limit takes, releases, busy, refusals;
+    Limit takes, releases;
     uint64_t press = 0;       // the object this player pressed last, and when
     double press_at = -1e9;
 };
@@ -278,7 +282,13 @@ uint8_t owner_now(::Ctx* c, uint64_t g, uint8_t slot) {
 }  // namespace
 
 int on_use_refused(::Ctx* c, uint64_t site) {
-    if (c->x[kAnswerReg] & 1) return 0;   // no content took the press: the use goes on, the class keeps the object until its end
+    if (c->x[kAnswerReg] & 1) {   // no content took the press: the use goes on, the class keeps the object until its end
+        const uint64_t g = c->x[kGimmickReg];
+        if (site == kHostDropUse && link::in_session() && link::is_authority() && guest::ok(g, 0x60) &&
+            guest::deref(g) == base() + kNoGrantUseClass)
+            deposit::on_host_use(c, g);   // the host's own use of the drop: its open is watched (a failed one has no close)
+        return 0;
+    }
     if (!link::in_session()) return 0;
     size_t i = 0;
     while (i < kUseCount && kUses[i].at != site) ++i;
@@ -337,16 +347,19 @@ int on_grant_no_use(::Ctx* c) {
     return 0;
 }
 
-int on_host_use_end(::Ctx* c) {
-    if (!link::in_session() || !link::is_authority()) return 0;
-    const uint64_t g = c->x[kGimmickArg];
-    if (!guest::ok(g, 0x60) || guest::deref(g) != base() + kNoGrantUseClass) return 0;
+bool give_back_host_use(::Ctx* c, uint64_t g) {
+    if (!link::in_session() || !link::is_authority()) return false;
+    if (!guest::ok(g, 0x60) || guest::deref(g) != base() + kNoGrantUseClass) return false;
     const uint64_t owner_of = guest::deref(guest::deref(g) + kOwnerOf);
-    if (!owner_of) return 0;
+    if (!owner_of) return false;
     const uint8_t own = static_cast<uint8_t>(guest::call(c, base() + layout::kOwnIndexOf, 0));
-    if (static_cast<uint8_t>(guest::call(c, owner_of, g, 0)) != own) return 0;   // free, or not taken by the host's own use
+    if (static_cast<uint8_t>(guest::call(c, owner_of, g, 0)) != own) return false;   // free, or not taken by the host's own use
     give_back(c, g, kAnySlot);
-    if (!st().end_logged) {
+    return true;
+}
+
+int on_host_use_end(::Ctx* c) {
+    if (give_back_host_use(c, c->x[kGimmickArg]) && !st().end_logged) {
         st().end_logged = true;
         NXLOG_I(kTag, "Co-op owner: the host's use of a kind 0x1d9 object ended; the object is given back");
     }
@@ -381,15 +394,15 @@ int on_owner_apply(::Ctx* c) {
 int on_grant_reply(::Ctx* c) {
     if (!link::in_session() || link::is_authority() || (c->x[1] & 1)) return 0;
     const uint64_t reply = c->x[0];
-    if (!guest::ok(reply, kReplySlot + 1) || !allow(st().refusals, "refusal")) return 0;
+    if (!guest::ok(reply, kReplySlot + 1)) return 0;
     const uint32_t cell = guest::rd<uint32_t>(reply + kReplyCell);
     const uint16_t kind = guest::rd<uint16_t>(reply + kReplyKind);
     const uint8_t slot = guest::rd<uint8_t>(reply + kReplySlot);
     const uint32_t x = cell & 0xfff, y = (cell >> 12) & 0xff, z = cell >> 20;
     const uint8_t here = owner_now(c, gimmick_at(c, kind, x, y, z), slot);
-    NXLOG_I(kTag, "Co-op owner: the host refused the take of kind %u at (%u,%u,%u) slot %u (owner here %u%s; this process index %u, "
-            "member)", kind, x, y, z, slot, here, here == kAnySlot ? " free" : here == kUnknown ? " unknown" : "",
-            static_cast<uint8_t>(guest::call(c, base() + layout::kOwnIndexOf, 0)));
+    refuse::say(kTakeRefused, link::authority(), "the host refused the take of kind %u at (%u,%u,%u) slot %u (owner here %u%s; this process index %u, member)",
+                kind, x, y, z, slot, here, here == kAnySlot ? " free" : here == kUnknown ? " unknown" : "",
+                static_cast<uint8_t>(guest::call(c, base() + layout::kOwnIndexOf, 0)));
     return 0;
 }
 
@@ -406,12 +419,11 @@ int on_notice(::Ctx* c) {
     if (!guest::ok(n, kNoticeText + 2) || guest::rd<uint32_t>(n) != kNoticeCategory || guest::rd<uint16_t>(n + kNoticeText) != kBusyText)
         return 0;
     State& s = st();
-    if (!allow(s.busy, "busy")) return 0;
     const uint8_t own = static_cast<uint8_t>(guest::call(c, base() + layout::kOwnIndexOf, 0));
     const char* who = link::is_authority() ? "host" : "member";
     const uint64_t g = s.press;
     if (qpc::seconds() - s.press_at > kPressWindow || !guest::ok(g, 0x60)) {
-        NXLOG_I(kTag, "Co-op owner: busy line shown, no recent press (this process index %u, %s)", own, who);
+        refuse::say(kBusyShown, -1, "busy line shown, no recent press (this process index %u, %s)", own, who);
         return 0;
     }
     const uint64_t vt = guest::deref(g);
@@ -421,13 +433,13 @@ int on_notice(::Ctx* c) {
     // vtable has no kind slot to call.
     const uint64_t found = gimmick_at_object(c, g, x, y, z);
     if (!found) {
-        NXLOG_I(kTag, "Co-op owner: busy line shown after a press on class main+0x%llx at (%u,%u,%u), not a placed gimmick (this "
-                "process index %u, %s)", static_cast<unsigned long long>(vt - base()), x, y, z, own, who);
+        refuse::say(kBusyShown, -1, "busy line shown after a press on class main+0x%llx at (%u,%u,%u), not a placed gimmick (this process index %u, %s)",
+                    static_cast<unsigned long long>(vt - base()), x, y, z, own, who);
         return 0;
     }
-    NXLOG_I(kTag, "Co-op owner: busy line shown for kind %u (class main+0x%llx) at (%u,%u,%u), owner %u (this process index %u, %s)",
-            static_cast<unsigned>(guest::call(c, guest::deref(vt + kKindOf), g) & 0xffff), static_cast<unsigned long long>(vt - base()),
-            x, y, z, owner_now(c, g, 0), own, who);
+    refuse::say(kBusyShown, -1, "busy line shown for kind %u (class main+0x%llx) at (%u,%u,%u), owner index %u (this process index %u, %s)",
+                static_cast<unsigned>(guest::call(c, guest::deref(vt + kKindOf), g) & 0xffff), static_cast<unsigned long long>(vt - base()),
+                x, y, z, owner_now(c, g, 0), own, who);
     return 0;
 }
 
@@ -435,7 +447,7 @@ void reset() {
     for (bool& b : st().logged) b = false;
     for (bool& b : st().grant_logged) b = false;
     st().end_logged = false;
-    st().takes = st().releases = st().busy = st().refusals = Limit{};
+    st().takes = st().releases = Limit{};
     st().press = 0;
     st().press_at = -1e9;
 }

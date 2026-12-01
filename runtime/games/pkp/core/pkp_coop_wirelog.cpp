@@ -127,21 +127,20 @@ const char* type_name(uint32_t type) {
     case wire::Type::BagRecord: return "BagRecord";
     case wire::Type::BagRestore: return "BagRestore";
     case wire::Type::StoryRecord: return "StoryRecord";
-    case wire::Type::FriendAsk: return "FriendAsk";
+    case wire::Type::StoryRecordBits: return "StoryRecordBits";
     case wire::Type::FriendState: return "FriendState";
-    case wire::Type::TravelAsk: return "TravelAsk";
     case wire::Type::DepositAsk: return "DepositAsk";
     case wire::Type::DepositState: return "DepositState";
     case wire::Type::StoryFollow: return "StoryFollow";
     case wire::Type::SaveHave: return "SaveHave";
     case wire::Type::SaveOffer: return "SaveOffer";
     case wire::Type::SaveChunk: return "SaveChunk";
-    case wire::Type::TalkRecArmed: return "TalkRecArmed";
-    // a dropped player is waited for
-    case wire::Type::DropHere: return "DropHere";
+    // a player's leave and the host's close
     case wire::Type::DropLeaving: return "DropLeaving";
-    case wire::Type::DropWait: return "DropWait";
     case wire::Type::DropClosing: return "DropClosing";
+    case wire::Type::DropRevoke: return "DropRevoke";
+    case wire::Type::BuildRefused: return "BuildRefused";
+    case wire::Type::LinkHealth: return "LinkHealth";
     case wire::Type::StorySkits: return "StorySkits";
     case wire::Type::SceneHolds: return "SceneHolds";
     // the shared shop stock
@@ -162,10 +161,17 @@ const char* type_name(uint32_t type) {
     case wire::Type::IntentAck: return "IntentAck";
     case wire::Type::GroupState: return "GroupState";
     case wire::Type::HabitatFind: return "HabitatFind";
-    case wire::Type::SceneRoute: return "SceneRoute";
-    case wire::Type::SceneRouteEnd: return "SceneRouteEnd";
-    case wire::Type::SceneElsewhere: return "SceneElsewhere";
     case wire::Type::AbilitySet: return "AbilitySet";
+    case wire::Type::Warp: return "Warp";
+    case wire::Type::ClaimBeat: return "ClaimBeat";
+    case wire::Type::VoteAsk: return "VoteAsk";
+    case wire::Type::VoteOpen: return "VoteOpen";
+    case wire::Type::VoteAnswer: return "VoteAnswer";
+    case wire::Type::VoteResult: return "VoteResult";
+    case wire::Type::JoinStep: return "JoinStep";
+    case wire::Type::RecordClaim: return "RecordClaim";
+    case wire::Type::RecordVerdict: return "RecordVerdict";
+    case wire::Type::RecordEnd: return "RecordEnd";
     }
     return "?";
 }

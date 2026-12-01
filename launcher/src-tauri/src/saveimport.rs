@@ -152,29 +152,6 @@ pub fn find_sources_here() -> Vec<Source> {
 
 // ---- where the runtime keeps the save ------------------------------------------------------------------------------------------------
 
-/// NXRT_FS_SAVE_DIR, which overrides [fs] save_dir in the runtime and so here too; empty when unset. The tests never see it: they
-/// work in folders of their own, and following the variable would point them at the real save of the PC they run on.
-pub fn env_save_dir() -> String {
-    if cfg!(test) {
-        return String::new();
-    }
-    std::env::var("NXRT_FS_SAVE_DIR").unwrap_or_default()
-}
-
-/// The runtime's [fs] save_dir: relative to the game folder; empty is the launcher's default `save`.
-pub fn save_dir_of(game_dir: &Path, ini_value: &str) -> PathBuf {
-    let v = ini_value.trim();
-    if v.is_empty() {
-        return game_dir.join("save");
-    }
-    let p = Path::new(v);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        game_dir.join(p)
-    }
-}
-
 /// [account] uid (32 hex digits: hi then lo) to the folder name the runtime uses: each u64 as 8 little-endian bytes in hex.
 pub fn uid_key(uid_hex: &str) -> Option<String> {
     let h = uid_hex.trim();
@@ -207,12 +184,10 @@ fn meta_attr_matches(meta: &Path) -> bool {
 /// The runtime's save folder and the account folder the game uses for the active profile, from pkp.ini (settings::read_pkp, the
 /// runtime's own rule for repeated keys). Import, backup, restore and rollback all ask here.
 pub fn locate(game_dir: &Path) -> (PathBuf, String) {
-    let pkp = crate::settings::read_pkp(game_dir);
-    let get = |k: &str| pkp.get(k).cloned().unwrap_or_default();
-    let env = env_save_dir();
-    let sd = save_dir_of(game_dir, &if env.trim().is_empty() { get("fs.save_dir") } else { env });
+    let sd = crate::paths::save_dir(game_dir);
+    let uid = crate::settings::read_pkp(game_dir).get("account.uid").cloned().unwrap_or_default();
     // with profiles, a profile other than the first plays its own account folder, not the newest one
-    let key = crate::profiles::strict_save_key(game_dir).unwrap_or_else(|| target_key(&sd, &get("account.uid")));
+    let key = crate::profiles::strict_save_key(game_dir).unwrap_or_else(|| target_key(&sd, &uid));
     (sd, key)
 }
 
@@ -407,6 +382,32 @@ save_dir = second
         let (sd, _) = locate(&dir);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(sd, dir.join("second"));
+    }
+
+    #[test]
+    fn the_first_profile_keeps_its_own_save_when_another_profile_saved_later() {
+        let dir = std::env::temp_dir().join(format!("pkp-locate-prof-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let own = "0123456789abcdef0123456789abcdef";
+        fs::create_dir_all(dir.join("save").join("account")).unwrap();
+        fs::write(dir.join("pkp.ini"), format!("[fs]
+save_dir = save
+[account]
+uid = {own}
+nickname = Ash
+")).unwrap();
+        let first = account_key_of(own);
+        fs::write(dir.join("save").join("account").join(format!("{first}.meta")), meta_text(&first)).unwrap();
+        let jake = crate::profiles::add(&dir, "Jake").unwrap().profiles.into_iter().find(|p| p.name == "Jake").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let theirs = account_key_of(&jake.uid);
+        fs::write(dir.join("save").join("account").join(format!("{theirs}.meta")), meta_text(&theirs)).unwrap();
+        let (_, key) = locate(&dir);
+        crate::profiles::select(&dir, &jake.id).unwrap();
+        let (_, jake_key) = locate(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(key, first, "the first profile's backups, import and editor must use its own folder, not the newest one");
+        assert_eq!(jake_key, theirs);
     }
 
     #[test]

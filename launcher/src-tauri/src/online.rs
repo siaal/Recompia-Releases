@@ -22,8 +22,6 @@ use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use crate::ini::Ini;
-use crate::settings::PKP_INI;
 
 /// The presence API's address. Public reads; writes need the token.
 /// None: the project runs no presence server at present (the old one, api.recompia.com, is gone and that name is no longer the
@@ -42,10 +40,10 @@ const POLL: Duration = Duration::from_secs(5);
 /// How long `finish` waits for the leave before it lets go.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
-/// True when `[pkp] online_presence` in this game folder's pkp.ini is on. Missing or anything else: off.
+/// True when `[pkp] online_presence` is on as the game reads it (pkp.ini, or the active player's player.ini once pkp.ini names one).
+/// Missing or anything else: off.
 pub fn switched_on(game_dir: &Path) -> bool {
-    let ini = std::fs::read(game_dir.join(PKP_INI)).ok().map(|b| Ini::parse(&String::from_utf8_lossy(&b)));
-    let v = ini.and_then(|i| i.get("pkp", KEY)).unwrap_or_default();
+    let v = crate::settings::read_pkp(game_dir).remove(&format!("pkp.{KEY}")).unwrap_or_default();
     matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
@@ -238,6 +236,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::PKP_INI;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};

@@ -153,5 +153,13 @@ $pkg = Join-Path $stage $oldName
 Remove-Item -Force (Join-Path $pkg 'Recompia.exe')
 Put $Launcher 'PokopiaLauncher.exe'
 Readme 'PokopiaLauncher.exe'
+# RecompLauncher starts the first program in the list that is there, and its updates never remove a file its releases did not ship: an
+# install of this copy can still hold an older Recompia.exe (the launcher's own update across the rename put one there), so its own
+# launcher comes first
+$manifest = Get-Content -Raw "$root\game-build\release_b\recomplauncher.json" | ConvertFrom-Json
+foreach ($part in $manifest.start, $manifest.prepare) {
+    if ($part) { $part.program = @(@($part.program -replace '^Recompia', 'PokopiaLauncher') + $part.program | Select-Object -Unique) }
+}
+[IO.File]::WriteAllText((Join-Path $pkg 'recomplauncher.json'), ($manifest | ConvertTo-Json -Depth 20) + "`n")
 if (-not (Same (Join-Path $pkg 'PokopiaLauncher.exe') $Launcher)) { throw 'PokopiaLauncher.exe in the old-name copy is not the launcher just built' }
 Zip "$oldName-win64.zip"

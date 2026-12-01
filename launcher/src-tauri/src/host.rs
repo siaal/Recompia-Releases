@@ -320,41 +320,37 @@ pub fn native_setup_tools(game_dir: &Path) -> Result<SetupTools, String> {
     Ok(SetupTools { python, extract, harness })
 }
 
-/// Everything Set up does on Linux and macOS, for the window and for `--setup`: write pkp.ini from the chosen dump, fetch the
-/// build tools, build pkp from the dump (release model b), then extract and translate the shader corpus. Progress is
+/// With pkp.ini in place, fetch the native tools, build pkp (release model b), then prepare the shader corpus. Progress is
 /// (phase, done, total, message), as the shader job's own.
 pub fn native_set_up_install(
-    cfg: &crate::config::Config,
+    dir: &Path,
+    options: crate::gamebuild::Options,
+    gentle: bool,
     save_dir: Option<PathBuf>,
     log: Option<&crate::shaders::LogFn>,
     cancel: &std::sync::atomic::AtomicBool,
     progress: &mut dyn FnMut(&str, u64, u64, &str),
 ) -> Result<usize, String> {
-    let report = crate::dump::scan(&cfg.dump_dir);
-    let chosen = report.chosen.ok_or_else(|| "Choose usable game files first.".to_string())?;
-    let dir = crate::paths::game_dir_of(cfg);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    crate::settings::ensure_play_paths(&dir, &chosen.exefs, &chosen.romfs, &chosen.romfs_base, &report.aoc_dir)?;
     let tools_dir = crate::paths::exe_dir().join("tools");
-    let writable = tools_dir_for(&dir);
+    let writable = tools_dir_for(dir);
     if crate::gamebuild::is_package_b(&tools_dir) {
         // Linux and macOS fetch their native tools once (Python with lz4 and capstone; macOS compiles with Apple clang)
         let ready = prepare_tools(&writable, cancel, &mut |done, total, message| progress("tools", done, total, &message))?;
         if !ready {
             return Err("Setup paused.".into());
         }
-        if !crate::gamebuild::is_built(&dir, &tools_dir, cfg.build_options()) {
-            let tools = crate::gamebuild::find_tools(&tools_dir, &dir)?;
-            let exefs = native_exefs(&dir);
+        if !crate::gamebuild::is_built(dir, &tools_dir, options) {
+            let tools = crate::gamebuild::find_tools(&tools_dir, dir)?;
+            let exefs = native_exefs(dir);
             let jobs = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2);
             let job = crate::gamebuild::Job {
-                game_dir: dir.clone(),
+                game_dir: dir.to_path_buf(),
                 exefs,
                 jobs,
                 idle: false,
                 log: None,
                 prepare: false,
-                options: cfg.build_options(),
+                options,
                 save_dir,
             };
             let built = crate::gamebuild::run(&job, &tools, cancel, |t| progress(&t.phase, t.done, t.total, &t.message))?;
@@ -363,7 +359,7 @@ pub fn native_set_up_install(
             }
         }
     }
-    native_set_up(&dir, cancel, cfg.gentle_build, log, progress)
+    native_set_up(dir, cancel, gentle, log, progress)
 }
 
 /// Linux and macOS: the exefs the game build reads, `[fs] exefs` of the pkp.ini Set up wrote (relative to the game folder).

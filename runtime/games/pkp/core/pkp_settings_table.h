@@ -16,6 +16,7 @@ namespace table {
 using enum Key;
 using enum Type;
 using enum Applies;
+using enum Scope;
 
 constexpr Spec b(Key k, const char* name, bool def, const char* doc) { return {k, name, Bool, def ? 1.0 : 0.0, "", 0, 0, "", AtStart, doc}; }
 constexpr Spec i(Key k, const char* name, int64_t def, int64_t lo, int64_t hi, const char* doc) {
@@ -33,9 +34,16 @@ constexpr Spec unset_by_default(Spec sp) {
     sp.optional = true;
     return sp;
 }
+// The player's key (Spec::scope): in the active player's own file when there is one. Unmarked keys are the PC's.
+constexpr Spec player(Spec sp) {
+    sp.scope = Player;
+    return sp;
+}
 // A gameplay mod's switch (Spec::gameplay): a bool, on by default, the player opts out. The launcher shows it in Settings > Gameplay.
+// A mod is the player's choice, so its switch and settings are player keys (a new player starts with every extra at its default, 6.1).
 constexpr Spec gameplay(Spec sp) {
     sp.gameplay = true;
+    sp.scope = Player;
     return sp;
 }
 // With gameplay(): a mod the repo owner made optional, off by default (the player opts in).
@@ -52,6 +60,7 @@ constexpr Spec hidden(Spec sp) {
 constexpr Spec under(Key parent, Spec sp) {
     sp.gameplay = true;
     sp.parent = parent;
+    sp.scope = Player;
     return sp;
 }
 
@@ -64,20 +73,20 @@ inline constexpr Spec kSpecs[] = {
     b(FrameTimeFix, "frame_time_fix", true, "Above 60 fps, the game's 60 Hz steps run at the right speed."),
     b(EventHold, "event_hold", true, "With frame_time_fix: hold the game at 60 Hz steps while the camera cannot turn (events, loading)."),
     i(EventHoldMs, "event_hold_ms", 1500, 0, 10000, "How long the event hold stays after free play resumes, in ms."),
-    b(MouseCamera, "mouse_camera", true, "Turn the follow camera with the raw mouse."),
+    player(b(MouseCamera, "mouse_camera", true, "Turn the follow camera with the raw mouse.")),
     b(GameFrameLimit, "game_frame_limit", false, "Keep the game's own 60 Hz frame wait."),
     b(CameraEveryFrame, "camera_every_frame", true, "Place the camera every rendered frame instead of on the game's 120 Hz tick."),
     i(CameraGraceMs, "camera_grace_ms", 250, 0, 5000, "How long after the camera's turn branch last ran the mouse still turns the camera, in ms."),
-    live(d(CameraShoulderSide, "camera_shoulder_side", 0.0, -2.0, 2.0,
-           "Over-the-shoulder camera: how far the view is moved to the side of the character, in blocks (positive: to the right, 0: the game's own camera).")),
-    live(d(CameraShoulderHeight, "camera_shoulder_height", 0.0, -1.0, 2.0,
-           "Over-the-shoulder camera: how far the view is moved up, in blocks (positive: up, 0: the game's own camera).")),
-    b(MenuMouse, "menu_mouse", true, "The mouse pointer in the game's menus."),
+    player(live(d(CameraShoulderSide, "camera_shoulder_side", 0.0, -2.0, 2.0,
+                  "Over-the-shoulder camera: how far the view is moved to the side of the character, in blocks (positive: to the right, 0: the game's own camera)."))),
+    player(live(d(CameraShoulderHeight, "camera_shoulder_height", 0.0, -1.0, 2.0,
+                  "Over-the-shoulder camera: how far the view is moved up, in blocks (positive: up, 0: the game's own camera)."))),
+    player(b(MenuMouse, "menu_mouse", true, "The mouse pointer in the game's menus.")),
     i(MenuLog, "menu_log", 1, 0, 0, "Menu logging: 0 off, 1 what the pointer does (and the sort's and search's lists), 2 more detail, 3 the layout chain once a second."),
-    b(MenuInGame, "menu_in_game", true, "The mouse pointer also works in menus opened during play."),
+    player(b(MenuInGame, "menu_in_game", true, "The mouse pointer also works in menus opened during play.")),
     s(MenuInGameIgnore, "menu_in_game_ignore", "", "", "Layouts (id/sub ...) never treated as an in-game menu."),
     s(MenuKeyGuides, "menu_key_guides", "881468973=btn_minus", "", "Key guide layouts a click sends a button for (id=action ...)."),   // gitleaks:allow (a layout id)
-    b(KbmIcons, "kbm_icons", true, "Keyboard and mouse icons in the game's button prompts."),
+    player(b(KbmIcons, "kbm_icons", true, "Keyboard and mouse icons in the game's button prompts.")),
     unset_by_default(s(QualityPreset, "quality_preset", "switch2", "switch2 high ultra steamdeck legion_go_s laptop desktop",
                        "When set, the graphics preset (wins over the F1 page's).")),
     d(FogStrength, "fog_strength", 1.0, 0.0, 1.5, "Multiplier on the height fog's amount."),
@@ -86,17 +95,16 @@ inline constexpr Spec kSpecs[] = {
     d(LodDistance, "lod_distance", 1.0, 0.25, 8.0, "When set, multiplier on the distance where placed objects switch to their low-detail model."),
     b(QualityProbe, "quality_probe", false, "Log what the quality hooks see (diagnostics)."),
     i(GameTaa, "game_taa", 0, 0, 2, "Experimental: 1 turns on the engine's camera TAA jitter, 2 also its TemporalAA3 pass switch (0: the game's)."),
-    b(LinkInteractEverywhere, "link_interact_everywhere", false, "Experimental: Link Play visitors can interact outside Palette Town."),
+    player(b(LinkInteractEverywhere, "link_interact_everywhere", false, "Experimental: Link Play visitors can interact outside Palette Town.")),
     // Seamless co-op: written by the launcher into the environment of one launch (NXRT_PKP_COOP, NXRT_PKP_COOP_ROLE, ...), never by a
     // Settings row. Not a gameplay mod: it is a way to start the game, not a change to how it plays.
     b(Coop, "coop", false, "Launcher only: this launch plays a seamless co-op session (with coop_role, coop_group and coop_member)."),
     unset_by_default(s(CoopRole, "coop_role", "", "host visit", "Launcher only, with coop: host opens the co-op session, visit joins it.")),
     s(CoopGroup, "coop_group", "", "", "Launcher only, with coop: the id of the co-op group this launch plays in."),
     s(CoopMember, "coop_member", "", "", "Launcher only, with coop: this player's member id in the group (32 hex digits)."),
-    unset_by_default(i(CoopMembers, "coop_members", 0, 0, 16, "Launcher only, with coop: how many members the group has; the session waits for all of them (0: no waiting).")),
     b(UuidRepair, "uuid_repair", true, "At start, give a save with the player UUID earlier builds shared a UUID of its own."),
     gameplay(b(JumpMomentum, "jump_momentum", true, "A running jump keeps the running speed in the air.")),
-    d(JumpMomentumStrength, "jump_momentum_strength", 1.0, 0.0, 1.0, "With jump_momentum: how much of the extra running speed is kept."),
+    player(d(JumpMomentumStrength, "jump_momentum_strength", 1.0, 0.0, 1.0, "With jump_momentum: how much of the extra running speed is kept.")),
     gameplay(b(CameraAim, "camera_aim", true, "Abilities and tools aim where the camera looks instead of where the character faces.")),
     under(CameraAim, i(CameraAimReach, "camera_aim_reach", 0, 0, 4, "With camera_aim: extra cells of reach (0: the game's own range).")),
     live(b(CameraAimDebug, "camera_aim_debug", false, "Draw camera aim's ray, the cells it tested and the cell it picked (debugging).")),
@@ -115,10 +123,10 @@ inline constexpr Spec kSpecs[] = {
     s(EventsFile, "events_file", "pokopia_events.tsv", "", "The Events tab's list: one event per line, start date, end date and name, separated by tabs. No file: the built-in list of the game's events."),
     gameplay(b(SaveNow, "save_now", true, "The pause menu's Save prompt and the quick-save key write the save and keep the player in the world.")),
     // Not read by the runtime: the launcher reads it while the game runs, so the Online tab of the game's Settings and the launcher share it.
-    live(b(OnlinePresence, "online_presence", false, "Launcher only (online.rs): while the game runs, tell the Recompia online server that this player is online, with the launcher's online name, version, Windows or Linux and the creatures-at-home count. Sends data off the PC, so off by default.")),
+    player(live(b(OnlinePresence, "online_presence", false, "Launcher only (online.rs): while the game runs, tell the Recompia online server that this player is online, with the launcher's online name, version, Windows or Linux and the creatures-at-home count. Sends data off the PC, so off by default."))),
     // Read by the network services at start (game::Info::report_online, pkp_game.cpp). On by default so events that need a connection
     // start on their date; online services other than the clock and nifm answers still fail.
-    b(OnlineEvents, "online_events", true, "The game is told it has an internet connection, so events that need one the first time (Apples to Applin) can start. Nothing is sent: online services still fail."),
+    player(b(OnlineEvents, "online_events", true, "The game is told it has an internet connection, so events that need one the first time (Apples to Applin) can start. Nothing is sent: online services still fail.")),
     live(i(Resolution, "resolution", 0, 0, 100, "On a phone, the 3D picture's resolution in percent of the screen per side, 15 to 100 (0: worked out once from [display] render_scale and [upscale] scene_scale, the keys before it).")),
     live(s(DynamicResolutionMode, "dynamic_resolution_mode", "gpu", "gpu thermal", "On a phone with Dynamic Resolution: gpu follows the GPU's time per frame; thermal also caps the resolution by the phone's thermal headroom (dynamic_resolution_headroom, same section), so the GPU can run at lower clocks before the phone throttles.")),
     live(d(DynamicResolutionHeadroom, "dynamic_resolution_headroom", 0.85, 0.5, 0.95, "With dynamic_resolution_mode = thermal: the thermal headroom to hold (1.0 = the severe throttling status; about 0.033 per degree C); the device's light-throttling threshold minus 0.03 when lower.")),
@@ -129,6 +137,7 @@ static_assert(sizeof(kSpecs) / sizeof(kSpecs[0]) == static_cast<size_t>(Count), 
 // Keys of older builds, read and ignored without a warning (an old pkp.ini keeps loading); the launcher never writes them.
 inline constexpr const char* kRetired[] = {
     "link_story_coop",   // Story co-op (every player's own story), replaced by seamless co-op (coop)
+    "coop_members",      // the launch roster a co-op session waited for, retired by drop-in / drop-out (members join any time)
 };
 
 constexpr bool in_key_order() {
@@ -158,6 +167,15 @@ constexpr bool mods_ok() {
     return true;
 }
 static_assert(mods_ok(), "[pkp] gameplay markers: a switch is a bool (opt_in: default off), a setting's parent is a shown switch");
+
+// Every gameplay row is a player key: a mod switch left in the shared game ini would become every player's default (an extra switched off
+// included), and a new player must start with every extra at its table default.
+constexpr bool mods_are_players() {
+    for (const Spec& sp : kSpecs)
+        if (sp.gameplay && sp.scope != Player) return false;
+    return true;
+}
+static_assert(mods_are_players(), "[pkp] a gameplay row is a player key (scope Player)");
 
 // Release check (PKP_GAMEPLAY_DEFAULTS_CHECK, pkp_settings_table.cpp): every switch the repo owner did not make opt_in defaults on.
 constexpr bool switches_default_on() {

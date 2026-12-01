@@ -21,7 +21,7 @@ constexpr uint64_t kHabitats = 0x6f89a4, kHabitatSize = 0xc;     // save root +:
 constexpr uint64_t kMoveKnown = 0x6d82f0, kMoveSize = 8;         // save root + id * 8: u8 bit 0 learned (ids 1..0x3c)
 constexpr uint64_t kEmoteKnown = 0x6d84f4;                       // save root + id: u8 bit 0 learned (ids 1..0x64)
 constexpr uint64_t kBuildingBuilt = 0x73b1d4;                    // save root + id: u8 bit 0 built (ids 0..0x7f)
-constexpr uint32_t kCreatureMax = 0x3ff, kHabitatMax = 500, kMoveMax = 0x3c, kEmoteMax = 0x64;
+constexpr uint32_t kCreatureMax = layout::kCreatureMax, kHabitatMax = layout::kHabitatMax, kMoveMax = 0x3c, kEmoteMax = 0x64;
 constexpr double kFlushEvery = 30.0;
 
 Seen g_recipes;

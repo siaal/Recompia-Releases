@@ -19,6 +19,7 @@
 
 #include "nxrt/extras.h"
 #include "nxrt/gfx_tuning.h"
+#include "nxrt/play_files.h"
 
 namespace nxrt::play {
 
@@ -391,11 +392,32 @@ const char* key_wheel_cycles();
 // Unknown sections/keys are ignored with a warning in *warnings (not an error); a malformed value of a known key is an error.
 // parse_settings starts from default_settings() and applies the text on top. If the text has any [bindings.*] section, the default
 // bindings are dropped first (the file is then the whole truth); a file without bindings sections keeps the default bindings.
-bool parse_settings(const std::string& text, Settings* out, std::string* err, std::vector<std::string>* warnings = nullptr);
-std::string format_settings(const Settings& s);        // canonical text, parse_settings(format_settings(s)) reproduces s
-// false + defaults in *out when the file is missing (err empty) or invalid (err set). *warnings (optional) gets the skipped lines: unknown
-// sections and keys, bad values of fixed keys (those keep their default; only a broken line or binding makes the file invalid).
-bool load_settings(const std::string& path, Settings* out, std::string* err, std::vector<std::string>* warnings = nullptr);
-bool save_settings(const std::string& path, const Settings& s, std::string* err);   // writes atomically (temp file + rename)
+// With the player's own file (nxrt/play.h SettingsFiles) each file is one part of the settings (play_config_table.h SettingScope):
+// `part` reads only that part's sections and keys and skips the rest without a warning. The Pc part never touches the bindings, and
+// a shared file is always a file of its own: an older [meta] defaults_rev brings its keys to the newer factory values.
+enum class FilePart : uint8_t { Whole, Pc, Player };
+bool parse_settings(const std::string& text, Settings* out, std::string* err, std::vector<std::string>* warnings = nullptr,
+                    FilePart part = FilePart::Whole);
+// canonical text, parse_settings(format_settings(s)) reproduces s; a part writes only its sections and keys ([meta] in both)
+std::string format_settings(const Settings& s, FilePart part = FilePart::Whole);
+
+// What loading one file found, for the caller's log and its .bad / .bak copies (play_startup.cpp).
+struct FileLoad {
+    std::string path;
+    bool existed = false;           // the file was there
+    bool ok = false;                // read and parsed; false: missing (err empty) or unreadable / invalid (err set), its part is the factory's
+    bool made = false;              // the player's file was missing: its part comes from the shared file's player sections (or the factory's)
+    bool seeded = false;            // made from the shared file's player sections (false: the factory's)
+    bool migrated = false;          // brought to the current defaults revision: keep the old file as .bak, then save
+    std::string migration_added;    // what the migration added, for the log
+    std::string err;
+    std::vector<std::string> warnings;   // the skipped lines: unknown sections and keys, bad values of fixed keys (those keep their default)
+};
+// Loads the settings from their files into *out. `shared` is the shared file's outcome, `player` the player's file's (left alone without
+// one). False when a file that exists could not be read or parsed (its part is then the factory's).
+bool load_settings(const SettingsFiles& files, Settings* out, FileLoad* shared, FileLoad* player);
+// Writes each file atomically (temp file + rename): the player's file gets the player's part; the shared file the PC's part and the
+// player's sections it already holds, unchanged, so a start without a player's file (an older release) still finds its controls there.
+bool save_settings(const SettingsFiles& files, const Settings& s, std::string* err);
 
 }  // namespace nxrt::play

@@ -18,12 +18,14 @@ int defaults_rev() {
 
 // Factory values a later revision changed (GameDefaults::changes): where the file still has the old factory value, it takes the new one.
 // "Still has" = setting the old value changes nothing in the written file, so any value the player picked stays.
-void apply_default_changes(Settings* s, int file_rev, std::string* added) {
+void apply_default_changes(Settings* s, int file_rev, std::string* added, FilePart part) {
     const GameDefaults* gd = game_defaults();
     for (unsigned i = 0; gd && i < gd->change_count; ++i) {
         const GameDefaultChange& c = gd->changes[i];
         const SettingSection* sec = find_section(lower(c.section));
         if (c.rev <= file_rev || !sec) continue;
+        const int r = find_setting(sec->name, lower(c.key));
+        if (!in_part(r >= 0 ? setting_scope(settings_table()[r]) : sec->scope, part)) continue;
         Settings old = *s, now = *s;
         bool known = false;
         std::string msg;

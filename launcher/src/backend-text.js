@@ -30,6 +30,7 @@ const TEXTS = [
   msg('Setup is running. Pause it first.'),
   msg('An update is being installed. Wait for it to finish.'),
   msg('The shader files are being repacked. Wait for it to finish, or stop it in Settings.'),
+  msg('The DLSS file is being downloaded. Wait for it to finish.'),
   // settings.rs: the add-on folder in pkp.ini was gone at Play
   msg('The add-on content folder was not found, so add-on areas, creatures and shop items stay locked. Choose game files that include the add-ons on the Set up page.'),
   msg('The add-on content folder was not found, so it now points at the add-ons in your chosen game files.'),
@@ -251,6 +252,8 @@ const TEXTS = [
   msg('The name cannot have control characters.'),
   msg('There is already a profile called {1}.'),
   msg('That profile does not exist.'),
+  msg('There is no profile called "{1}". Profiles: {2}.'),   // profiles::find: --play --profile, or a window start's --profile
+  msg('"{1}" matches more than one profile ({2}). Type the name exactly.'),
   msg('The first profile holds the existing save and cannot be removed.'),
 
   // relay_cmds.rs

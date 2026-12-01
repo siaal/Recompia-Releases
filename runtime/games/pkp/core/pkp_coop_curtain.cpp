@@ -4,6 +4,9 @@
 // the warp next to the host, which seamless co-op makes without the game's menus. The session part (pkp_coop_session.cpp) says when;
 // this part only fades and draws. It is the co-op feature's overlay layer, drawn over the picture and under the overlay's own menu.
 // A second, dimmer line (hint) is set by the session part where a dialog of the game's that waits for A may sit under the cover.
+// A cover is never held for good (census A-130): kHoldMax after its last cover() it fades out by itself with a warning, whatever the
+// session part does (a join or leave that ended on a path that never lifts). Its own clock, not a claim (pkp_coop_lease.h): the
+// cover spans this process's own session join and leave, which end every claim, and the claims' clock stops in the trip window.
 #include "core/pkp_coop_internal.h"
 
 #include <algorithm>
@@ -12,6 +15,7 @@
 #include <mutex>
 #include <string>
 
+#include "nxrt/log.h"
 #include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::curtain {
@@ -20,10 +24,12 @@ namespace {
 
 constexpr double kFade = 0.3;   // seconds to fade in or out
 constexpr double kNever = std::numeric_limits<double>::infinity();
+constexpr double kHoldMax = 60.0;   // past every natural end: a join's 30 s timeout, then 16 s of arrival cover and the warp
 
 struct State {
     std::mutex m;
     double cover_at = -kNever, lift_at = -kNever;   // lift_at: when the fade out starts (kNever: held)
+    double held_at = 0;                              // the last cover() of a held cover
     std::string text, hint;
 };
 State& st() {
@@ -31,8 +37,16 @@ State& st() {
     return s;
 }
 
+// A held cover past kHoldMax starts its fade out (caller holds the lock).
+void expire(State& s, double now) {
+    if (s.lift_at != kNever || now - s.held_at < kHoldMax) return;
+    s.lift_at = now;
+    NXLOG_W("pkp", "Co-op curtain: held %.0f s with no lift (\"%s\"); lifted by its own limit", now - s.held_at, s.text.c_str());
+}
+
 // The cover's opacity at now, 0..1 (caller holds the lock).
-double alpha(const State& s, double now) {
+double alpha(State& s, double now) {
+    expire(s, now);
     if (now < s.cover_at) return 0.0;
     const double in = std::min(1.0, (now - s.cover_at) / kFade);
     const double out = now < s.lift_at ? 1.0 : std::max(0.0, 1.0 - (now - s.lift_at) / kFade);
@@ -51,6 +65,7 @@ void cover(const char* text) {
     if (a <= 0.0) s.cover_at = now;
     else if (s.lift_at != kNever) s.cover_at = now - a * kFade;   // fading out: back in from the opacity it has now
     s.lift_at = kNever;
+    s.held_at = now;
     s.text = text;
     s.hint.clear();
 }

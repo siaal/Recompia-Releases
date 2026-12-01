@@ -15,6 +15,7 @@
 #include "nxrt/kernel.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#include "nxrt/play_files.h"
 #include "nxrt/services.h"
 #include "nxrt/text.h"
 #include "services_internal.h"
@@ -228,9 +229,12 @@ bool supported_or_sibling(Language want, uint32_t mask, Language& out) {
 }
 
 // The player's pick in the play-mode settings file ([tweaks] language of controls.ini, set from the launcher), or "" when there is none. Read
-// here with the plain ini reader so the language is known before the play-mode settings are loaded.
+// here with the plain ini reader so the language is known before the play-mode settings are loaded. [tweaks] is the player's: with a
+// player's own file it is read from there; a player's file that is not there yet is made from the shared file's part at play mode's load,
+// so the shared file's pick is the one it will hold.
 std::string controls_language() {
-    const std::string rel = config_get_str("play", "controls", "controls.ini");
+    const play::SettingsFiles files = play::settings_files();
+    const std::string rel = files.split() && GetFileAttributesA(files.player.c_str()) != INVALID_FILE_ATTRIBUTES ? files.player : files.shared;
     char full[MAX_PATH];
     if (!GetFullPathNameA(rel.c_str(), MAX_PATH, full, nullptr)) return {};
     char buf[64] = {};

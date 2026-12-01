@@ -34,6 +34,7 @@
 //   - the authority sends the ids claimed in its save (ChallengesClaimed); a member reads it only as "the host has done it";
 //   - Cloud Island (stage 0x11) keeps its own challenges: nothing is sent, paid or changed there.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -87,7 +88,7 @@ bool in_play() {
     return (session_bits() & layout::kSessionOnline) && link::in_session() && stage() != layout::kStageCloudIsland;
 }
 // A member in the group's world (the visitor bit: the game's challenge code reads the host's mirror).
-bool member_here() { return in_play() && !link::is_authority() && (session_bits() & layout::kSessionVisitor); }
+bool member_here() { return in_play() && link::standing() == link::Standing::Member; }
 
 // The authority: the ids claimed in its save, to every member when the set grew (or all is due).
 void send_claimed(uint64_t recs) {

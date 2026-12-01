@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The mods the launcher carries itself: a package built into the launcher (`launcher/src-tauri/carried/`) that stands in for the mod
-//! hub's copy of the same mod until the hub has a newer version. Today: Community Achievements 0.4.1 (the visited-place fix and
-//! achievements.json), while the hub still has 0.4.0. Its source is the Modtopia repository's `catalog/community-achievements`.
+//! hub's copy of the same mod until the hub has a newer version. Today: Community Achievements 0.4.3 (each player's achievements are
+//! their own, the progress so far copied to the first player, on top of 0.4.1's visited-place fix and achievements.json), while the
+//! hub still has 0.4.0. Its source is the Modtopia
+//! repository's `catalog/community-achievements`.
 //!
 //! - Installing (`mods_install::install_best`): the carried package when the hub has no newer version (or cannot be reached), else the
 //!   hub's. A tie goes to the carried one: the hub's copy of the same version may not hold the fix.
@@ -28,9 +30,9 @@ pub struct Carried {
 
 const CARRIED: &[Carried] = &[Carried {
     id: crate::achievements::MOD_ID,
-    version: "0.4.1",
-    file: "community_achievements-0.4.1.pkmod",
-    bytes: include_bytes!("../carried/community_achievements-0.4.1.pkmod"),
+    version: "0.4.3",
+    file: "community_achievements-0.4.3.pkmod",
+    bytes: include_bytes!("../carried/community_achievements-0.4.3.pkmod"),
 }];
 
 pub fn find(id: &str) -> Option<&'static Carried> {
@@ -103,8 +105,8 @@ mod tests {
     #[test]
     fn the_hub_wins_only_with_a_newer_version() {
         let c = find(crate::achievements::MOD_ID).unwrap();
-        assert!(c.wins_over(None) && c.wins_over(Some("0.4.0")) && c.wins_over(Some(c.version)));
-        assert!(!c.wins_over(Some("0.4.2")) && !c.wins_over(Some("1.0.0")));
+        assert!(c.wins_over(None) && c.wins_over(Some("0.4.0")) && c.wins_over(Some("0.4.2")) && c.wins_over(Some(c.version)));
+        assert!(!c.wins_over(Some("0.4.4")) && !c.wins_over(Some("1.0.0")));
     }
 
     #[test]

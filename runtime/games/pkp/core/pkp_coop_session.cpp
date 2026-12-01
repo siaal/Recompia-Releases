@@ -16,8 +16,10 @@
 // A joining member arrives at the host world's PC, wherever the host is (in a new game the host is in the first cave, which cannot be
 // reached from there). Once the member can walk again after the load (play mode's in_game comes back about 13 s after the visitor bit,
 // after the game's own last placing), the game's player warp 0x275760(character, vec4* pos, 0, 1, 1, 1, 0, 0, [sp] u8 0) puts it on the
-// host's spot, and the game moves the two a little apart. In a session of two the host's character is the player manager's second slot
-// (+0x38). A second later it looks again and warps once more while still far from the host (at most kPlaceTries warps).
+// host's spot, and the game moves the two a little apart. The host's character is the player character whose member index (+0x5a38)
+// is the session's host index (NM+0xb3380): with three or more players the manager's second slot (+0x38) may be another member's
+// (census C-91). The only other character is taken as it is; with several and none of the host's index, the second slot after
+// kHostMissWait, with a warning listing every index. A second later it looks again and warps once more while still far from the host (at most kPlaceTries warps).
 //
 // A visitor's search that finds nothing (the host not up yet) is made again every kSearchWait, not on the growing backoff: a search costs
 // nothing, and a visitor started before the host would otherwise wait up to kMaxWait after the host is up.
@@ -27,12 +29,16 @@
 // player's world has loaded and the player is back in play (at most kLeaveCover; the game's own error popup when the host quits waits
 // for A under it, so the hint shows at once).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
+#include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 #include "nxrt/log.h"
 #include "nxrt/qpc.h"
@@ -51,14 +57,18 @@ constexpr uint32_t kSmSearched = 1u << 4;
 constexpr double kFirstWait = 3.0, kMaxWait = 30.0;      // backoff between tries
 constexpr double kSearchWait = 2.0;                      // between a visitor's searches that found nothing
 constexpr double kArrivalCover = 16.0, kHintAfter = 6.0, kWarpWait = 1.0, kWarpHold = 0.6, kLeaveCover = 6.0;
-constexpr double kOpenTimeout = 30.0, kSearchTimeout = 15.0, kJoinTimeout = 45.0;
+constexpr double kOpenTimeout = 30.0, kSearchTimeout = 15.0, kJoinTimeout = 30.0;
 
 // area_settled: the stage must have held this long before it counts as loaded without play mode's in_game (unverified: a rig run
 // should show the longest load that still leaves the stage-change record idle)
 constexpr double kAreaStable = 10.0;
+constexpr double kBlockedAfter = 20.0;   // a due try that waits this long for the player to walk is logged
+constexpr refuse::Reason kWalkBlocked{"session.walk_blocked", journal::Area::Session, 30.0};
+constexpr refuse::Reason kFallback{"session.settled_fallback", journal::Area::Session, 60.0};
 
 constexpr uint64_t kWarp = 0x275760;
-constexpr uint64_t kOtherPlayer = layout::kManagerPlayer + 8;
+constexpr uint64_t kSecondSlot = layout::kManagerPlayer + 8;   // the player manager's second character: the fallback
+constexpr double kHostMissWait = 2.0;   // several other characters, none with the host's index, this long: the second slot
 constexpr unsigned kPlaceTries = 3;
 constexpr double kPlaceCheck = 1.0;
 constexpr float kNearHost = 300.0f;   // world units; the game puts the two about 60 apart after a warp
@@ -75,12 +85,17 @@ struct State {
     bool loaded = false;   // in_game went away during the join (the host's world loads)
     double check_at = 0.0, up_at = 0.0, ready_at = 0.0;
     unsigned warps = 0;
+    bool host_missed = false;   // no character has the host's index: logged once per join
+    double missed_at = 0.0;     // ... since (0: not missed)
     // The trip home after the session ended (visit role): covered until the player is back in play.
     bool leaving = false, left_world = false;
+    bool visited = false;   // link::visiting() while the session was up: its end covers the trip home (the bits are gone by then)
     double left_at = 0.0;
     // The stage the player is in and since when (area_settled).
     int stage = -1;
     double stage_since = 0.0;
+    int fallback_stage = -1;   // the stage whose settling by the stability fallback (not play mode) was logged
+    double blocked_since = 0.0;   // the next try is due and the session manager idle, but the player cannot walk: since when (0: not)
 };
 State& st() {
     static State s;
@@ -133,11 +148,42 @@ void searched(::Ctx* c, State& s, uint64_t sm, double now) {
     NXLOG_I(kTag, "Co-op session (visit): joining the host's session (%u found)", results);
 }
 
-uint64_t host_player() {
+uint64_t placed_or_0(uint64_t ch) { return ch && guest::ok(ch, layout::kPosition + 16) ? ch : 0; }
+
+// The session host's character: the one whose member index is NM's host index; the only other one; or, several with none of the
+// host's index for kHostMissWait, the second slot (0: none yet).
+uint64_t host_player(State& s, double now) {
+    const uint64_t nm = guest::rd<uint64_t>(base() + layout::kNetManager);
+    const uint8_t host = guest::ok(nm, layout::kNetHostIndex + 1) ? guest::rd<uint8_t>(nm + layout::kNetHostIndex) : 0xff;
+    const uint64_t me = local_player();
+    uint64_t chars[kPlayerCharacters];
+    const size_t n = player_characters(chars);
+    uint64_t other = 0;
+    size_t others = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (chars[i] == me) continue;
+        uint8_t index = 0xff;
+        guest::read(chars[i] + layout::kPlayerMemberIndex, index);
+        if (index == host) return placed_or_0(chars[i]);
+        other = chars[i];
+        ++others;
+    }
+    if (others <= 1) return placed_or_0(other);
+    if (s.missed_at == 0.0) s.missed_at = now;
+    if (now - s.missed_at < kHostMissWait) return 0;
+    if (!s.host_missed) {
+        s.host_missed = true;
+        std::string seen;
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t index = 0xff;
+            guest::read(chars[i] + layout::kPlayerMemberIndex, index);
+            seen += journal::fmt("%s%u%s", seen.empty() ? "" : " ", index, chars[i] == me ? " (this player)" : "");
+        }
+        NXLOG_W(kTag, "Co-op session (visit): no character has the host's index %u (indices: %s); the second slot is taken", host,
+                seen.c_str());
+    }
     const uint64_t players = guest::rd<uint64_t>(base() + layout::kPlayerManager);
-    if (!guest::ok(players, kOtherPlayer + 8)) return 0;
-    const uint64_t host = guest::rd<uint64_t>(players + kOtherPlayer);
-    return guest::ok(host, layout::kPosition + 16) ? host : 0;
+    return guest::ok(players, kSecondSlot + 8) ? placed_or_0(guest::rd<uint64_t>(players + kSecondSlot)) : 0;
 }
 
 bool placed(const float* p) { return p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f; }
@@ -176,7 +222,7 @@ void place(::Ctx* c, State& s, bool in_game, double now) {
         return;
     }
     if (now - s.ready_at > kArrivalCover) curtain::lift();   // no host to warp to: the cover does not stay
-    const uint64_t me = local_player(), host = host_player();
+    const uint64_t me = local_player(), host = host_player(s, now);
     if (!me || !host) return;
     const float d2 = distance2(me, host);
     if (d2 < 0.0f) return;
@@ -197,13 +243,19 @@ void place(::Ctx* c, State& s, bool in_game, double now) {
 
 }  // namespace
 
-const char* walk_block(bool in_game) {
+const char* world_block(bool in_game) {
     if (!in_game) return "not in play (a game menu over play, a load, or no input)";
     if (!local_player()) return "no local player";
     const uint64_t game = guest::rd<uint64_t>(base() + layout::kGameState);
     if (!guest::ok(game, layout::kStateAutosave + 4)) return "no game state";
     const uint32_t autosave = guest::rd<uint32_t>(game + layout::kStateAutosave);
     if (autosave - 1 < 5) return "an autosave is running";
+    return nullptr;
+}
+
+const char* walk_block(bool in_game) {
+    if (const char* why = world_block(in_game)) return why;
+    const uint64_t game = guest::rd<uint64_t>(base() + layout::kGameState);
     const uint64_t event = guest::rd<uint64_t>(game + layout::kStateEvent);
     if (event && guest::ok(event, layout::kEventBusy + 1) && guest::rd<uint8_t>(event + layout::kEventBusy)) return "the event bus is busy";
     return nullptr;
@@ -222,8 +274,13 @@ bool area_settled(bool in_game) {
     if (!guest::ok(game, layout::kStageRecord + 4)) return false;
     const State& s = st();
     // The record's phase is below kStageRecordReady while a stage change runs (0xffffffff: idle).
-    return guest::rd<uint8_t>(game + layout::kStateStage) == s.stage && qpc::seconds() - s.stage_since >= kAreaStable &&
-           guest::rd<uint32_t>(game + layout::kStageRecord) >= layout::kStageRecordReady;
+    const bool settled = guest::rd<uint8_t>(game + layout::kStateStage) == s.stage && qpc::seconds() - s.stage_since >= kAreaStable &&
+                         guest::rd<uint32_t>(game + layout::kStageRecord) >= layout::kStageRecordReady;
+    if (settled && s.fallback_stage != s.stage) {   // census C-93: the unverified path; the shop rows and skits wait on it
+        st().fallback_stage = s.stage;
+        refuse::say(kFallback, -1, "stage %d counts as settled by %.0f s of stability, play mode was not seen (the fallback)", s.stage, kAreaStable);
+    }
+    return settled;
 }
 
 void tick(::Ctx* c, bool in_game) {
@@ -243,7 +300,8 @@ void tick(::Ctx* c, bool in_game) {
         }
         s.step = Step::Up;
         s.backoff = kFirstWait;
-        if (role() == CoopRole::Visit) place(c, s, in_game, now);
+        s.visited = link::visiting();
+        if (s.visited) place(c, s, in_game, now);
         return;
     }
     if (s.step == Step::Up) {
@@ -251,8 +309,11 @@ void tick(::Ctx* c, bool in_game) {
         s.place = Place::Loading;
         s.loaded = false;
         s.warps = 0;
+        s.host_missed = false;
+        s.missed_at = 0.0;
         s.next_try = now + kFirstWait;
-        if (role() == CoopRole::Visit) {
+        if (s.visited) {
+            s.visited = false;
             s.leaving = true;
             s.left_world = false;
             s.left_at = now;
@@ -275,7 +336,15 @@ void tick(::Ctx* c, bool in_game) {
     switch (s.step) {
         case Step::Wait:
             if (drop::closing()) return;   // a member's game is about to close: no new session
-            if (now >= s.next_try && idle && can_walk(in_game)) start(c, s, sm, now);
+            if (now < s.next_try || !idle) return;
+            if (const char* block = walk_block(in_game)) {   // census C-90: the next try is due, the player is not free
+                if (s.blocked_since == 0.0) s.blocked_since = now;
+                if (now - s.blocked_since >= kBlockedAfter)
+                    refuse::say(kWalkBlocked, -1, "the session's next try has waited %.0f s: %s", now - s.blocked_since, block);
+                return;
+            }
+            s.blocked_since = 0.0;
+            start(c, s, sm, now);
             return;
         case Step::Opening:
             if (now - s.started > kOpenTimeout) retry_later(s, now, "the session did not come up");

@@ -99,7 +99,15 @@ impl crate::update::GameCode for GameStep {
             options: self.options,
             save_dir: self.save_dir.clone(),
         };
-        let built = gamebuild::run(&job, &tools, cancel, |t| report(&t.phase, t.done, t.total)).map_err(failed)?;
+        // the steps into setup.log as Set up writes them (setup_run.rs): without them a stuck prepare left no trace of where
+        let mut last = (String::new(), 0u64, String::new());
+        let built = gamebuild::run(&job, &tools, cancel, |t| {
+            if setuplog::progress_worth_logging(&mut last, &t.phase, t.done, t.total, &t.message) {
+                (self.log)(&format!("[{}] {}", t.phase, t.message));
+            }
+            report(&t.phase, t.done, t.total)
+        })
+        .map_err(failed)?;
         (self.log)(if built { "=== Update: the game code is prepared" } else { "=== Update: preparing the game code was cancelled" });
         self.prepared.set(built);
         Ok(built)

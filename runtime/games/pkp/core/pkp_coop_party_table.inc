@@ -6,9 +6,9 @@
 // What is a row and what is not. A check of what a player HAS (a creature following, an item, something unlocked) is the party's:
 // true when it is true of any player. A story trigger on WHERE a player is (its cell in a box, its distance to a creature, its area)
 // is the party's too, on the authority only (owner rule: a game check of one player that moves the game on looks at every active
-// player): true when any session player is there. A member in the host's world runs no contents record (its matcher is held,
-// pkp_coop_memberhold.cpp), so the authority alone answers a contents trigger for the party and its record runs once, there; a
-// member keeps the game's own answer, which nothing there acts on. A quest condition keeps the member's own answer too (a quest
+// player): true when any session player is there. A member keeps the game's own answer, for its own player's records (the record
+// claims, pkp_coop_claims.h): a record the authority matched for a member waits there for that member's claim, and runs once,
+// on the one process the claims say. A quest condition keeps the member's own answer too (a quest
 // step is a state both reach, with no action of its own). What a player is DOING right now (busy, the thing in its hand,
 // "this player pressed / talked") names who is acting and stays that player's: no row. A refusal is never widened to the party: it
 // either stays the acting player's (no row) or, when its reason does not exist in a session, is switched off for everyone (a
@@ -39,11 +39,11 @@
 //   PKP_PARTY_PRED(entry, fact, word, tag, what)        a predicate function about one creature and this player, answered whole
 //     entry   main offset of the function's first instruction (an entry hook: x0 its argument, x30 its caller)
 //     fact    the party fact that answers it (pkp_coop_party.cpp): Owns. Members only: the authority's own answer already is the
-//             group's; the callers that keep the game's answer, by their return address, are listed with the fact in
-//             pkp_coop_party_answers.cpp
+//             group's; the callers that keep the game's answer, by their return address, are the Own rows of pkp_coop_party_callers.inc (every call site is listed;
+//             an unlisted caller is refused and answered by default)
 //   PKP_PARTY_NEAR(entry, word, tag, what)              the near predicate (data id, radius), answered whole for the contents
 //     entry   main offset of the function's first instruction (an entry hook: w0 the data id, s0 the radius, x30 its caller). Only the
-//             callers listed with it in pkp_coop_party_answers.cpp; a contents trigger, as PlacedNear
+//             callers the Party rows of pkp_coop_party_callers.inc name; a contents trigger, as PlacedNear
 //   PKP_PARTY_LEADER(site, leader_reg, mine_reg, word, tag, what)  a compare of a creature's leader with this player
 //     site        main offset of the compare (a midhook: it runs before the compare)
 //     leader_reg  the register holding the actor id of the creature's leader
@@ -118,6 +118,14 @@ PKP_PARTY_COUNT(0x126f58, 0x2e9d74, 0x18, 21, 22, 0x710012dfu, "bag", "a story s
 PKP_PARTY_COUNT(0x126e44, 0x5b253c, 0x08, 20, 21, 0x710012bfu, "bag", "the same for the story's other item test (condition 0x7da)")
 PKP_PARTY_COUNT(0x11d118, 0x2e9d74, 0x18, 20, 0xff, 0x6b20229fu, "bag", "a quest that waits for an item is met when any one player holds it (quest condition 0x11)")
 
+// ---- a player has items of a category: any one player's bag (contents condition 0x7e5, 0x126fd0; RE-Q5-Q6-Q26.md Q26) ----
+// 0x6161e0(player, 0x616630, category 1..12) sums the count of every bag slot whose item the category callback 0x616630(item,
+// category) accepts (pure item data, row +0x29 == category). The category is lost after the call (only the count, the wanted number in
+// w20 and the compare in w21 survive), so the row is two hooks: a midhook on the `bl` itself (x2 = the category) and the one after
+// it (x0 = the count). All three records ask "at least". Its paired actions are the player-subject ones (a recipe 0xbcc, a lot 0xf46);
+// the cause of the record is the player whose bag satisfied it (pkp_coop_party_check.cpp does not read this leaf yet).
+PKP_PARTY_COUNT_CAT(0x127038, 0x12703c, 0x6161e0, 20, 21, 0x9413bc6au, 0x710012bfu, "bag category", "a story step that asks for items of a category counts them in any one player's bag (condition 0x7e5)")
+
 // ---- a creature's request for items the players hold (request types 1 and 0xd; the checker 0x613c9c) ----
 // The request checker counts this player's bag for four request types at one site (w21 the type) and for type 0xd a second
 // item right after. Type 0xd only asks to have two items: nothing in the request code raises its progress or takes them, the
@@ -130,6 +138,14 @@ PKP_PARTY_COUNT(0x11d118, 0x2e9d74, 0x18, 20, 0xff, 0x6b20229fu, "bag", "a quest
 PKP_PARTY_COUNT_OF(0x614028, 0x2e9d74, 0x28, 21, 1ull << 0xd | 1ull << 1, 0x12003c16u, "request", "a creature's request for an item is ready, and can be handed in, when any one player of the session holds it (request types 1 and 0xd, the first item)")
 PKP_PARTY_COUNT_OF(0x614560, 0x2e9d74, 0x28, 21, 1ull << 0xd, 0x0b2022d6u, "request", "the second item of a request to have two items (request type 0xd)")
 
+// ---- left out on purpose: this player's own controller state ----
+// Contents conditions 0x889 (the A button is held on an object, +0x53a8 == 2), 0x88e (holding a kind of item), 0x96a (the held item's
+// words, the player object's vt+0x1d0 state) and 0xe7e (the process's camera) read what this player's hand, action or screen is doing
+// right now. Their paired actions are HUD guides, a story talk set and scenes on slot 0 of the process that evaluates them: they are
+// about the player who is holding or looking, so the right evaluator is that player's own process (stage V4, members run their own
+// records). A teammate's controller fields are not carried to the authority (L), and a fed copy would add a feed for 12 records
+// whose actions are local prompts. Until V4 these records answer for the authority's own player. Not widened: 0x1186ec (the busy
+// test, a hold and not a trigger: widening it would hold the authority's story for every player's busy moment).
 // ---- this player befriended the creature: the group's town did (0x284ef4, 47 call sites) ----
 // 0x284ef4(comp) compares the parents of the creature's friend record (as selected: Cloud Island's, on a visitor the copy of the
 // host's, else the own) with this process's user id. On a member that is false for every creature of the group's town, so a
@@ -137,7 +153,7 @@ PKP_PARTY_COUNT_OF(0x614560, 0x2e9d74, 0x28, 21, 1ull << 0xd, 0x0b2022d6u, "requ
 // conditions for one's own creatures (talk conditions 0x7, 0x26, 0x27, 0x46, 0x47, 0x52), the friendship points and meter (they
 // read 0 through 0x31fb00 / 0x3b7ee8), the "has something to say" balloon (0x3af3ec) and its flag (script callback 0x4ab268,
 // whose send to the authority in pkp_coop_friendship.cpp sits behind this test), list availability (0x3bcf9c). A member
-// answers 1 for a creature that has parents, as the host does. Five callers keep the game's answer (kOwnsKept): a member must
+// answers 1 for a creature that has parents, as the host does. Five callers keep the game's answer (the Own rows of pkp_coop_party_callers.inc): a member must
 // not run their step.
 PKP_PARTY_PRED(0x284ef4, Owns, 0xd503237fu, "own creature", "a teammate has the town's creatures as its own, as the host does: the move-in talk option, the talk rows for one's own creatures, their friendship values")
 
@@ -153,17 +169,16 @@ PKP_PARTY_LEADER(0x4dbcbc, 8, 9, 0x6b09011fu, "move in", "a creature that follow
 // The conditions read this process's own player (player manager +0x30), so the authority's records never saw a member at the
 // spot: a story step that waits for "the player" at a place waited for the host. On the authority the answer is now any session
 // player's. The game's own refusal while event slot 0 plays one of its refusing events (0x117838, 0x1106f0) is kept.
-// A member keeps the game's own answer at every row here: it runs no content record and steps no quest (its matcher and its pump
-// are held, pkp_coop_memberhold.cpp), so the record fires once, on the authority.
+// A member keeps the game's own answer at every row here: its records are its own player's, and the record claims let one process
+// run each record (pkp_coop_claims.h), so the record fires once.
 // What does not follow yet: the action a record runs when its condition holds lands on the authority, the process that ran it, so
 // a scene command (2000) plays on the authority's slot 0, an item (0xbea / 0xf46) goes to the authority's bag, and a warp (0x4a6 /
 // 0x4ab) or a character move (0x3e8 / 0x3f2, 0x12aebc) moves the authority's player: when only a member reached the spot, the
 // host is the one warped or moved and sees the scene, and the member sees the story move on with no scene of its own (slice 4c
 // routes scenes to the player who caused them; item and warp actions become "step owed"). Accepted: the group's progress comes
 // first.
-// Left out on purpose (RE-Q12-Q15 1.2): 0x7e5 (a count by item category, later), the held-item and action kinds 0x88e, 0x96a,
-// 0x889 (a teammate's character may not carry those live fields), 0xe7e (the camera is this process's), the busy test 0x1186ec
-// (a hold, not a trigger: widening it would hold the authority's story for every player's busy moment).
+// Left out on purpose: the controller-state kinds 0x889, 0x88e, 0x96a, 0xe7e and the busy test 0x1186ec (the reason is below, at "left
+// out on purpose: this player's own controller state"; 0x7e5 has its row, "a player has items of a category").
 // Quest condition 5 (0x11ccb8, the box at its call of 0x117838): the cell, then min x, y, z in w23, w21, w19 and max in w24, w22,
 // w20 (s16, sign-extended).
 PKP_PARTY_WHERE(0x11cdec, 0x117838, 0x10, 23, 21, 19, 24, 22, 20, 0x2a0003e8u, "place", "a quest that waits for the player at a place is met when any player is there (quest condition 5)")

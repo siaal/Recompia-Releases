@@ -12,6 +12,7 @@ import { readIni, viewOf } from '../linkplay-model.js';
 import { onlineOn, setOnline } from '../online.js';
 import { chip as accountChipOf } from '../cloud-signin-model.js';
 import { readAccount } from '../cloud-signin.js';
+import { reloadThemes } from '../themes.js';
 import { formatDate, highlights, parseReleaseName } from '../markdown.js';
 import { playTimeLine } from '../play-time-model.js';
 import { loadPicker, onPicker, onPickerChange, pickerHtml } from './version-picker.js';
@@ -218,7 +219,8 @@ export function render(el, ctx) {
       toast(errText(err), 'error');
     }
   }
-  // the online account (cloud-signin.js): shown only while Cloud Islands are switched on (Settings > Game > Online); it opens the sign-in screen
+  // the online account (cloud-signin.js): shown only while Cloud Islands are switched on (Settings > Game > Online); it opens the sign-in
+  // screen. It is the playing profile's: read again after a pick below (Settings' Profiles list draws Home anew on the way back)
   const drawAccount = (st) => { accountChip = accountChipOf(st, icon); drawChips(); };
   drawChips();
   readAccount().then(drawAccount);
@@ -251,10 +253,12 @@ export function render(el, ctx) {
     if (e.target.id !== 'profile-pick') return;
     try {
       await api.profileSelect({ id: e.target.value });
+      await reloadThemes();   // the theme is the player's (config.rs PLAYER_FIELDS)
     } catch (err) {
       toast(errText(err), 'error');
     }
     loadProfiles();
+    readAccount().then(drawAccount);   // each player has their own sign-in (cloud_account.rs device_dir)
   });
 
   ctx.on(draw);

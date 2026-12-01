@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Game layer: seamless co-op, a member's deposit into the story's materials drop, stepped once for the group on the authority
 // (pkp_coop_internal.h; RE: modding-docs coop-v2/role-census/build/materials-deposit.md, use-start.md, owner.md).
+// One class by design of the game: the deposit screen manager ([0x3561780] + 0x11d8, open 0xa94b38) has three callers (0x7e6680, the
+// same object's re-open 0x7e7e20, a HUD query 0xfa4258), 0x7e6680 has one caller (0x7e638c, a slot of this class) and the confirm
+// flag 0xa94bbc one (the close 0x7e67c0), so no other gimmick class uses this screen, flag or container type 0x11 slice in 2.0.1a
+// (RE-Q17-Q22.md Q21): there is no general "confirm a screen on the authority" form to derive, and a second class with a screen would
+// bring its own open and close and take a row of its own here (class vtable, container type, stage table). What is general is the ask
+// and replay protocol below.
 //
 // The game, 2.0.1a. The drop is class 0x326dc98 (placed kind 0x1d9, container type 0x11: one container record, index 677, local id 0,
 // slots 1295..1297 of the common store), ten stages in gimmick +0x4a (table #1108, slot 0x144 of the data-table manager):
@@ -60,6 +66,7 @@
 // electricity, the R+0x1718bb0 test and flag 0x91 read on the authority (the group's) -> refused when not met. Accepted: +0x4a + 1
 // and R+0x73b264 as the close writes them; no scene and no clear here (the items are the member's, in the member's store).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_strings.h"
@@ -79,6 +86,7 @@ namespace nxrt::games::pkp::coop::deposit {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kAskDropped{"deposit.ask_dropped", journal::Area::Sync, 10.0};
 constexpr int kGimmickReg = 19, kRecordReg = 20, kAnswerReg = 0;   // at 0x7e693c
 constexpr int kTypeReg = 1, kTempReg = 3;                          // at 0x5b1c84's entry
 constexpr uint64_t kKindOf = 0x50, kOwnerOf = 0x2c8;   // gimmick vtable +: its kind (u16), the owner of a slot (g, slot)
@@ -87,12 +95,12 @@ constexpr uint64_t kCommonStore = 0x1050;           // holder +: the common stor
 constexpr uint64_t kSlotItem = 8, kSlotCount = 0xc, kSlotBytes = 16;
 constexpr uint32_t kItemMask = 0x1fff, kItemMax = 0x11f6;   // a valid slot: item 1..0x11f6 (the close's test)
 constexpr uint32_t kSlotKeep = 0x80000000u;          // 0x5b2f34 keeps only bit 31 of the item word
-constexpr uint32_t kSceneMax = 0xbb7;
+constexpr uint32_t kSceneMax = layout::kPlaySceneMax;
 constexpr uint32_t kRowCategory = 8, kRowCount = 0xc, kRowScene = 0, kRowExtra = 4, kRowNext = 6;
 constexpr uint32_t kItemRows = 101, kCatElectric = 1, kCatTest = 0x13, kCatFlagged = 0x14, kFlag = 0x91;
 constexpr size_t kMaxItems = 3;
 constexpr double kResend = 2.0;      // a member's ask, again while no answer came
-constexpr double kGiveUp = 120.0;    // a member's ask with no answer in the session for this long: its items stay, the ask is dropped
+constexpr double kGiveUp = 60.0;     // a member's ask with no answer in the session for this long: its items stay, the ask is dropped
 constexpr double kOpenWait = 3.0;    // the use's open timer is 0.5 s: no screen after this long is a failed open
 constexpr double kStateEvery = 3.0;  // the authority's stage message
 constexpr double kLookEvery = 0.5;   // the authority looks at its drop's stage this often
@@ -140,6 +148,8 @@ struct State {
     uint16_t hi = 0;
     uint64_t g = 0;
     double use_at = 0;
+    uint64_t host_g = 0;          // the authority: its own use of a drop, watched until its screen opens (or the open failed)
+    double host_at = 0;
     bool asking = false;
     Ask ask;
     double ask_in_session = 0;   // seconds the ask has waited in a session
@@ -308,9 +318,35 @@ bool decide(::Ctx* c, const Ask& a) {
     return true;
 }
 
+// The authority's own use of the drop (on_host_use): the screen up is a use that will close (the close gives it back); an open timer
+// run out, or kOpenWait, with no screen is an open that found no container record: shut as a member's failed open is, and given back.
+void shut(::Ctx* c, uint64_t g);
+
+void host_use_tick(::Ctx* c) {
+    State& s = st();
+    const uint64_t g = s.host_g;
+    if (!g) return;
+    if (!guest::ok(g, layout::kDropTimer + 4) || guest::deref(g) != base() + layout::kDropClass) {
+        s.host_g = 0;   // the object went (a stage change)
+        return;
+    }
+    if (guest::rd<uint8_t>(g + layout::kDropScreen)) {
+        s.host_g = 0;   // open: its close gives it back
+        return;
+    }
+    const double waited = qpc::seconds() - s.host_at;
+    if (guest::rd<float>(g + layout::kDropTimer) > 0.0f && waited <= kOpenWait) return;
+    s.host_g = 0;
+    shut(c, g);
+    const bool given = owner::give_back_host_use(c, g);
+    NXLOG_W(kTag, "Co-op deposit: the host's use of the drop opened no screen after %.1f s (no container record at its cell): %s", waited,
+            given ? "shut and given back, so the others can use it" : "shut; it was not the host's any more");
+}
+
 void authority_tick(::Ctx* c, bool in_game) {
     State& s = st();
     const double now = qpc::seconds();
+    host_use_tick(c);
     if (!session::can_walk(in_game)) return;   // in its world, no load: the asks and the stage message wait
     while (!s.incoming.empty()) {
         Ask& a = s.incoming.front();
@@ -591,16 +627,26 @@ void on_ask_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     a.hi = r.u16();
     a.stage = r.u8();
     a.n = r.u8();
-    if (!r.ok() || a.n > kMaxItems || !link::is_authority()) return;
+    if (!r.ok() || a.n > kMaxItems || !link::is_authority()) {
+        refuse::say(kAskDropped, from, "a DepositAsk from node %d dropped: %s", from,
+                    !r.ok() ? "short body" : a.n > kMaxItems ? "too many items" : "this process is not the authority");
+        return;
+    }
     for (uint8_t k = 0; k < a.n; ++k) {
         a.items[k].item = r.u16();
         a.items[k].count = r.u8();
     }
-    if (!r.ok()) return;
+    if (!r.ok()) {
+        refuse::say(kAskDropped, from, "a DepositAsk from node %d dropped: short item list", from);
+        return;
+    }
     State& s = st();
     for (const Ask& q : s.incoming)
         if (q.id == a.id && !std::memcmp(q.key, a.key, kMemberKeyBytes)) return;   // a resend of one still waiting
-    if (s.incoming.size() >= kIncoming) return;
+    if (s.incoming.size() >= kIncoming) {
+        refuse::say(kAskDropped, from, "a DepositAsk from node %d dropped: %zu asks wait already (the member resends)", from, s.incoming.size());
+        return;
+    }
     a.node = from;
     a.at = qpc::seconds();
     s.incoming.push_back(a);
@@ -633,6 +679,13 @@ void tick(::Ctx* c, bool in_game) {
     if (!c) return;
     if (link::is_authority()) authority_tick(c, in_game);
     else member_tick(c, in_game);
+}
+
+void on_host_use(::Ctx*, uint64_t g) {
+    State& s = st();
+    s.host_g = g;
+    s.host_at = qpc::seconds();
+    NXLOG_I(kTag, "Co-op deposit: the host uses the drop (stage %u); its open is watched", guest::rd<uint8_t>(g + layout::kDropStage));
 }
 
 void reset() { st() = State{}; }

@@ -15,6 +15,8 @@
 // Queued lines wait until the player can walk (no event or menu running), and come at least kGap apart, so none is lost under a
 // cutscene and two do not cover each other.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
 
@@ -31,13 +33,15 @@ namespace nxrt::games::pkp::coop::notice {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kQueueFull{"notice.queue_full", journal::Area::Sync, 30.0};
+constexpr refuse::Reason kBadName{"notice.bad_name", journal::Area::Sync, 30.0};
 
 constexpr uint64_t kShowLine = 0xa8fba0, kTextTemplate = 0x3483e98;
 constexpr uint32_t kTextPlain = 0, kTextString = 0xa8, kArgString = 7, kArgNone = 0xffffffffu;
 constexpr size_t kTextArgs = 0x28, kArgSize = 0x88, kArgCount = 6, kArgText = 0x80;
 constexpr double kGap = 2.5;              // seconds between two queued lines
 constexpr size_t kQueueMax = 8;           // older lines are dropped past this many
-constexpr size_t kNodes = 8;
+constexpr size_t kNodes = link::kNodes;   // a name per node of the session's range
 
 struct State {
     alignas(16) uint8_t text[kTextArgs + kArgCount * kArgSize] = {};   // the line's text, guest-readable
@@ -89,7 +93,10 @@ void line(::Ctx* c, uint8_t slot, const char* text) {
 
 void post(const std::string& text) {
     State& s = st();
-    if (s.queue.size() >= kQueueMax) s.queue.pop_front();
+    if (s.queue.size() >= kQueueMax) {
+        refuse::say(kQueueFull, -1, "the notice \"%s\" is lost: %zu lines wait to be shown, the oldest is dropped", s.queue.front().c_str(), s.queue.size());
+        s.queue.pop_front();
+    }
     s.queue.push_back(text);
     NXLOG_I(kTag, "Co-op notice: \"%s\"", text.c_str());
 }
@@ -103,10 +110,17 @@ void set_slot(uint8_t slot) { st().slot = slot; }
 
 void on_name_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     const uint8_t n = r.u8();
-    if (!r.ok() || n == 0 || n > wire::kNameMax || origin >= kNodes) return;
+    if (!r.ok() || n == 0 || n > wire::kNameMax || !link::node_in_range(origin, "a member's name")) {
+        refuse::say(kBadName, origin, "a MemberName from node %u is ignored: %s", origin,
+                    !r.ok() ? "short body" : n == 0 ? "no name" : n > wire::kNameMax ? "the name is too long" : "the node is outside the session's range");
+        return;
+    }
     char buf[wire::kNameMax];
     r.bytes(reinterpret_cast<uint8_t*>(buf), n);
-    if (!r.ok()) return;
+    if (!r.ok()) {
+        refuse::say(kBadName, origin, "a MemberName from node %u is ignored: the name is cut short", origin);
+        return;
+    }
     std::string name(buf, n);
     for (char& ch : name)
         if (static_cast<unsigned char>(ch) < 0x20) ch = ' ';

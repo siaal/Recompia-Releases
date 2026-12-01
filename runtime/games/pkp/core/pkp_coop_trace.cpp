@@ -21,6 +21,7 @@
 //            only by the host's replication. At the start also this process's own user id and the four of the member table, so two
 //            logs show whose job it is
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -39,6 +40,7 @@ namespace nxrt::games::pkp::coop::trace {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kEventStuck{"trace.event_stuck", journal::Area::Event, 0.0};   // once per record and per change, gated by the caller
 constexpr double kClockEvery = 60.0, kPlayersEvery = 3.0, kCharasEvery = 1.0, kStageLineEvery = 30.0;
 constexpr float kPlayerMoved = 30.0f, kCharaMoved = 150.0f;
 constexpr int kCharaLinesMax = 12, kStageChange = 30, kQuestsPerLine = 16;
@@ -457,9 +459,9 @@ void watch_held(State& s, double t) {
             if (t - h.since < kHeldAfter || (h.logged && !changed)) continue;
             h.logged = true;
             any_logged = true;
-            NXLOG_I(kTag, "Co-op trace: held event %u (slot %d record %d, kind %u) waiting %.0f s: mode 0x%x, flags 0x%06x%s", h.id, slot,
-                    i, h.kind, t - h.since, h.mode, h.flags,
-                    (h.flags >> 22 & 1) ? " (bit 22: waits for the request counters on a visitor)" : "");
+            refuse::say(kEventStuck, -1, "watchdog: queued event %u (slot %d record %d, kind %u) has not started for %.0f s: mode 0x%x, flags 0x%06x%s", h.id,
+                        slot, i, h.kind, t - h.since, h.mode, h.flags,
+                        (h.flags >> 22 & 1) ? " (bit 22: waits for the request counters on a visitor)" : "");
         }
     }
     bool any_held = false;
@@ -474,6 +476,23 @@ void watch_held(State& s, double t) {
 }
 
 }  // namespace
+
+bool chara_census(uint32_t* placed, uint32_t* hash) {
+    const uint64_t r = chara_records();
+    if (!r) return false;
+    uint32_t n = 0, h = 2166136261u;   // FNV-1a over (record index, data id) of every placed character, in record order
+    for (uint32_t i = 0; i < layout::kCharaCount; ++i) {
+        float w;
+        std::memcpy(&w, reinterpret_cast<const void*>(r + i * layout::kCharaStatusStride + kCharaPos + 12), sizeof w);
+        if (w != 1.0f) continue;   // not a set position: not in this area
+        ++n;
+        const uint32_t id = guest::rd<uint16_t>(r + i * layout::kCharaStatusStride + kCharaDataId);
+        for (uint32_t v : {i, id}) h = (h ^ (v & 0xffff)) * 16777619u;
+    }
+    *placed = n;
+    *hash = h;
+    return true;
+}
 
 void tick(bool in_game) {
     State& s = st();

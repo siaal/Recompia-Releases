@@ -22,24 +22,14 @@
 //   autosave; never in this process's trip window), whatever this player does. A wait ends at the stage change, with a refusal
 //   line. List SC+0xdb778's record count (+0x24) is read before and after the post (a one-shot record that
 //   ran is unlinked); most completions have no record waiting, so the counts are shown, not judged.
-// Saves where the notice was lost already (the stuck chain): on the authority, once per area entry (the edge of
-// session::area_settled), in the quest's own stage (0x11ac38): the quest at 3, its scene not played, the building's history bit set
-// (unlocks::building_built; a filter only, as the unlocks share copies members' bits) and this world's building looked up the way
-// condition 0xb81 = 0x129b40 does: each active build record (layout::kBuildRecords, +6 bit 0) finds its object with 0x7716c0 (the
-// record's first 6 bytes are the key; 0x750860 only repacks them), the object's type vt+0x5a8 and its state +0x51. 0x129b40 itself
-// is not called: a condition evaluator writes back into its tree (RE-Q5 14.1). A building of that type in states 7..0xb (0xb81's
-// 7..9, and the two before 0xc): it stands unfinished here, nothing (what a finished building's record holds later is not read,
-// so the states past 0xc do not block). Then the kind 23 list SC+0xdb778 is walked for the waiting record of its content, and the polled
-// list SC+0x786b8 (script ids < 6000) for the record before it (layout's contents lists; an entry is alive while its u32 +8 < 3):
-//   not armed here: a line, and the next entry checks again;
-//   armed, the record before it spent (a spent one-shot record is unlinked; that record is 0xb81 itself, so the building reached
-//   7..9 in this world): the notice is posted;
-//   armed, the record before it still listed (it cannot run any more) and a building of that type at 0xc stands here: the scene
-//   is asked for with the contents' own scene retry (pkp_coop_contents.cpp, the record's own command 2000);
-//   armed, still listed and no finished building here: a waiting line.
-// Nothing is persisted: the row stops holding once the scene played or the quest moved on.
+// Saves where the notice was lost already (the stuck chain, content 1021 record 3 waiting on building 78) are not repaired here: the
+// reconcile (pkp_coop_reconcile.cpp, shape E) finds a record listed in the "building completed" list whose building stands finished
+// here (finished(), below) and posts this same game notice again.
+// A queued notice still waiting kWaitLog after its commit gets one line naming what holds it, and is given up kWaitMax after it
+// (refuse "builddone.notice_given_up"; census A-048: it was bounded only by a stage change).
 #include "core/pkp_contents_lists.h"
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -58,32 +48,20 @@ constexpr uint8_t kDone = 0xc, kNoSender = 0xff, kTypeMax = 0x7f;
 constexpr int kInWorkFirst = 7;   // build states kInWorkFirst..kDone - 1: under construction (0xb81 tests 7..9)
 constexpr int kNone = -1;   // building_state: no active build record holds a building of that type
 constexpr size_t kQueue = 16;
-
-// A stuck chain: the quest at 3 waits on its scene, which the record wait_record of content plays on "building completed", after
-// before_record ran.
-struct Stuck {
-    uint32_t quest;
-    uint16_t scene;
-    uint8_t building;
-    uint16_t content;
-    uint32_t wait_record, before_record;
-};
-constexpr Stuck kStuck[] = {
-    // Content 1021 (#7734), quest 821: record 3 `AND{ 1(record 4), 0x5eb(78) } -> 2000 scene 2230`; record 4 is script id 2000.
-    {821, 2230, 78, 1021, 3, 4},
-};
+constexpr double kWaitLog = 120.0;   // a queued notice waiting this long gets a line
+constexpr double kWaitMax = 600.0;   // and is given up this long after its commit
+constexpr refuse::Reason kLongWait{"builddone.notice_wait", journal::Area::Sync, 0.0};
+constexpr refuse::Reason kGivenUp{"builddone.notice_given_up", journal::Area::Sync, 0.0};
 
 struct Done {
     int8_t type;
     uint8_t from, stage;
     double at;
+    bool told = false;   // its kWaitLog line was written
 };
 struct State {
     std::vector<Done> commits;     // seen at the commit site, the sender not checked yet
     std::vector<Done> waiting;     // a member's, waiting until intents::post_block clears
-    bool settled = false;          // session::area_settled at the last frame
-    bool due = false;              // this area entry's stuck-chain check has not run yet
-    uint8_t due_stage = 0;
 };
 State& st() {
     static State s;
@@ -92,8 +70,6 @@ State& st() {
 
 bool authority() { return link::in_session() && link::is_authority(); }
 
-uint64_t save_root() { return guest::rd<uint64_t>(base() + layout::kSaveRoot); }
-
 uint64_t scheduler() { return contentslists::scheduler(base()); }
 
 uint32_t record_count(uint64_t sc) {
@@ -101,28 +77,11 @@ uint32_t record_count(uint64_t sc) {
     return guest::ok(at, 4) ? guest::rd<uint32_t>(at) : 0;
 }
 
-// Why this is not the moment for the stuck-chain repair (it may ask for a scene), or nullptr when it is.
-const char* busy(bool in_game) {
-    if (talk::talking()) return "this player's own talk";
-    if (travel::moving()) return "a stage change";
-    return session::walk_block(in_game);
-}
-
 // The game's own "building completed" notice; the kind 23 list's record count before (a) and after (b).
 void notify(::Ctx* c, uint64_t sc, int8_t type, uint32_t& a, uint32_t& b) {
     a = record_count(sc);
     guest::call(c, base() + layout::kBuildDoneNotice, sc, static_cast<uint64_t>(static_cast<uint8_t>(type)));
     b = record_count(sc);
-}
-
-bool scene_played(uint64_t root, uint16_t scene) {
-    const uint64_t at = root + layout::kPlayedScenes + (scene >> 3);
-    return !guest::ok(at, 1) || (guest::rd<uint8_t>(at) & (1u << (scene & 7)));
-}
-
-uint8_t quest_state(uint64_t root, uint32_t quest) {
-    const uint64_t at = root + layout::quest_word(quest);
-    return guest::ok(at, 2) ? static_cast<uint8_t>(guest::rd<uint16_t>(at)) : 0;
 }
 
 // The build state +0x51 of this world's building of that type, found as 0x129b40 finds it: kDone when one is finished, else an
@@ -173,9 +132,24 @@ void resolve(::Ctx* c) {
 // The queued notices: dropped at a stage change, posted one a frame when the scheduler can take one (a trip window only holds them).
 void post(::Ctx* c, uint8_t here) {
     State& s = st();
+    const double now = qpc::seconds();
+    if (s.waiting.empty()) return;
+    const bool blocked = entry::in_trip() || intents::post_block(c);
     for (size_t i = 0; i < s.waiting.size();) {
-        const Done& d = s.waiting[i];
+        Done& d = s.waiting[i];
+        if (d.stage == here && now - d.at >= kWaitMax) {
+            refuse::say(kGivenUp, d.from, "build notice type %d from m%u given up: not posted %.0f s after its commit (%s)", d.type,
+                        static_cast<unsigned>(d.from), now - d.at, blocked ? "the scheduler's gate stayed closed" : "no scheduler");
+            s.waiting.erase(s.waiting.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
         if (d.stage == here) {
+            if (!d.told && now - d.at >= kWaitLog) {
+                d.told = true;
+                refuse::say(kLongWait, d.from, "build notice type %d from m%u still waits after %.0f s (%s); given up at %.0f s", d.type,
+                            static_cast<unsigned>(d.from), now - d.at,
+                            entry::in_trip() ? "a trip window" : blocked ? "the scheduler's gate is closed" : "no scheduler", kWaitMax);
+            }
             ++i;
             continue;
         }
@@ -183,7 +157,7 @@ void post(::Ctx* c, uint8_t here) {
             .refused("type %d: the stage changed before the scheduler could take it", d.type);
         s.waiting.erase(s.waiting.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (s.waiting.empty() || entry::in_trip() || intents::post_block(c)) return;   // a post in the trip window is reloaded away
+    if (s.waiting.empty() || blocked) return;   // a post in the trip window is reloaded away
     const uint64_t sc = scheduler();
     if (!sc) return;
     const Done d = s.waiting.front();
@@ -195,50 +169,13 @@ void post(::Ctx* c, uint8_t here) {
     r.out("posted 0x136308; kind 23 list: %u -> %u records", a, b);
 }
 
-// The stuck chains, once per area entry at a safe moment.
-void repair(::Ctx* c, bool in_game, uint8_t here) {
-    State& s = st();
-    const bool settled = session::area_settled(in_game);
-    if (settled && !s.settled) {
-        s.due = true;
-        s.due_stage = here;
-    }
-    s.settled = settled;
-    if (s.due && (!settled || here != s.due_stage)) s.due = false;   // the next entry checks again
-    if (!s.due || !s.waiting.empty() || busy(in_game)) return;
-    const uint64_t root = save_root(), sc = scheduler();
-    if (!root || !sc) return;
-    s.due = false;
-    for (const Stuck& k : kStuck) {
-        if ((guest::call(c, base() + layout::kQuestStage, k.quest) & 0xff) != here) continue;
-        if (quest_state(root, k.quest) != 3 || scene_played(root, k.scene) || !unlocks::building_built(k.building)) continue;
-        const int built = building_state(c, k.building);
-        if (built >= kInWorkFirst && built < kDone) continue;   // it stands unfinished in this world
-        const bool armed = contents::listed(layout::kBuildListDone, k.content, k.wait_record);
-        const bool spent = armed && !contents::listed(layout::kContentsPolled, k.content, k.before_record);
-        journal::Rec r(journal::Area::Sync, "stuck build");
-        r.in("quest %u=3 scene %u unplayed building %u built (state %d here, -1 none); record %u armed=%d record %u spent=%d",
-             k.quest, static_cast<unsigned>(k.scene), static_cast<unsigned>(k.building), built, k.wait_record, armed ? 1 : 0,
-             k.before_record, spent ? 1 : 0);
-        if (!armed) {
-            r.out("waiting: content %u not armed here", static_cast<unsigned>(k.content));
-        } else if (spent) {
-            uint32_t a = 0, b = 0;
-            notify(c, sc, static_cast<int8_t>(k.building), a, b);
-            r.out("posted");
-            r.note("kind 23 list: %u -> %u records", a, b);
-            if (a > 0) r.expect("a record ran").ok(b < a);
-        } else if (built == kDone) {
-            contents::ask_scene(c, k.scene, "was lost in this save (its record waits on a record that can no longer run)");
-            r.out("queued the scene");
-        } else {
-            r.out("waiting: record %u never ran here and no finished building %u stands here", k.before_record,
-                  static_cast<unsigned>(k.building));
-        }
-    }
-}
-
 }  // namespace
+
+bool completed(::Ctx* c, uint8_t building) {
+    if (building < 1 || building > kTypeMax || !unlocks::building_built(building)) return false;
+    const int state = building_state(c, building);
+    return state < kInWorkFirst || state >= kDone;   // not standing unfinished here (what a finished building's record holds later is not read)
+}
 
 int on_commit(::Ctx* c) {
     if (!authority()) return 0;
@@ -256,7 +193,7 @@ int on_commit(::Ctx* c) {
     return 0;   // the game's own commit runs
 }
 
-void tick(::Ctx* c, bool in_game) {
+void tick(::Ctx* c, bool) {
     State& s = st();
     if (!c) return;
     if (!authority()) {
@@ -266,7 +203,6 @@ void tick(::Ctx* c, bool in_game) {
     const uint8_t here = session::area_stage();
     resolve(c);
     post(c, here);
-    repair(c, in_game, here);
 }
 
 void on_session_change() { st() = State{}; }

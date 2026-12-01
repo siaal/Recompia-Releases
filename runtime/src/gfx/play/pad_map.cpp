@@ -191,4 +191,13 @@ void map_rumble(float amp_low, float amp_high, const PadSettings& cfg, uint16_t*
     *high = motor(amp_high, cfg.rumble_scale);
 }
 
+float map_rumble_one_motor(const hid::VibrationValue& v, const PadSettings& cfg, float* freq_hz) {
+    *freq_hz = v.amp_high > v.amp_low ? v.freq_high : v.freq_low;
+    if (!cfg.rumble) return 0.f;
+    auto band = [&](float amp) { return std::min(std::clamp(static_cast<double>(amp), 0.0, 1.0) * std::max(cfg.rumble_scale, 0.0), 1.0); };
+    const double lo = band(v.amp_low), hi = band(v.amp_high);
+    const double e = std::min(std::sqrt(lo * lo + hi * hi), 1.0);
+    return e > 0.0 ? static_cast<float>(std::pow(e, kOneMotorCurve)) : 0.f;
+}
+
 }  // namespace nxrt::play

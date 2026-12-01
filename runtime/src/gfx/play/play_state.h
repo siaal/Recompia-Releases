@@ -83,7 +83,7 @@ struct G {
     Settings pending;
     bool have_pending = false;
     bool dirty = false;                  // settings changed in the game (Alt+Enter): written at stop
-    std::string path;
+    SettingsFiles files;                 // controls.ini, and the player's own file when there is one (play_config_io.cpp)
     bool loaded = false, started = false, load_ok = true;
 
     FrameLimiter limiter;
@@ -120,16 +120,20 @@ struct G {
     LastDevice last_dev = LastDevice::None;
     int last_pad_kind = 0;
     uint64_t settings_epoch = 1;
+    uint64_t cap_surface_gen = 0;        // platform::surface_generation() the frame cap was last applied for (main thread)
 
     // pads
     uint64_t last_rumble_ns = 0;
     uint16_t rumble_lo = 0, rumble_hi = 0;
+    // the device's own motor (no pad took the rumble): what it plays now and when it was last told
+    float motor_strength = 0.f, motor_hz = 0.f;
+    uint64_t motor_sent_ns = 0;
 
     // present mode requested by the page, applied on the presenting thread
     std::atomic<int> want_present{-1};
 
     // vibration from the game (hid thread) -> pads (main thread)
-    std::atomic<float> vib[2][2] = {};   // [hand][low, high] amplitude
+    std::atomic<float> vib[2][4] = {};   // [hand][low amplitude, high amplitude, low frequency, high frequency]
 
     // rebinding
     std::atomic<int> capture_state{0};   // 0 idle, 1 waiting for an input

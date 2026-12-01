@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer: seamless co-op's field audit (pkp_coop_internal.h fields, FieldDigest in pkp_coop_wire.h). Compare and log only: nothing
-// here writes the game or a save. The digests (pkp_coop_digest.cpp) cover the domains a co-op part carries; the field table maps
+// Game layer: seamless co-op's field audit (pkp_coop_internal.h fields, FieldDigest in pkp_coop_wire.h). Nothing here writes the game
+// or a save: a row that differs for good (its line below) whose digest domain has a repair path asks that domain's repair or pull
+// (digest::request_pull: the authority's entries, taken through the domain's part); a row with no domain, or a watch domain's, is
+// logged only. The digests (pkp_coop_digest.cpp) cover the domains a co-op part carries; the field table maps
 // every shared save field of CMNDAT, and most have no part (RE: modding-docs coop-v2/sync-overhaul, PLAN.md 3.4 and 5.2,
 // RE-Q7-Q8-fields.md). This audit turns a "state differs" report into a named field and copy in the log, before any part writes it.
 //
@@ -25,6 +27,7 @@
 // this process is in its trip window or before the authority answered the pull of its last area entry (entry::synced()); an area
 // entry starts the rows' counts over.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_schema.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -45,21 +48,9 @@ constexpr size_t kBudget = size_t{256} << 10;   // bytes hashed a frame on the a
 constexpr double kRoundEvery = 60.0;            // seconds from one round's start to the next
 constexpr double kMinAge = kRoundEvery / 2;     // a row differs this long, over two rounds, before its line
 
-struct Row {
-    const char* name;
-    uint32_t tag;       // the field table's hash of the field's directory name
-    uint64_t own;       // R + : the first element
-    uint32_t size, count, stride;
-    uint64_t mirror;    // R + : the visitor's copy's first element (0: none)
-    uint32_t mask;      // 0: every bit; else byte j keeps (mask >> 8 * (j & 3)) & 0xff
-    uint8_t domain;     // the digest domain that covers it (0: none)
-};
-constexpr Row kRows[] = {
-#define PKP_FIELD(name, tag, own, size, count, stride, mirror, mask, domain) {name, tag, own, size, count, stride, mirror, mask, domain},
-#include "core/pkp_coop_schema.inc"
-#undef PKP_FIELD
-};
-constexpr size_t kRowCount = sizeof kRows / sizeof kRows[0];
+using schema::Row;
+constexpr const auto& kRows = schema::kRows;   // pkp_coop_schema.h: the generated table, shared with the checks of the hand tables
+constexpr size_t kRowCount = schema::kRowCount;
 constexpr uint64_t span(const Row& w) { return uint64_t{w.count - 1} * w.stride + w.size; }
 constexpr uint64_t hashed(const Row& w) { return uint64_t{w.count} * w.size; }
 constexpr bool rows_ok() {
@@ -164,12 +155,14 @@ void compare(State& s, uint64_t root, size_t i, uint32_t auth, double now) {
     v.logged = true;
     v.auth = auth;
     v.here = here;
+    const bool asked = w.domain && digest::request_pull(w.domain, w.name);   // the digest writes its own line of the ask
     journal::Rec(journal::Area::Sync, "sync audit")
         .in("field=%s auth=%08x here=%08x copy=%s covered=%s age=%.0f", w.name, auth, here, mirror ? "mirror" : "own", covered(w).c_str(),
             now - v.first_at)
         .expect("the host's")
         .ok(false)
-        .note("#%08x, %u rounds", w.tag, v.differs);
+        .note("#%08x, %u rounds; %s", w.tag, v.differs,
+              asked ? "its domain's repair asked" : w.domain ? "its domain has no repair path: logged only" : "no domain: logged only");
 }
 
 }  // namespace

@@ -123,6 +123,7 @@ const game::Info& data_info() {
         g.romfs_min_bytes = 7246052773ull;
         g.play_defaults = &game_defaults();
         g.settings_doc = &settings::doc_rows;
+        g.player_key = &settings::player_key;
         // Modtopia mods (nxrt/mods.h): the default folders of game::ModHost (the launcher and Set up use the same ones), shown to mods as
         // "Recompia <version>".
         // The shader files: the linked-data archive (GLSLC outputs stored as is) and the RDB data files with G2S containers or system

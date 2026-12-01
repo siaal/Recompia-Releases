@@ -1,0 +1,167 @@
+[
+  {
+    "pname": "BCnEncoder.Net",
+    "version": "2.3.0",
+    "hash": "sha256-DU3ssDIFiJAyavLN0j7++TcvpGCUYaAGh84kyc694H4="
+  },
+  {
+    "pname": "CommunityToolkit.HighPerformance",
+    "version": "8.4.0",
+    "hash": "sha256-q9RZZvLlvk1sXuIr5wdBxyTf9o0G2mk23xtNGDf6vGs="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.App.Internal.Assets",
+    "version": "10.0.15",
+    "hash": "sha256-aD8OS/bZkv3rCffoRtkigKUgwmqiBEy9NIoP4RLM0HI="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Authorization",
+    "version": "10.0.13",
+    "hash": "sha256-RqeaCAJbxgAcm6ABo2d5bANJCfq3oNk5jIUs8MWbwKs="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components",
+    "version": "10.0.13",
+    "hash": "sha256-TqmtVlmJQeASpqDyatqACxc54oKI6VnMv+IV56g3HuY="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components.Analyzers",
+    "version": "10.0.13",
+    "hash": "sha256-nsz9PUnX57zjc8uBc7V0Q8ezBCH4YTtSeXV1mijRWuk="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components.Forms",
+    "version": "10.0.13",
+    "hash": "sha256-7tcA8r3LTSATZ02j3Xo9CPgsMBGaAwOJFGlNDwH2JYc="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components.Web",
+    "version": "10.0.13",
+    "hash": "sha256-qIVEAboiVO+WNgZJ6yC3g5khrB9CksEaCp5Y7s+fz8o="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components.WebAssembly",
+    "version": "10.0.13",
+    "hash": "sha256-gJDT6KJbyNVed7RkBdozPsegmwlySxxrrk0hmEO+fkM="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Components.WebAssembly.DevServer",
+    "version": "10.0.13",
+    "hash": "sha256-wSKGZP3zDq3OpEWvmDwzJKs3Ezg8Zbcz8pGZYo9gyJE="
+  },
+  {
+    "pname": "Microsoft.AspNetCore.Metadata",
+    "version": "10.0.13",
+    "hash": "sha256-dr7Kf6N6n+8hMoWyxuVhZo5gNCHYUk2o5seL7LeiU+E="
+  },
+  {
+    "pname": "Microsoft.Extensions.Configuration",
+    "version": "10.0.13",
+    "hash": "sha256-Abrl7BvkEKPGnB94Ehl+dRsBe/0o/j07MD6KLUdxGqE="
+  },
+  {
+    "pname": "Microsoft.Extensions.Configuration.Abstractions",
+    "version": "10.0.13",
+    "hash": "sha256-MyfkDhCLTWVQ1rTkc3BGZ4+6ZTDcSCEt2O9zxSxe5L8="
+  },
+  {
+    "pname": "Microsoft.Extensions.Configuration.Binder",
+    "version": "10.0.13",
+    "hash": "sha256-Hh4TDdq7omxU1DOVBMP2WKd/N2kwUZITGEPJbBzRSdY="
+  },
+  {
+    "pname": "Microsoft.Extensions.Configuration.FileExtensions",
+    "version": "10.0.13",
+    "hash": "sha256-vPTNGCht4OeRSpaCAj9Wzv/g136PU/87eIlfq/lXgME="
+  },
+  {
+    "pname": "Microsoft.Extensions.Configuration.Json",
+    "version": "10.0.13",
+    "hash": "sha256-qNrf6wxPBUjc9RCgcs6N9aMN+jKrCNVh9PJa+v68/ss="
+  },
+  {
+    "pname": "Microsoft.Extensions.DependencyInjection",
+    "version": "10.0.13",
+    "hash": "sha256-iQsWb83BNHtt652J0ljhJvn4X0/QV9A4zzYf9gSmwzg="
+  },
+  {
+    "pname": "Microsoft.Extensions.DependencyInjection.Abstractions",
+    "version": "10.0.13",
+    "hash": "sha256-Z2+btHojrzSfhbb0X3HXpjTbYKcbXJ83DQNyFajzrIw="
+  },
+  {
+    "pname": "Microsoft.Extensions.Diagnostics",
+    "version": "10.0.13",
+    "hash": "sha256-Qs0tlp9s0jAYD6Qej20fJWZ5q4LiVyRVwkQxy0uGlpY="
+  },
+  {
+    "pname": "Microsoft.Extensions.Diagnostics.Abstractions",
+    "version": "10.0.13",
+    "hash": "sha256-lcNXBDZdB/bp7h7VY/6/CR/htgOAcBQwlh7FaZye37I="
+  },
+  {
+    "pname": "Microsoft.Extensions.FileProviders.Abstractions",
+    "version": "10.0.13",
+    "hash": "sha256-O3eEZlNe3kARAs2O5eRmtEpEb6QWOFoUH0TMrnbgwO4="
+  },
+  {
+    "pname": "Microsoft.Extensions.FileProviders.Physical",
+    "version": "10.0.13",
+    "hash": "sha256-eY4ilfiyxEtGUw1eKaon6iJ4nO3ZC9zCPqWKBLigoc4="
+  },
+  {
+    "pname": "Microsoft.Extensions.FileSystemGlobbing",
+    "version": "10.0.13",
+    "hash": "sha256-fgXUs47AF8T+9eWWMlnMp6WsAsB4ECw98MgTPX30upc="
+  },
+  {
+    "pname": "Microsoft.Extensions.Logging",
+    "version": "10.0.13",
+    "hash": "sha256-q8IVivjMCdtveXC/p+NIoAHLIGktkH2sYtcseF0rz10="
+  },
+  {
+    "pname": "Microsoft.Extensions.Logging.Abstractions",
+    "version": "10.0.13",
+    "hash": "sha256-jAn0MoqAFxa4mXcH+1ZwE9sZOTW0755piXyD3JxWyLE="
+  },
+  {
+    "pname": "Microsoft.Extensions.Options",
+    "version": "10.0.13",
+    "hash": "sha256-2IXVR6Nzd0E94EBm+/mE3kA1m4dwGPJMOukMCyLgPs4="
+  },
+  {
+    "pname": "Microsoft.Extensions.Options.ConfigurationExtensions",
+    "version": "10.0.13",
+    "hash": "sha256-9eTA1TEMdzFJPoJzysRz7GHROgyj70zG5I78iuzwNxk="
+  },
+  {
+    "pname": "Microsoft.Extensions.Primitives",
+    "version": "10.0.13",
+    "hash": "sha256-el8dy8xue5TLPnwY0irO9YI5Sf6UtAdq0g/wVzIsbm8="
+  },
+  {
+    "pname": "Microsoft.Extensions.Validation",
+    "version": "10.0.13",
+    "hash": "sha256-/+pM2eY8wIpsBlAWQbpilsErPL7mRB/sVn/kCKvR6Qk="
+  },
+  {
+    "pname": "Microsoft.JSInterop",
+    "version": "10.0.13",
+    "hash": "sha256-WdaYt9uLvj6D/XmH7DGsbE/sNpzTFubYRFThr1YVGvo="
+  },
+  {
+    "pname": "Microsoft.JSInterop.WebAssembly",
+    "version": "10.0.13",
+    "hash": "sha256-Q+4XqQL+WuG/VIuSjsdFdmFeWuY6JySDpet3OMuMBWw="
+  },
+  {
+    "pname": "Microsoft.NET.Sdk.WebAssembly.Pack",
+    "version": "10.0.15",
+    "hash": "sha256-SG7Lm2JhE47CcA7zMwHj2CNtsjDyiNr7HB+QtRUwZOU="
+  },
+  {
+    "pname": "Microsoft.NETCore.App.Runtime.Mono.browser-wasm",
+    "version": "10.0.15",
+    "hash": "sha256-n8q1/OvtWLU78bYK2QClUORkmGhNcsh3jkxvSFGmZ7c="
+  }
+]

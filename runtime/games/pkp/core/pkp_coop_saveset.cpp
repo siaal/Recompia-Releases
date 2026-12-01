@@ -260,8 +260,11 @@ bool header_ok(const uint8_t* p, size_t n) {
     return magic == kSaveMagic && end <= n;
 }
 
-bool read(Snapshot* out, std::string* why) {
+bool read(Snapshot* out, std::string* why, bool* lasting) {
     *out = Snapshot{};
+    bool unused = false;
+    if (!lasting) lasting = &unused;
+    *lasting = false;
     if (save_files::commit_pending()) {
         *why = "a save of the game is being committed";
         return false;
@@ -272,17 +275,24 @@ bool read(Snapshot* out, std::string* why) {
         return false;
     }
     if (before.size() + 1 > kMaxFiles) {   // room for the group-state file
-        *why = "more world files than a copy carries";
+        *why = std::to_string(before.size()) + " world files, more than a copy carries (" + std::to_string(kMaxFiles - 1) + ")";
+        *lasting = true;
         return false;
     }
     for (const Seen& s : before) {
         std::vector<uint8_t> b;
-        if (!read_file(slot_path(paths().account, s.name), &b) || b.size() != s.size || b.size() > kMaxFileBytes) {
+        if (s.size > kMaxFileBytes) {
+            *why = s.name + " is larger than a copy carries (" + std::to_string(s.size >> 20) + " MB)";
+            *lasting = true;
+            return false;
+        }
+        if (!read_file(slot_path(paths().account, s.name), &b) || b.size() != s.size) {
             *why = s.name + " changed or could not be read";
             return false;
         }
         if (!header_ok(b.data(), b.size())) {
             *why = s.name + " is not a game save file";
+            *lasting = true;
             return false;
         }
         out->files.push_back(File{s.name, b.size(), hash(b.data(), b.size())});

@@ -8,18 +8,22 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
+#include "nxrt/frame_limiter.h"
 #include "nxrt/host_device.h"
 #include "nxrt/input.h"
 #include "nxrt/log.h"
+#include "../os/os_android_display.h"
 #include "../os/os_android_vkdriver.h"
 
 #if defined(__ANDROID__)
@@ -655,21 +659,123 @@ FullscreenMode fullscreen_mode() {
     return SDL_GetWindowFullscreenMode(g_window) ? FullscreenMode::Exclusive : FullscreenMode::Borderless;
 }
 
+#if defined(__ANDROID__)
+namespace {
+// SDL's Android back end knows one mode (the rate at start): the app passes the display's allowed modes (GameActivity,
+// NXRT_ANDROID_DISPLAY_RATES, comma separated, ";arr" after them on an adaptive refresh display). Parsed again only when the native
+// surface changes (start, back from the background): the app sets the variable before it resumes, so it is never read while being written.
+std::vector<float> android_rates(bool* arr = nullptr) {
+    static std::mutex mu;
+    static uint64_t gen = ~uint64_t{0};
+    static std::vector<float> rates;
+    static bool adaptive = false;
+    const uint64_t now = surface_generation();
+    std::lock_guard<std::mutex> lk(mu);
+    if (now != gen) {
+        gen = now;
+        rates.clear();
+        const char* env = std::getenv("NXRT_ANDROID_DISPLAY_RATES");
+        adaptive = env && std::strstr(env, ";arr");
+        if (env)
+            for (const char* q = env; *q;) {
+                char* end = nullptr;
+                const float r = std::strtof(q, &end);
+                if (end == q) break;
+                if (r > 0.f) rates.push_back(r);
+                q = *end == ',' ? end + 1 : end;
+            }
+    }
+    if (arr) *arr = adaptive;
+    return rates;
+}
+}  // namespace
+#endif
+
 float display_refresh_hz() {
     if (!g_window) return 0.f;
-    const SDL_DisplayID id = SDL_GetDisplayForWindow(g_window);
-    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(id);
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(g_window));
     float hz = m ? m->refresh_rate : 0.f;
 #if defined(__ANDROID__)
-    // An adaptive phone panel reports the rate it idles at as the desktop mode (60 on a 120 Hz screen); the game is shown at the
-    // panel's highest rate, so that is the rate frame caps divide
-    int n = 0;
-    if (SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(id, &n)) {
-        for (int i = 0; i < n; ++i) hz = std::max(hz, modes[i]->refresh_rate);
-        SDL_free(modes);
-    }
+    // An adaptive phone panel reports the rate it runs at when the game starts as the desktop mode (60 on a 120 Hz screen); the frame
+    // rate vote (set_frame_rate) moves it to the top allowed mode for an uncapped game
+    const std::vector<float> rates = display_refresh_rates();
+    if (!rates.empty()) hz = rates.back();
 #endif
     return hz;
+}
+
+float display_current_hz() {
+#if defined(__ANDROID__)
+    return os::display::refresh_hz();
+#else
+    if (!g_window) return 0.f;
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(g_window));
+    return m ? m->refresh_rate : 0.f;
+#endif
+}
+
+std::vector<float> display_refresh_rates() {
+    std::vector<float> out;
+    const auto add = [&out](float r) {
+        if (r > 0.f && std::none_of(out.begin(), out.end(), [r](float o) { return std::abs(o - r) < 0.5f; })) out.push_back(r);
+    };
+#if defined(__ANDROID__)
+    for (const float r : android_rates()) add(r);
+#endif
+    if (out.empty() && g_window) {
+        int n = 0;
+        if (SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(g_window), &n)) {
+            for (int i = 0; i < n; ++i) add(modes[i]->refresh_rate);
+            SDL_free(modes);
+        }
+        if (out.empty())   // no mode list: the rate the display runs at
+            if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(g_window))) add(m->refresh_rate);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+namespace {
+std::atomic<float> g_frame_rate{0.f};
+
+// Sends the kept rate to the current native surface (Android); the vote belongs to the surface, so a new one needs it again. Called from
+// the play thread (a new cap) and the render thread (a new surface): one at a time, so the last rate kept is the last one sent.
+void vote_frame_rate() {
+#if defined(__ANDROID__)
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (auto* aw = static_cast<ANativeWindow*>(window_surface_handle())) {
+        ANativeWindow_acquire(aw);   // narrows the race with SDL releasing the surface, as current_pixel_size
+        const float fps = g_frame_rate.load();
+        const int rc = ANativeWindow_setFrameRate(aw, fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+        ANativeWindow_release(aw);
+        NXLOG_I(kTag, "frame rate vote %g fps%s", static_cast<double>(fps), rc ? " (refused)" : "");
+    }
+#endif
+}
+}  // namespace
+
+void set_frame_rate(float fps) {
+    if (g_frame_rate.exchange(fps) != fps) vote_frame_rate();
+}
+
+bool display_adaptive_refresh() {
+#if defined(__ANDROID__)
+    bool arr = false;
+    android_rates(&arr);
+    return arr;
+#else
+    return false;
+#endif
+}
+
+float refresh_rate_for(double cap) {
+#if defined(__ANDROID__)
+    return nxrt::refresh_rate_for(cap, display_refresh_rates(), display_adaptive_refresh());
+#else
+    (void)cap;
+    return display_refresh_hz();
+#endif
 }
 
 bool window_hdr(WindowHdr* out) {
@@ -849,6 +955,7 @@ bool create_vulkan_surface(void* vk_instance, uint64_t* surface_out) {
 #if defined(__ANDROID__)
     // A player-installed driver runs behind a private copy of the loader that SDL never opened (src/os/os_android_vkdriver.cpp):
     // SDL would resolve vkCreateAndroidSurfaceKHR through the system loader, which cannot take this instance.
+    vote_frame_rate();   // a new native surface (start, back from the background) has no vote yet
     if (os::custom_vulkan_gipa()) return os::custom_vulkan_create_surface(vk_instance, window_surface_handle(), surface_out);
 #endif
     VkSurfaceKHR surface = nullptr;

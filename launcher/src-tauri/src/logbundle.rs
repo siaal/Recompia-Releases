@@ -9,9 +9,10 @@
 //!                                         the host choice, and whether it plays on the public relay, a custom relay, or without one
 //!   system.txt                            launcher version, OS, CPU, RAM, GPUs
 //!
-//! Never in it: save data, launcher.json (the online salt), profiles.json, coop.json. The logs, the ini, system.txt and the save names
+//! Never in it: save data, launcher.json (the online salt), profiles.json and the profiles' folders (profiles/<id>/: names, uids and
+//! the players' launcher values), coop.json. The logs, the ini, system.txt and the save names
 //! in coop-saves.json are also passed through `redact`, with what this PC knows to be private (`Private::of`): co-op room codes, account and player uids (and the account folder names made
-//! from them), group ids (as the same hash coop-saves.json shows), the home folder (as `~`), the OS user name and the players' names
+//! from them), profile ids (the start of their uid), group ids (as the same hash coop-saves.json shows), the home folder (as `~`), the OS user name and the players' names
 //! (whole words), plus anything shaped like a room code, a `PKCOOP1.` invite or an IPv4 or IPv6 address.
 
 use serde_json::{json, Value};
@@ -31,6 +32,7 @@ const IP: &str = "[ip]";
 const UID: &str = "[uid]";
 const USER: &str = "[user]";
 const PLAYER: &str = "[player]";
+const PROFILE: &str = "[profile]";
 /// Ini keys whose value is blanked (substring of the lower-case key, also on a commented-out line), and `uid` or `*_uid` (not `uuid_repair`).
 const SECRET_KEYS: [&str; 12] =
     ["password", "token", "secret", "invite", "room_code", "passphrase", "salt", "nickname", "server", "relay", "private_room", "account_id"];
@@ -85,6 +87,10 @@ impl Private {
             }
         }
         for prof in profiles::load(game_dir).profiles {
+            // an added profile's id is "p" and the start of its uid, and pkp.ini names its files by it ([play] player_controls)
+            if prof.id != profiles::DEFAULT_ID {
+                p.swap.push((prof.id.clone(), PROFILE.into()));
+            }
             uid(&mut p, &prof.uid);
             uid(&mut p, &prof.net_uid);
             if prof.nickname != profiles::DEFAULT_NICKNAME {
@@ -474,6 +480,23 @@ mod tests {
             assert!(!card.to_string().contains(secret));
             assert!(!redact(secret, &private).contains(secret));
         }
+        let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_profiles_id_and_uids_are_cut_out() {
+        let game = temp("profile-ids");
+        let root = temp("profile-ids-root");
+        let jake = profiles::add(&game, "Jake").unwrap().profiles.last().unwrap().clone();
+        profiles::select(&game, &jake.id).unwrap();
+        let ini = fs::read_to_string(game.join("pkp.ini")).unwrap();
+        assert!(ini.contains(&jake.id));
+        let private = Private::of(&game, &root);
+        let out = redact(&ini, &private);
+        for secret in [jake.id.as_str(), &jake.uid, &jake.net_uid, &jake.uid[..8]] {
+            assert!(!out.contains(secret), "{secret}: {out}");
+        }
+        assert!(out.contains("profiles/[profile]/controls.ini"), "{out}");
         let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
     }
 

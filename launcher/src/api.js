@@ -89,6 +89,8 @@ export const api = {
   // Co-op saves: each view is { profile: { id, name, members: [{ id, name }], me, split, ... }, host: { host, role }, folder }
   coopList: () => invoke('coop_list'),
   coopCreate: (args) => invoke('coop_create', args),   // { name, myName, relay }; resolves the list
+  coopSetRelay: (args) => invoke('coop_set_relay', args),   // { id, relay }; resolves the list
+  coopRelayState: (args) => invoke('coop_relay_state', args),   // { relay }: 'here' | 'up' | 'down'
   coopCreateSplit: (args) => invoke('coop_create_split', args),   // { name, players }; resolves the list
   coopAddMember: (args) => invoke('coop_add_member', args),   // { id, name }
   coopRemoveMember: (args) => invoke('coop_remove_member', args),   // { id, member }

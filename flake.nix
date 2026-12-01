@@ -10,6 +10,13 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       inherit (pkgs) lib;
+      dotnetRid =
+        {
+          x86_64-linux = "linux-x64";
+          aarch64-linux = "linux-arm64";
+        }
+        .${pkgs.stdenv.hostPlatform.system}
+          or (throw "Unsupported system for dotnet RID: ${pkgs.stdenv.hostPlatform.system}");
 
       version =
         let
@@ -51,6 +58,106 @@
         };
       };
 
+      pokohexSrc = pkgs.fetchFromGitHub {
+        owner = "berichan";
+        repo = "PokoHex";
+        rev = "58cb8e2badd4fbc0d41e17a3413b2740e638dee0";
+        hash = "sha256-D8JKYQKGmO0apgwgc1/HVeWo9ngQILuruhtRoX9PIA8=";
+      };
+
+      pokohex-web = pkgs.buildDotnetModule {
+        pname = "pokohex-web";
+        inherit version;
+        src = pokohexSrc;
+        dotnet-sdk = pkgs.dotnet-sdk_10;
+        dotnet-runtime = pkgs.dotnet-runtime_10;
+        nugetDeps = ./launcher/pokohex/deps.json;
+        patches = [ ./launcher/pokohex/launcher.patch ];
+        projectFile = "PokoHex.Web/PokoHex.Web.csproj";
+        executables = [];
+        preConfigureNuGet = ''
+          _linkPackages() {
+            local -r src="$1"
+            local -r dest="$2"
+            local dir
+            local x
+
+            (
+                shopt -s nullglob
+                for x in "$src"/*/*; do
+                    dir=$dest/$(basename "$(dirname "$x")")
+                    mkdir -p "$dir"
+                    ln -snf "$x" "$dir"/
+                done
+            )
+          }
+        '';
+        configurePhase = ''
+          runHook preConfigure
+          dotnet restore PokoHex.Web/PokoHex.Web.csproj
+          runHook postConfigure
+        '';
+        buildPhase = ''
+          runHook preBuild
+          dotnet publish PokoHex.Web/PokoHex.Web.csproj -c Release -p:CompressionEnabled=false -p:PokoHexGameData=false --no-restore -o out/web
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p $out
+          cp -r out/web/wwwroot $out/
+          cp LICENSE.txt $out/
+          runHook postInstall
+        '';
+      };
+
+      pokohex-extract = pkgs.buildDotnetModule {
+        pname = "pokohex-extract";
+        inherit version;
+        src = pokohexSrc;
+        dotnet-sdk = pkgs.dotnet-sdk_10;
+        dotnet-runtime = pkgs.dotnet-runtime_10;
+        nugetDeps = ./launcher/pokohex/deps.json;
+        patches = [ ./launcher/pokohex/launcher.patch ];
+        projectFile = "PokoHex.Extract/PokoHex.Extract.csproj";
+        executables = [];
+        preConfigureNuGet = ''
+          _linkPackages() {
+            local -r src="$1"
+            local -r dest="$2"
+            local dir
+            local x
+
+            (
+                shopt -s nullglob
+                for x in "$src"/*/*; do
+                    dir=$dest/$(basename "$(dirname "$x")")
+                    mkdir -p "$dir"
+                    ln -snf "$x" "$dir"/
+                done
+            )
+          }
+        '';
+        configurePhase = ''
+          runHook preConfigure
+          dotnet restore PokoHex.Extract/PokoHex.Extract.csproj -r ${dotnetRid}
+          runHook postConfigure
+        '';
+        buildPhase = ''
+          runHook preBuild
+          dotnet publish PokoHex.Extract/PokoHex.Extract.csproj -c Release -r ${dotnetRid} --self-contained \
+            -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=none --no-restore -o out/extract
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p $out/bin
+          install -m 755 out/extract/pokohex-extract $out/bin/pokohex-extract
+          install -m 644 LICENSE.txt $out/LICENSE.txt
+          runHook postInstall
+        '';
+      };
+
       recompia-frontend = pkgs.buildNpmPackage {
         pname = "recompia-frontend";
         inherit version;
@@ -68,6 +175,11 @@
         };
         sourceRoot = "source/launcher";
         npmDepsHash = "sha256-QuFiy6pzrtYYYaGFfYPXmGB3pGaQGznoorOj+kFiAdU=";
+        preBuild = ''
+          mkdir -p public/pokohex
+          cp -r ${pokohex-web}/wwwroot/* public/pokohex/
+          cp ${pokohex-web}/LICENSE.txt public/pokohex/LICENSE.txt
+        '';
         installPhase = ''
           runHook preInstall
           cp -r dist "$out"
@@ -144,6 +256,7 @@
           pkg-config
           pythonWithPillow
           unzip
+          wayland-scanner
         ];
 
         buildInputs = with pkgs; [
@@ -361,8 +474,13 @@
             ln -sfn "$rt_share/tools/build/$f" "$data_dir/tools/build/$f"
           done
 
+          mkdir -p "$data_dir/tools/pokohex"
+          ln -sfn "${pokohex-extract}/bin/pokohex-extract" "$data_dir/tools/pokohex/pokohex-extract"
+          export PKP_POKOHEX_EXTRACT="${pokohex-extract}/bin/pokohex-extract"
+
           export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules"
           export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+          export WEBKIT_DISABLE_DMABUF_RENDERER="''${WEBKIT_DISABLE_DMABUF_RENDERER:-0}"
           export APPIMAGE="$data_dir/recompia"
           exec "${recompia-launcher}/bin/recompia" "$@"
         '';
@@ -417,7 +535,7 @@
     {
       packages.${system} = {
         default = recompia;
-        inherit recompia recompia-launcher recompia-runtime recompia-frontend recompia-harness;
+        inherit recompia recompia-launcher recompia-runtime recompia-frontend recompia-harness pokohex-web pokohex-extract;
       };
 
       apps.${system}.default = {
@@ -447,6 +565,7 @@
           vulkan-headers
           vulkan-validation-layers
           wayland-protocols
+          wayland-scanner
           zig
         ] ++ devLibs;
 

@@ -89,6 +89,12 @@ int update_hook(::Ctx*, uint64_t, void*) {
         platform::pump_events();
         split_keep(now);
     }
+    // back from the background (a new native surface): Smooth display may have changed the panel's allowed modes, and with them the mode
+    // the cap runs at and the rate it votes
+    if (st.window && platform::surface_generation() != st.cap_surface_gen) {
+        st.cap_surface_gen = platform::surface_generation();
+        apply_frame_cap(st.settings);
+    }
 
     // settings queued by the page
     {
@@ -124,8 +130,8 @@ int update_hook(::Ctx*, uint64_t, void*) {
             if (st.window && !split_active() && (s.display.width != old_w || s.display.height != old_h) && platform::fullscreen_mode() == platform::FullscreenMode::Windowed)
                 platform::set_window_size(s.display.width, s.display.height);
             std::string err;
-            if (!save_settings(st.path, s, &err)) NXLOG_W(kTag, "cannot save %s: %s", st.path.c_str(), err.c_str());
-            else NXLOG_I(kTag, "settings applied and saved to %s", st.path.c_str());
+            if (!save_settings(st.files, s, &err)) NXLOG_W(kTag, "cannot save %s: %s", st.files.shared.c_str(), err.c_str());
+            else NXLOG_I(kTag, "settings applied and saved to %s%s%s", st.files.shared.c_str(), st.files.split() ? " and " : "", st.files.player.c_str());
         }
     }
 

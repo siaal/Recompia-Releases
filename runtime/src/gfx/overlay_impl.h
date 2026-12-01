@@ -104,15 +104,17 @@ struct Overlay::Impl {
     double text_s = -1e9;                 // time of the last text refresh, seconds (far past: refresh at once)
     FpsStats::Snapshot snap;              // the snapshot taken at text_s
     // a phone has one more line in detail Full: the live 3D resolution (overlay_hud.cpp)
-    static constexpr int kCounterLines = facts::kPhone ? 8 : 7;
+    static constexpr int kCounterLines = facts::kPhone ? 9 : 8;
     std::string counter_lines[kCounterLines];
     ImU32 counter_colors[kCounterLines] = {};
     int counter_n = 0;
     double thermal_s = -1e9;              // time of the last thermal reading (detail Full), at most one a second
     std::string thermal_lines[2];         // its lines ("" = none) and the first one's colour
     ImU32 thermal_color = 0;
-    double avail_s = -1e9;                // time of the last available-memory reading (detail Full), at most one a second
+    double avail_s = -1e9;                // time of the last system reading (detail Full: available memory, swap, refresh rate), at most one a second
     uint64_t avail_bytes = 0;             // that reading (0: none)
+    uint64_t swap_bytes = 0;              // this process's memory in swap (0: none or unknown)
+    float display_hz = 0.f;               // the screen's current refresh rate (0: unknown)
 
     void build_ui();
     void update_scale(const VkExtent2D& extent);

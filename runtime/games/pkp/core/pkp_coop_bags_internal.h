@@ -60,7 +60,7 @@ struct State {
     std::map<Key, Kept> members;   // the authority: every other member's, by key (read from its file on first use)
     bool active = false;      // in a session at the last tick
     bool answered = false;    // a member: the authority answered this session's first record (the authority: always)
-    double hello_at = -1e9;
+    bool hello_given_up = false;   // a member: this session's first record went unanswered (bags.hello given up): not sent again
     bool send = false;        // a member: the record changed since the last BagRecord
     double sent_at = -1e9;
     bool apply = false;       // the record waits to be written into the selected bag
@@ -72,6 +72,8 @@ struct State {
     bool was_ready = false;   // the bag was ready once in this session (or its absence was logged)
     uint32_t greeted = 0;     // the authority: bit per node whose first record of its session was answered
     double screen_at = -1e9;  // the bag / container screen's last frame (its hook runs on the game thread, as the tick)
+    double screen_wait = -1.0;    // a write-back has waited on the open screen since then (-1: none)
+    bool screen_wait_logged = false;   // that wait outlasted kScreenWaitLog and was logged
     bool restore = false;     // a member: the host refused a request; the record waits to be written back into the bag
     double unanswered_at = -1.0;   // a member: when the request now unanswered was first seen so (-1: none)
     bool wait_logged = false; // that wait outlasted kAnswerWait and was logged

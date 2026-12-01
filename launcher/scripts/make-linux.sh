@@ -126,6 +126,7 @@ cp -a "$pkg" "$out/$old_name"
 rm -f "$out/$old_name/Recompia.AppImage"
 install -m 755 "$appimage" "$out/$old_name/PokopiaLauncher.AppImage"
 readmes "$out/$old_name" PokopiaLauncher.AppImage
+python3 "$repo/launcher/scripts/old-name-manifest.py" "$repo/game-build/release_b/recomplauncher.json" "$out/$old_name/recomplauncher.json"
 cmp -s "$appimage" "$out/$old_name/PokopiaLauncher.AppImage" || { echo "the old-name copy's PokopiaLauncher.AppImage is not the AppImage just built" >&2; exit 1; }
 tar -C "$out" -czf "$out/$old_name-linux-$arch.tar.gz" "$old_name"
 echo "built $out/$old_name-linux-$arch.tar.gz"

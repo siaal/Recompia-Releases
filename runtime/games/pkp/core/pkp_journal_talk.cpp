@@ -299,7 +299,7 @@ void on_talk_start(::Ctx* c) {   // entry 0x3180e0
     p.at = qpc::seconds();
 }
 
-void on_talk_kind(::Ctx* c) {   // mid 0x4c06d8: before co-op's TalkKind
+void on_talk_kind(::Ctx* c) {   // mid 0x4c06d8: before co-op's role row there
     State& s = st();
     std::lock_guard<std::mutex> lk(s.m);
     for (Press& p : s.slot)

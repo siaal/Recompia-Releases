@@ -333,6 +333,19 @@ uint64_t perf_mem_available() {
 #endif
 }
 
+uint64_t perf_self_swap() {
+#if defined(_WIN32)
+    return 0;
+#else
+    std::ifstream f("/proc/self/status");
+    std::string line;
+    unsigned long long kb = 0;
+    while (std::getline(f, line))
+        if (std::sscanf(line.c_str(), "VmSwap: %llu kB", &kb) == 1) return static_cast<uint64_t>(kb) * 1024;
+    return 0;
+#endif
+}
+
 std::string perf_pcie_link(const perf::GpuFacts& g) {
     if (!g.pci_valid) return "unknown (the driver gives no PCI address)";
     Link l;

@@ -10,6 +10,7 @@
 // Every process shares the bits that became set (HabitatHints) and takes the union, set straight into its save at a safe moment:
 // the setters would also mark the habitat found.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -29,7 +30,7 @@ constexpr const char* kTag = "pkp";
 
 constexpr uint64_t kHints = 0x6d85a4;      // R + this + creature * kStride: the hint bitmap
 constexpr uint64_t kStride = 0x81;
-constexpr uint32_t kCreatureMax = 0x3ff;
+constexpr uint32_t kCreatureMax = layout::kCreatureMax;
 constexpr size_t kBytes = 0x40;            // 512 habitat bits; habitats 1..499 are real
 constexpr size_t kChunk = 12;              // creatures in one message
 constexpr double kAllEvery = 30.0;
@@ -81,8 +82,7 @@ bool grew(const Bits& now, const Bits& old) {
 
 bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
 bool safe_now(bool in_game) {
-    const bool in_world = role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor);
-    return in_world && session::can_walk(in_game) && !talk::talking();
+    return link::in_group_world() && session::can_walk(in_game) && !talk::talking();
 }
 
 bool share(uint64_t root, bool all) {

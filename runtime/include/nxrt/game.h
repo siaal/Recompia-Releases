@@ -120,6 +120,10 @@ struct Info {
     // The keys the game reads from its own sections of the game ini ([pkp]), one row each: the docs (runtime/docs/CONFIG.md) and the
     // launcher's schema of the game ini are generated from it (apps/settings_doc.cpp). Pure data: the pure-data library can set it.
     std::vector<setting_doc::Row> (*settings_doc)() = nullptr;
+    // Whether a key of the game ini is the player's. With a player's own file named ([play] player_ini, nxrt::init) such a key is read
+    // from that file only (nxrt/config.h config_set_layer_owner): the game ini's value stays there untouched for a start without one. Null:
+    // no key is. Pure data: the pure-data library can set it.
+    bool (*player_key)(const char* section, const char* key) = nullptr;
     // What the graphics back end may know about the game's rendering (nxrt/game_render.h); null: those features are off.
     const Render* render = nullptr;
     // Modtopia mods (nxrt/mods.h); null: no mods are loaded. Pure data.

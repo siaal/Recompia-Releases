@@ -3,132 +3,28 @@
 //!
 //! The game keeps an account save at <save_dir>/account/<uid>/, and the uid comes from [account] uid in pkp.ini. A profile is a name
 //! plus the uid, nickname and Link Play uid ([net] uid) to write there, so a second profile is a second save folder inside the same
-//! save folder. The dump, the shaders and the build are shared. `profiles.json` sits next to pkp.ini and is kept by updates.
+//! save folder. The dump, the shaders and the build are shared. This file is the list logic; where a profile's files live is
+//! profile_store.rs.
 //!
 //! Nothing changes for a player who never adds a profile: without profiles.json no key is touched. The first profile ("default")
 //! captures what pkp.ini holds today, so the existing save stays the default profile's. A profile is never deleted together with
-//! its save: removing it only drops the entry, the save folder stays on disk.
+//! its save: removing it only drops the entry, its folder and save folder stay on disk.
 
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
 use crate::ini::Ini;
+use crate::player_settings;
+use crate::profile_store::{self as store, save, MAX_NAME};
 use crate::settings::{write_atomic, PKP_INI};
 
-pub const FILE: &str = "profiles.json";
-pub const DEFAULT_ID: &str = "default";
-const MAX_NAME: usize = 24;
+pub use crate::profile_store::{exists, load, new_uid, Profile, Store, DEFAULT_ID, DEFAULT_NICKNAME};
+
 /// nn::account::Nickname holds 32 bytes.
 const MAX_NICK_BYTES: usize = 32;
-/// The runtime's built-in user (saveimport.rs DEFAULT_UID): a new profile must never get it.
-const BUILT_IN_UID: &str = "000000000000000141434e4852656370";
-/// The runtime's own default nickname (games/pkp/core/pkp_core.cpp): what the game is told when pkp.ini names nobody.
-pub const DEFAULT_NICKNAME: &str = "Player";
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    /// [account] uid: 32 hex digits, or empty for the runtime's built-in user
-    pub uid: String,
-    /// [account] nickname, empty for the runtime's default
-    pub nickname: String,
-    /// [net] uid (Link Play identity): 32 hex digits, or empty to keep the one in the save folder
-    pub net_uid: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Store {
-    pub active: String,
-    pub profiles: Vec<Profile>,
-}
-
-impl Store {
-    pub fn get(&self, id: &str) -> Option<&Profile> {
-        self.profiles.iter().find(|p| p.id == id)
-    }
-    pub fn active_profile(&self) -> &Profile {
-        self.get(&self.active).unwrap_or(&self.profiles[0])
-    }
-}
 
 fn load_ini(dir: &Path) -> Ini {
     fs::read(dir.join(PKP_INI)).map(|b| Ini::parse(&String::from_utf8_lossy(&b))).unwrap_or_else(|_| Ini::empty())
-}
-
-/// The profile that stands for what pkp.ini holds now: the existing save.
-fn default_profile(ini: &Ini) -> Profile {
-    let get = |s: &str, k: &str| ini.get(s, k).unwrap_or_default().trim().to_string();
-    // the runtime's own default nickname (an empty key would give the game an empty name)
-    let nickname = Some(get("account", "nickname")).filter(|n| !n.is_empty()).unwrap_or_else(|| DEFAULT_NICKNAME.into());
-    Profile {
-        id: DEFAULT_ID.into(),
-        name: nickname.chars().take(MAX_NAME).collect(),
-        uid: get("account", "uid"),
-        nickname,
-        net_uid: get("net", "uid"),
-    }
-}
-
-/// True when the player has made profiles (profiles.json exists).
-pub fn exists(dir: &Path) -> bool {
-    dir.join(FILE).is_file()
-}
-
-/// The stored profiles, or the one default profile when there is no file yet (nothing is written by reading).
-pub fn load(dir: &Path) -> Store {
-    if let Some(s) = fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str::<Store>(&t).ok()) {
-        if !s.profiles.is_empty() {
-            return s;
-        }
-    }
-    Store { active: DEFAULT_ID.into(), profiles: vec![default_profile(&load_ini(dir))] }
-}
-
-/// A profiles.json that `load` would not use (it does not read, does not parse, or lists no profile). Reading it falls back to the
-/// default profile; writing over it would lose the names and ids that tie each profile to its save.
-fn is_damaged(path: &Path) -> bool {
-    path.is_file() && !fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Store>(&t).ok()).map_or(false, |s| !s.profiles.is_empty())
-}
-
-/// Copies a damaged profiles.json aside (`profiles.json.damaged-<date-time>`, never an existing name) before it is replaced.
-fn keep_damaged(dir: &Path) -> Result<(), String> {
-    let path = dir.join(FILE);
-    if !is_damaged(&path) {
-        return Ok(());
-    }
-    let stamp = crate::fsutil::file_stamp();
-    let target = (0..1000)
-        .map(|i| dir.join(if i == 0 { format!("{}.damaged-{}", FILE, stamp) } else { format!("{}.damaged-{}-{}", FILE, stamp, i + 1) }))
-        .find(|p| !p.exists())
-        .ok_or("Too many damaged copies of profiles.json.")?;
-    fs::copy(&path, &target).map_err(|e| format!("profiles.json is damaged and could not be copied aside ({}), so nothing was changed.", e))?;
-    eprintln!("profiles.json was damaged: a copy is kept as {}.", target.display());
-    Ok(())
-}
-
-fn save(dir: &Path, s: &Store) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    keep_damaged(dir)?;
-    write_atomic(&dir.join(FILE), &text)
-}
-
-/// 32 hex digits from the OS random source (the relay's).
-fn random_hex() -> std::io::Result<String> {
-    let mut bytes = [0u8; 16];
-    crate::relay::random::os_random(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
-}
-
-pub fn new_uid(taken: &[&str]) -> Result<String, String> {
-    loop {
-        let u = random_hex().map_err(|e| format!("Cannot make an id for the profile: {}", e))?;
-        // a zero half is not a valid account uid for the game, and the built-in user belongs to the default
-        if u[..16] != *"0000000000000000" && u[16..] != *"0000000000000000" && u != BUILT_IN_UID && !taken.iter().any(|t| t.eq_ignore_ascii_case(&u)) {
-            return Ok(u);
-        }
-    }
 }
 
 /// A name a player can see in a list: trimmed, 1 to 24 characters, no control characters.
@@ -161,17 +57,28 @@ fn taken(s: &Store, name: &str, except: Option<&str>) -> bool {
     s.profiles.iter().any(|p| Some(p.id.as_str()) != except && p.name.eq_ignore_ascii_case(name))
 }
 
+/// The shape of a profile id: the first profile's, or the one `add` makes ("p" and 8 lower-case hex digits). Steam's per-profile
+/// shortcuts (steam_entry::profile_entry) are known by it, also once their profile is gone.
+pub fn is_id(s: &str) -> bool {
+    s == DEFAULT_ID || s.strip_prefix('p').is_some_and(|h| h.len() == 8 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// A new profile. The player who is active now keeps what they have (`take_over_shared`: on the first add, the first profile gets
+/// its copies of today's settings and achievements), and the new one starts with that player's controls and every other player
+/// setting at its default (player_settings::seed_new_player), its files written before it is in the list.
 pub fn add(dir: &Path, name: &str) -> Result<Store, String> {
     let name = clean_name(name)?;
     let mut s = load(dir);
     if taken(&s, &name, None) {
         return Err(format!("There is already a profile called {}.", name));
     }
+    take_over_shared(dir, &s)?;
     let uids: Vec<&str> = s.profiles.iter().flat_map(|p| [p.uid.as_str(), p.net_uid.as_str()]).collect();
     let (uid, net_uid) = (new_uid(&uids)?, new_uid(&uids)?);
     let id = format!("p{}", &uid[..8]);
+    player_settings::seed_new_player(dir, &s.active_profile().id, &id)?;
     s.profiles.push(Profile { id, name: name.clone(), uid, nickname: nickname_of(&name), net_uid });
-    save(dir, &s)?;
+    save(dir, &mut s)?;
     Ok(s)
 }
 
@@ -187,7 +94,7 @@ pub fn rename(dir: &Path, id: &str, name: &str) -> Result<Store, String> {
         p.nickname = nickname_of(&name);
     }
     p.name = name;
-    save(dir, &s)?;
+    save(dir, &mut s)?;
     Ok(s)
 }
 
@@ -205,7 +112,7 @@ pub fn remove(dir: &Path, id: &str) -> Result<Store, String> {
     if s.active == id {
         s.active = DEFAULT_ID.into();
     }
-    save(dir, &s)?;
+    save(dir, &mut s)?;
     apply_active(dir)?;
     Ok(s)
 }
@@ -216,19 +123,99 @@ pub fn select(dir: &Path, id: &str) -> Result<Store, String> {
         return Err("That profile does not exist.".into());
     }
     s.active = id.to_string();
-    save(dir, &s)?;
+    save(dir, &mut s)?;
     apply_active(dir)?;
     Ok(s)
 }
 
-/// Writes the active profile's uid, nickname and Link Play uid into pkp.ini. Does nothing until the player has made a profile.
+/// The profile a typed name stands for (`--play --profile <name>`, typed by hand in shortcuts, or the id in the shortcuts Add to Steam
+/// makes): a profile's id (`is_id`), else the exact name, else the name in any case (Unicode, so "ágata" finds "Ágata"). The id comes
+/// first so a profile named "Default" cannot take the first profile's shortcut. Two names that differ only in case are refused rather
+/// than guessed: `taken` compares ASCII case only, so "Ä" and "ä" can both exist.
+pub fn find<'a>(s: &'a Store, wanted: &str) -> Result<&'a Profile, String> {
+    let wanted = wanted.trim();
+    if let Some(p) = s.get(wanted).filter(|_| is_id(wanted)) {
+        return Ok(p);
+    }
+    if let Some(p) = s.profiles.iter().find(|p| p.name == wanted) {
+        return Ok(p);
+    }
+    let lower = wanted.to_lowercase();
+    let same: Vec<&Profile> = s.profiles.iter().filter(|p| p.name.to_lowercase() == lower).collect();
+    match same[..] {
+        [p] => return Ok(p),
+        [_, _, ..] => {
+            let names: Vec<&str> = same.iter().map(|p| p.name.as_str()).collect();
+            return Err(format!("\"{}\" matches more than one profile ({}). Type the name exactly.", wanted, names.join(", ")));
+        }
+        [] => {}
+    }
+    // an id of another shape (a hand-edited profiles.json)
+    s.get(wanted).ok_or_else(|| {
+        let names: Vec<&str> = s.profiles.iter().map(|p| p.name.as_str()).collect();
+        format!("There is no profile called \"{}\". Profiles: {}.", wanted, names.join(", "))
+    })
+}
+
+/// Makes the profile `wanted` names (`find`) the active one, as the Profiles page does. Without profiles.json the only profile is
+/// today's save: naming it changes nothing and writes nothing (a player who never added a profile keeps no profiles.json).
+pub fn select_named(dir: &Path, wanted: &str) -> Result<Profile, String> {
+    let s = load(dir);
+    let p = find(&s, wanted)?.clone();
+    if exists(dir) && s.active != p.id {
+        select(dir, &p.id)?;
+    }
+    Ok(p)
+}
+
+/// Before pkp.ini names a player's files, the player has them, so the game never reads that player's keys from files that miss them.
+/// A player without a player.ini played before the files were split (the first profile when profiles come into being, every profile
+/// of a version 1 list, one an older launcher added: they all shared the shared files): it gets copies of the shared files' player
+/// keys (player_settings::migrate_first_player; the shared files are not changed). A player added here has its own files already
+/// (`add`). The first profile also gets a copy of the achievements so far, under the account the runtime plays for it
+/// (achievements::copy_global_to_player, the mod's own rule: once any player has a folder, nothing is copied). Safe to run again.
+fn take_over_shared(dir: &Path, s: &Store) -> Result<(), String> {
+    // (an id that cannot be a folder name is only there while a version 1 list could not be migrated: no files for it then)
+    for p in s.profiles.iter().filter(|p| store::safe_id(&p.id) && !player_settings::has_player_ini(dir, &p.id)) {
+        player_settings::migrate_first_player(dir, &p.id)?;
+        eprintln!("profiles: profile {} got copies of the shared settings files' player keys.", p.id);
+    }
+    if let Some(first) = s.get(DEFAULT_ID) {
+        // not a reason to stop: the mod copies them itself at its first start, for whoever plays then
+        match crate::achievements::copy_global_to_player(dir, &crate::saveimport::account_key_of(&first.uid)) {
+            Ok(true) => eprintln!("profiles: the achievements so far were copied to the first profile."),
+            Ok(false) => {}
+            Err(e) => eprintln!("profiles: the achievements so far were not copied to the first profile: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// pkp.ini [play] keys that name the active player's files, relative to the game folder (profile_store.rs). Only the names are
+/// written here: what is in the files is the runtime's (PROFILES-PLAN 3.2, 3.3).
+const POINTERS: [(&str, &str); 2] = [("player_controls", store::CONTROLS), ("player_ini", store::PLAYER_INI)];
+
+/// Writes the active profile's uid, nickname and Link Play uid into pkp.ini, and the names of its files. Until the player has made a
+/// profile only the file names are removed, if there are any (a profiles.json deleted by hand).
 pub fn apply_active(dir: &Path) -> Result<(), String> {
+    let path = dir.join(PKP_INI);
     if !exists(dir) {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let mut ini = load_ini(dir);
+        let mut changed = false;
+        for (key, _) in POINTERS {
+            changed |= ini.remove("play", key);
+        }
+        if changed {
+            write_atomic(&path, &ini.to_text())?;
+        }
         return Ok(());
     }
     let s = load(dir);
+    take_over_shared(dir, &s)?;
     let p = s.active_profile().clone();
-    let path = dir.join(PKP_INI);
     let mut ini = load_ini(dir);
     let mut changed = !path.exists();
     for (sec, key, val) in [("account", "uid", &p.uid), ("account", "nickname", &p.nickname), ("net", "uid", &p.net_uid)] {
@@ -239,28 +226,34 @@ pub fn apply_active(dir: &Path) -> Result<(), String> {
             changed = true;
         }
     }
+    for (key, file) in POINTERS {
+        let val = store::rel(&p.id, file);
+        if ini.get("play", key).as_deref().map(str::trim) != Some(val.as_str()) {
+            ini.set("play", key, &val);
+            changed = true;
+        }
+    }
     if changed {
         write_atomic(&path, &ini.to_text())?;
     }
     Ok(())
 }
 
-/// The save folder name the active profile plays, when it is not the first profile: its own uid, never "the newest save".
+/// The save folder name the active profile plays, once there are profiles: its own uid's, or the runtime's built-in user's for a
+/// profile without one (the first profile of an install that never set [account] uid), as the runtime picks it (account_key_of).
+/// Never "the newest save": that was the first profile's rule, and once another profile had saved later, the first profile's
+/// backups, restore, import, save editor and creatures-at-home count used the other profile's folder.
 pub fn strict_save_key(dir: &Path) -> Option<String> {
     if !exists(dir) {
         return None;
     }
-    let s = load(dir);
-    let p = s.active_profile();
-    if p.id == DEFAULT_ID {
-        return None;
-    }
-    crate::saveimport::uid_key(&p.uid)
+    Some(crate::saveimport::account_key_of(&load(dir).active_profile().uid))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile_store::FILE;
 
     fn tmp(tag: &str, ini: &str) -> std::path::PathBuf {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -275,6 +268,60 @@ mod tests {
 
     fn ini_of(d: &Path, s: &str, k: &str) -> Option<String> {
         Ini::parse(&fs::read_to_string(d.join(PKP_INI)).unwrap_or_default()).get(s, k)
+    }
+
+    #[test]
+    fn a_typed_name_finds_its_profile_in_any_case() {
+        let d = tmp("named", "[account]\nnickname = Ash\n");
+        add(&d, "Jake").unwrap();
+        add(&d, "Ágata").unwrap();
+        for typed in ["Jake", "jake", "JAKE", " jake "] {
+            assert_eq!(select_named(&d, typed).unwrap().name, "Jake", "{typed}");
+            assert_eq!(load(&d).active_profile().name, "Jake");
+        }
+        assert_eq!(select_named(&d, "ágata").unwrap().name, "Ágata");
+        assert_eq!(select_named(&d, DEFAULT_ID).unwrap().name, "Ash");
+        let e = select_named(&d, "Amy").unwrap_err();
+        assert!(e.contains("Jake") && e.contains("Ash"), "{e}");
+        assert_eq!(load(&d).active, DEFAULT_ID, "a name that matches nothing changes nothing");
+        // an id goes before a name that looks like one: the first profile's Steam shortcut (`--profile default`) stays its own
+        add(&d, "Default").unwrap();
+        assert_eq!(select_named(&d, DEFAULT_ID).unwrap().name, "Ash");
+        assert_eq!(select_named(&d, "Default").unwrap().name, "Default");
+    }
+
+    #[test]
+    fn every_id_a_profile_gets_has_the_id_shape() {
+        let d = tmp("ids", "");
+        add(&d, "Jake").unwrap();
+        let s = add(&d, "Amy").unwrap();
+        assert!(s.profiles.len() == 3 && s.profiles.iter().all(|p| is_id(&p.id)), "{s:?}");
+        for not in ["", "Jake", "p", "p1234567", "p123456789", "pABCDEF12", "q12345678", "p1234567g", "Default"] {
+            assert!(!is_id(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_need_the_exact_one() {
+        let d = tmp("ambig", "");
+        add(&d, "Ä").unwrap();
+        add(&d, "ä").unwrap();
+        assert_eq!(select_named(&d, "ä").unwrap().name, "ä");
+        assert!(select_named(&d, "Ä").is_ok());
+        let mut s = load(&d);
+        for p in s.profiles.iter_mut().filter(|p| p.name == "Ä") {
+            p.name = "Äb".into();
+        }
+        s.profiles.push(Profile { id: "pfake".into(), name: "äB".into(), uid: String::new(), nickname: String::new(), net_uid: String::new() });
+        assert!(find(&s, "äb").unwrap_err().contains("more than one"));
+    }
+
+    #[test]
+    fn naming_todays_save_without_profiles_writes_nothing() {
+        let d = tmp("nofile", "[account]\nnickname = Ash\n");
+        assert_eq!(select_named(&d, "ash").unwrap().id, DEFAULT_ID);
+        assert!(!exists(&d));
+        assert!(select_named(&d, "Jake").is_err());
     }
 
     #[test]
@@ -296,7 +343,7 @@ mod tests {
         assert_eq!((def.uid.as_str(), def.nickname.as_str(), def.name.as_str()), (uid, "Ash", "Ash"));
         let m = s.profiles.iter().find(|p| p.name == "Misty").unwrap();
         assert_ne!(m.uid, uid);
-        assert_ne!(m.uid, BUILT_IN_UID);
+        assert_ne!(m.uid, "000000000000000141434e4852656370", "never the built-in user");
         assert_eq!(m.uid.len(), 32);
         assert_eq!(m.nickname, "Misty");
         // the existing ini is untouched by adding
@@ -313,13 +360,40 @@ mod tests {
         assert_eq!(ini_of(&d, "account", "nickname").as_deref(), Some("Misty"));
         assert_eq!(ini_of(&d, "net", "uid"), Some(misty.net_uid.clone()));
         assert_eq!(strict_save_key(&d), crate::saveimport::uid_key(&misty.uid));
+        assert_eq!(ini_of(&d, "play", "player_controls"), Some(format!("profiles/{}/controls.ini", misty.id)));
+        assert_eq!(ini_of(&d, "play", "player_ini"), Some(format!("profiles/{}/player.ini", misty.id)));
         select(&d, DEFAULT_ID).unwrap();
-        // the default had no uid: the keys are cleared so the runtime's built-in user plays the existing save again
+        // the default had no uid: the key is cleared so the runtime's built-in user plays the existing save again
         assert_eq!(ini_of(&d, "account", "uid").as_deref().map(str::trim), Some(""));
-        assert_eq!(ini_of(&d, "net", "uid").as_deref().map(str::trim), Some(""));
+        // it got a Link Play uid of its own when the list was first written (profile_store own_net_uid)
+        let own = load(&d).get(DEFAULT_ID).unwrap().net_uid.clone();
+        assert!(own.len() == 32 && own != misty.net_uid);
+        assert_eq!(ini_of(&d, "net", "uid"), Some(own));
+        assert_eq!(ini_of(&d, "play", "player_controls").as_deref(), Some("profiles/default/controls.ini"));
         assert_eq!(ini_of(&d, "video", "width").as_deref(), Some("1920"));
         assert_eq!(ini_of(&d, "account", "nickname").as_deref(), Some("Player"));
-        assert_eq!(strict_save_key(&d), None);
+        assert_eq!(strict_save_key(&d), Some(crate::saveimport::account_key_of("")));
+    }
+
+    #[test]
+    fn the_file_names_go_when_there_are_no_profiles() {
+        let d = tmp("pointers", "[play]
+player_controls = profiles/p1/controls.ini
+player_ini = profiles/p1/player.ini
+foo = 1
+[video]
+width = 1
+");
+        apply_active(&d).unwrap();
+        assert_eq!(fs::read_to_string(d.join(PKP_INI)).unwrap(), "[play]
+foo = 1
+[video]
+width = 1
+");
+        assert!(!exists(&d) && !d.join(store::DIR).exists(), "nothing is created");
+        let none = tmp("pointers-none", "");
+        apply_active(&none).unwrap();
+        assert!(!none.join(PKP_INI).exists(), "no pkp.ini is created");
     }
 
     #[test]
@@ -380,7 +454,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&copies[0]).unwrap(), bytes, "{}: the copy is the original, byte for byte", tag);
             let now = load(&d);
             assert!(now.profiles.iter().any(|p| p.name == "Sam"), "{}: the new store is written", tag);
-            assert!(!is_damaged(&d.join(FILE)), "{}: the new file reads", tag);
+            assert!(fs::read_to_string(d.join(FILE)).unwrap().contains("\"version\": 2"), "{}: the new file reads", tag);
         }
     }
 

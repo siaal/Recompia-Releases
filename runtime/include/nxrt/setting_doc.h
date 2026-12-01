@@ -35,6 +35,9 @@ struct Row {
     std::string parent;                  // a key of the same group this one belongs to: the settings pages show it under that key
     bool opt_in = false;                 // a group member that is off by default on purpose (a "gameplay" mod the player switches on)
     bool hidden = false;                 // a group member the settings pages show no row for (the ini still takes it)
+    // whose value it is, which decides its file when the launcher names a player's own file: "player" (that file), "pc" (the shared
+    // file), "file" (every file has its own, [meta]); empty = not described
+    std::string scope;
     bool read_only = false;             // read, never written (an alternative spelling of other keys)
     bool retired = false;                // read and ignored without a warning; never written
 };
@@ -57,12 +60,21 @@ inline std::string number_text(double v) {
 // The environment variable of an nxrt.ini key: NXRT_ + SECTION + _ + KEY, every other character than a letter or digit as '_'.
 std::string env_name(const std::string& section, const std::string& key);
 
-// A Markdown table of the live rows (Section, Key, Default, Values, Overridden by or Environment variable, Meaning) and a list of the
-// retired ones.
+// The scope (Row::scope words) of a whole section, for the sections whose keys have no rows of their own ([padmap], [bindings.*]).
+// "bindings.*" stands for every section whose name starts with "bindings.".
+struct SectionScope {
+    std::string section;
+    std::string scope;
+};
+
+// A Markdown table of the live rows (Section, Key, Scope, Default, Values, Overridden by or Environment variable, Meaning) and a list of
+// the retired ones.
 std::string markdown(const std::vector<Row>& rows, Store store = Store::OwnFile);
-// A JSON document: {"file": file, "sections": [{"name", "keys": [...]}], "retired": [...]}, sections in the order of their first row.
-// A key with choice_details carries "choice_details": {word: [...], ...}.
-// A GameIni key carries "env" (its own variable); an OwnFile key "overridden_by" when it has an nxrt_key.
-std::string schema_json(const std::string& file, const std::vector<Row>& rows, Store store = Store::OwnFile);
+// A JSON document: {"file": file, "section_scopes": {section: scope, ...}, "sections": [{"name", "keys": [...]}], "retired": [...]},
+// sections in the order of their first row; section_scopes only when `sections` is given. A key with choice_details carries
+// "choice_details": {word: [...], ...}; a key with a scope "scope". A GameIni key carries "env" (its own variable); an OwnFile key
+// "overridden_by" when it has an nxrt_key.
+std::string schema_json(const std::string& file, const std::vector<Row>& rows, Store store = Store::OwnFile,
+                        const std::vector<SectionScope>& sections = {});
 
 }  // namespace nxrt::setting_doc

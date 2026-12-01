@@ -47,7 +47,8 @@ bool read_all(const stdfs::path& p, Bytes* out) {
 
 // Writes next to the file, then replaces it with one rename.
 bool write_replace(const stdfs::path& p, const Bytes& b) {
-    const stdfs::path tmp(p.wstring() + L".uuidtmp");
+    stdfs::path tmp = p;
+    tmp += ".uuidtmp";   // not wstring(): libstdc++ converts it with the "C" locale and throws on a non-ASCII save path
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return false;

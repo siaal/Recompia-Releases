@@ -18,7 +18,12 @@
 // member writes it into its copy as 0x57dda0 does, again every kApplyEvery seconds, so the game's own records cannot leave it stale.
 // The two unlock conditions are sent as the host answers them (its record's latch, else live), not live alone as 0x637988 does.
 // The stock (+0x548e, the own record +2) is pkp_coop_stock.cpp's.
+// A pass that cannot run while a member is in the session (the area not settled, no save data, Cloud Island) is logged: a W line
+// kStallLog after the stall began, then every kStallEvery while it lasts, and an I line when passes run again (census C-111; the
+// member keeps the last set it had).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_tables.h"
@@ -35,11 +40,14 @@ namespace nxrt::games::pkp::coop::shoprows {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kRowsDropped{"shop_rows.dropped", journal::Area::Service, 30.0};
 constexpr uint32_t kEntryMax = 0x7ff;        // entries 1..0x7ff
 constexpr uint32_t kPerFrame = 32;           // the authority: rows computed per frame (a pass takes about a second)
 constexpr double kPassEvery = 5.0;           // the authority: seconds between the starts of two passes (a pull starts one)
 constexpr double kResendEvery = 30.0;        // the authority: the set is sent again after this long without a change
 constexpr double kApplyEvery = 1.0;          // a member: seconds between two writes of the set into its copy
+constexpr double kStallLog = 30.0;           // the authority: a stalled pass is logged after this long
+constexpr double kStallEvery = 60.0;         // and again this often while it lasts
 // The game (2.0.1).
 constexpr uint64_t kShopTable = 0x230;       // the data-table manager's shop table (#70), read at +0 while the count is <= 0x46
 constexpr uint64_t kHintTable = 0x218;       // its hint table, read at +0 while the count is <= 0x43
@@ -75,6 +83,7 @@ struct State {
     double pass_at = -1e9, sent_at = -1e9;
     uint64_t sent_hash = 0;
     bool sent = false;
+    double stall_at = 0, stall_told = 0;   // a member is there and no pass can run: since then; its last line (0: none)
     // a member
     std::vector<Row> rows;     // the authority's set (index entry - 1), empty until it arrives
     uint8_t day = 0;
@@ -163,10 +172,31 @@ void tick_authority(::Ctx* c, bool in_game) {
     const double now = qpc::seconds();
     const uint64_t cm = manager();
     const uint64_t root = guest::rd<uint64_t>(base() + layout::kSaveRoot);
-    if (!session::area_settled(in_game) || !link::member_count() || !cm || !root || !guest::ok(root + kRecords, (kEntryMax + 1) * 8) ||
-        !guest::ok(root + kLineup, kLineupDay - kLineup + 1) || stage() == layout::kStageCloudIsland) {
+    if (!link::member_count()) {
         s.next = 0;
+        s.stall_at = s.stall_told = 0;
         return;
+    }
+    const char* stall = !session::area_settled(in_game)          ? "the area is not settled"
+                        : stage() == layout::kStageCloudIsland ? "on Cloud Island (the game's own path)"
+                        : !cm || !root || !guest::ok(root + kRecords, (kEntryMax + 1) * 8) || !guest::ok(root + kLineup, kLineupDay - kLineup + 1)
+                            ? "no shop or save data"
+                            : nullptr;
+    if (stall) {
+        s.next = 0;
+        if (s.stall_at == 0) s.stall_at = now;
+        const bool due = s.stall_told == 0 ? now - s.stall_at >= kStallLog : now - s.stall_told >= kStallEvery;
+        if (stage() == layout::kStageCloudIsland) s.stall_at = s.stall_told = 0;   // nothing owed there: no stall to count
+        else if (due) {
+            s.stall_told = now;
+            NXLOG_W(kTag, "Co-op shop rows: waiting for area: no pass for %.0f s with a member here (%s); members keep the last set%s",
+                    now - s.stall_at, stall, s.sent ? "" : " (none sent yet)");
+        }
+        return;
+    }
+    if (s.stall_at != 0) {
+        if (s.stall_told != 0) NXLOG_I(kTag, "Co-op shop rows: passes run again after %.0f s", now - s.stall_at);
+        s.stall_at = s.stall_told = 0;
     }
     if (!s.next) {
         if (s.sent && now - s.pass_at < kPassEvery) return;
@@ -187,8 +217,7 @@ void tick_authority(::Ctx* c, bool in_game) {
 }
 
 bool member_here() {
-    constexpr uint8_t kMember = layout::kSessionOnline | layout::kSessionVisitor;
-    return link::in_session() && !link::is_authority() && (session_bits() & kMember) == kMember && stage() != layout::kStageCloudIsland;
+    return link::standing() == link::Standing::Member && stage() != layout::kStageCloudIsland;
 }
 
 void set_hint(uint64_t cm, uint16_t hint, bool met) {
@@ -233,7 +262,11 @@ void tick_member() {
 void on_rows_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     const uint8_t day = r.u8();
     const uint16_t first = r.u16(), n = r.u16();
-    if (!r.ok() || link::is_authority() || first != 1 || n > kEntryMax) return;
+    if (!r.ok() || link::is_authority() || first != 1 || n > kEntryMax) {
+        refuse::say(kRowsDropped, -1, "a ShopRows (first %u, %u rows) is dropped: %s", first, n,
+                    !r.ok() ? "short body" : link::is_authority() ? "this process is the authority" : first != 1 ? "it does not start at row 1" : "too many rows");
+        return;
+    }
     std::vector<Row> rows(n);
     for (Row& row : rows) {
         row.bits = r.u8();

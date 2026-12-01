@@ -4,6 +4,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::AppHandle;
 
 use crate::config::{load_config, Config};
@@ -12,6 +13,15 @@ use crate::{dump, gamebuild, mods, shaders};
 
 /// This run was started by a self-update (--updated). launcher_state tells the page once.
 pub static UPDATED: AtomicBool = AtomicBool::new(false);
+
+/// Why the window start's `--profile` was not selected (cli::select_window_profile). launcher_state tells the page once.
+static PROFILE_REFUSAL: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn refuse_start_profile(why: String) {
+    if let Ok(mut slot) = PROFILE_REFUSAL.lock() {
+        *slot = Some(why);
+    }
+}
 
 #[derive(Serialize)]
 pub struct Overview {
@@ -146,32 +156,31 @@ pub fn setup_started(dir: &Path) -> bool {
 }
 
 /// The one answer to "can Play run": the Play command and the page's main button both come here, so they cannot disagree.
-pub fn readiness(cfg: &Config) -> Probe {
+pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
     // macOS: the game is a native build and reads its own pkp.ini. When the package carries the builder, pkp does not exist
     // until Set up has built it from the player's dump, so a missing pkp is "press Set up", not "no executable".
     if crate::host::native_game() {
-        let dir = game_dir_of(cfg);
         let refuse = |r: Readiness| Probe { readiness: r, paths: None, dump: None };
         let tools = crate::paths::exe_dir().join("tools");
         let package_b = crate::gamebuild::is_package_b(&tools);
-        let exe = crate::host::game_exe(&dir);
+        let exe = crate::host::game_exe(dir);
         if package_b {
             if cfg.dump_dir.trim().is_empty() {
                 return refuse(Readiness::of("no_files", "Choose your game files first."));
             }
-            if !exe.is_file() || !crate::gamebuild::is_built(&dir, &tools, cfg.build_options()) {
+            if !exe.is_file() || !crate::gamebuild::is_built(dir, &tools, cfg.build_options_for(dir)) {
                 return refuse(Readiness::of("setup", "Press Set up to build the game from your files and prepare its shaders."));
             }
         } else if !exe.is_file() {
             return refuse(Readiness::of(
                 "no_exe",
-                format!("{} was not found in {}. Put it there or set the game folder in Settings.", crate::host::game_exe_name(), dump::fwd(&dir)),
+                format!("{} was not found in {}. Put it there or set the game folder in Settings.", crate::host::game_exe_name(), dump::fwd(dir)),
             ));
         }
         if !dir.join(crate::settings::PKP_INI).is_file() {
-            return refuse(Readiness::of("no_files", format!("pkp.ini was not found in {}. It needs [fs] exefs and [fs] romfs.", dump::fwd(&dir))));
+            return refuse(Readiness::of("no_files", format!("pkp.ini was not found in {}. It needs [fs] exefs and [fs] romfs.", dump::fwd(dir))));
         }
-        if !crate::shaders::is_complete(&dir) {
+        if !crate::shaders::is_complete(dir) {
             return refuse(Readiness::of("setup", "Press Set up to extract and translate the game's shaders."));
         }
         return Probe { readiness: Readiness::of("ready", ""), paths: None, dump: None };
@@ -193,30 +202,29 @@ pub fn readiness(cfg: &Config) -> Probe {
         let dump = DumpChoice { path: chosen.path, kind: chosen.kind, version: chosen.version };
         (GamePaths { exefs: chosen.exefs, romfs: chosen.romfs, romfs_base: chosen.romfs_base, aoc_dir: report.aoc_dir }, dump)
     };
-    let dir = game_dir_of(cfg);
     let tools_dir = exe_dir().join("tools");
     let builds_exe = gamebuild::is_package_b(&tools_dir);
     // the mods' hook plan is part of what the build is checked against: written from the mods folder as it is now
     if builds_exe {
-        if let Err(e) = mods::refresh_plan(&dir) {
+        if let Err(e) = mods::refresh_plan(dir) {
             eprintln!("mods plan: {e}");
         }
     }
     // the base game's files now fill in an update that lacks them (#128): its shaders were never extracted, so Set up runs once more
     let base_changed = !paths.romfs_base.is_empty() && {
-        let job = shaders::Job { game_dir: dir.clone(), romfs: PathBuf::from(&paths.romfs), romfs_base: Some(PathBuf::from(&paths.romfs_base)), main: PathBuf::new(), jobs: 1, idle: false, log: None, limit: 0, compact: false };
-        shaders::read_marker(&dir).romfs != job.romfs_key()
+        let job = shaders::Job { game_dir: dir.to_path_buf(), romfs: PathBuf::from(&paths.romfs), romfs_base: Some(PathBuf::from(&paths.romfs_base)), main: PathBuf::new(), jobs: 1, idle: false, log: None, limit: 0, compact: false };
+        shaders::read_marker(dir).romfs != job.romfs_key()
     };
     let readiness = readiness_of(&ReadyFacts {
-        game_dir: dump::fwd(&dir),
-        exe_exists: crate::host::game_exe(&dir).is_file(),
-        runtime_missing: !crate::host::runtime_lib(&dir).is_file() && !crate::host::runtime_lib(&exe_dir()).is_file(),
+        game_dir: dump::fwd(dir),
+        exe_exists: crate::host::game_exe(dir).is_file(),
+        runtime_missing: !crate::host::runtime_lib(dir).is_file() && !crate::host::runtime_lib(&exe_dir()).is_file(),
         builds_exe,
-        built: if builds_exe { gamebuild::built_state(&dir, &tools_dir, cfg.build_options()) } else { gamebuild::Built::Current },
-        mod_plan_changed: gamebuild::mod_plan_changed(&dir),
-        needs_retranslation: shaders::needs_retranslation(&dir),
-        shaders_complete: shaders::is_complete(&dir),
-        started: setup_started(&dir),
+        built: if builds_exe { gamebuild::built_state(dir, &tools_dir, cfg.build_options_for(dir)) } else { gamebuild::Built::Current },
+        mod_plan_changed: gamebuild::mod_plan_changed(dir),
+        needs_retranslation: shaders::needs_retranslation(dir),
+        shaders_complete: shaders::is_complete(dir),
+        started: setup_started(dir),
         base_changed,
     });
     Probe { readiness, paths: Some(paths), dump: Some(dump) }
@@ -231,6 +239,8 @@ pub struct LauncherState {
     pub version: String,
     /// this is the first look after a self-update restart
     pub updated: bool,
+    /// the first look after a window start whose `--profile` could not be selected: why (shown once)
+    pub profile_refusal: Option<String>,
 }
 
 /// What the page's main button is built from. The same checks as Play, off the UI thread: they read the disk and can start Python.
@@ -238,8 +248,8 @@ pub struct LauncherState {
 pub async fn launcher_state(app: AppHandle) -> Result<LauncherState, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cfg = load_config(&app);
-        let probe = readiness(&cfg);
-        LauncherState { readiness: probe.readiness, overview: overview_of(&cfg), dump: probe.dump, version: app.package_info().version.to_string(), updated: UPDATED.swap(false, Ordering::SeqCst) }
+        let probe = readiness(&cfg, &game_dir_of(&cfg));
+        LauncherState { readiness: probe.readiness, overview: overview_of(&cfg), dump: probe.dump, version: app.package_info().version.to_string(), updated: UPDATED.swap(false, Ordering::SeqCst), profile_refusal: PROFILE_REFUSAL.lock().ok().and_then(|mut r| r.take()) }
     })
     .await
     .map_err(|e| e.to_string())

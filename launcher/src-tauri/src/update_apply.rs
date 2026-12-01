@@ -16,7 +16,7 @@ pub const MARKER: &str = "applying";
 
 /// Top-level names that belong to the player. make-release.ps1 refuses to ship most of them; `apply` skips them all the same.
 /// Never replaced or removed by an update: the player's save, the copies of it (`save-backups`, savebackup.rs; `rollback-backups`, rollback.rs) and settings.
-const KEEP: [&str; 10] = ["save", "save-backups", "pkp.ini", "profiles.json", "controls.ini", "shader_cache", "build", "nup_dump", "rollback-backups", crate::update::UPDATE_DIR];
+const KEEP: [&str; 11] = ["save", "save-backups", "pkp.ini", "profiles.json", crate::profile_store::DIR, "controls.ini", "shader_cache", "build", "nup_dump", "rollback-backups", crate::update::UPDATE_DIR];
 
 /// Windows: a virus scanner holds a file it just saw (the extracted launcher above all) for a moment, so a rename waits a little.
 fn retryable(e: &io::Error) -> bool {
@@ -265,6 +265,14 @@ mod tests {
     #[test]
     fn an_update_never_touches_the_players_save_backups() {
         assert!(KEEP.contains(&"save-backups") && KEEP.contains(&"save"), "the save and its backups stay through an update");
+    }
+
+    #[test]
+    fn an_update_never_touches_the_profiles() {
+        for name in ["profiles.json", "profiles", "profiles/default/profile.json", "Profiles/p1234abcd/controls.ini"] {
+            assert!(kept(Path::new(name)), "{name}");
+        }
+        assert!(!kept(Path::new("profiles.txt")));
     }
 
     #[test]

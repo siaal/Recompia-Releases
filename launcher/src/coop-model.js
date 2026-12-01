@@ -3,6 +3,7 @@
 // creator, saved_at, created }; profile.split marks a split screen save, whose players all play on this PC, one window each (window i
 // plays members[i - 1]). Pure: no DOM and no Tauri, so node scripts/test-coop-model.mjs runs it.
 import { t } from './i18n.js';
+import { PUBLIC_RELAY, RELAY_PORT, addrProblem, loopbackAddr } from './linkplay-model.js';
 
 /** How a player starts one session (coop_save.rs StartAs): the launcher's pick, or host / join because they said so. Never stored. */
 export const START_AS = ['auto', 'host', 'visit'];
@@ -17,6 +18,22 @@ export const needsPlayers = (v) => v.profile.members.length < 2;
 
 /** A split screen save: every player plays on this PC, so there is no invite, no relay and no host to wait for. */
 export const isSplit = (v) => !!v.profile.split;
+
+/** An online save on the group's own relay (#1071) instead of the public one. */
+export const ownRelay = (v) => !isSplit(v) && v.profile.relay !== PUBLIC_RELAY;
+
+/** The address New co-op save offers for an own relay: the one typed last, else this PC's first virtual LAN address (Radmin VPN,
+ *  Tailscale, ZeroTier: how such groups reach each other), else its best LAN address. `report` is lan_report, null when unknown. */
+export function relayGuess(report, last = '') {
+  if (last) return last;
+  const ip = report?.overlay[0]?.ip ?? report?.lan[0]?.ip;
+  return ip ? `${ip}:${RELAY_PORT}` : '';
+}
+
+/** What is wrong with a typed own relay, '' when nothing (and when empty). 127.x is this PC for each player, so nobody else reaches it. */
+export const relayProblem = (addr) => (loopbackAddr(addr)
+  ? t('Your friends cannot reach this address. Type another address of this PC, or the address of another relay.')
+  : addrProblem(addr, { port: RELAY_PORT }));
 
 /** The most controllers a split screen save hands out: one per window (coop.rs MAX_MEMBERS). */
 const MAX_PADS = 4;

@@ -6,6 +6,33 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Whether a download runs (guard.rs Need::Dlss): it writes into the game folder, so a profile switch or an update waits for it.
+#[derive(Default)]
+pub struct DlssState {
+    running: AtomicBool,
+}
+
+impl DlssState {
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Claims the download; None when one already runs. The claim ends with the returned guard, however the download ends.
+    pub fn begin(self: &Arc<Self>) -> Option<DlssRun> {
+        (!self.running.swap(true, Ordering::SeqCst)).then(|| DlssRun(self.clone()))
+    }
+}
+
+pub struct DlssRun(Arc<DlssState>);
+
+impl Drop for DlssRun {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Serialize, Clone, Default)]
 pub struct Progress {

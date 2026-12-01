@@ -27,7 +27,9 @@
 
 namespace nxrt::games::pkp::coop::saveset {
 
-constexpr size_t kMaxFiles = 32;                        // world files in one copy (stages + the photos)
+constexpr size_t kMaxFiles = 128;                       // world files in one copy (stages + the photos + the group file); the
+                                                        // copy's messages count them in a u8 (census C-101: 32 left big worlds
+                                                        // with no copy at all)
 constexpr size_t kMaxName = 40;                         // "G00/STGDAT01.BIN" is 16
 constexpr uint64_t kMaxFileBytes = uint64_t{256} << 20; // one file (a played STGDAT is about 3 MB compressed)
 
@@ -78,8 +80,9 @@ std::vector<Seen> scan();
 // scan() and G00/CMNDAT.BIN: what a save point changes (a save of the story alone writes CMNDAT and no world file).
 std::vector<Seen> scan_saves();
 // Reads the G00 world files whole, then the group-state file when there is one. False (why says it) when a commit of the game is
-// pending, a world file changes while read, or one is not a game save file (header_ok).
-bool read(Snapshot* out, std::string* why);
+// pending, a world file changes while read, or one is not a game save file (header_ok). *lasting (when given) says whether the
+// reason stays until the world on disk changes (too many files, a file too large, not a save file) rather than passing by itself.
+bool read(Snapshot* out, std::string* why, bool* lasting = nullptr);
 // The hashes of a copy's files (read and hashed), for this PC's copy.
 bool hashes(std::vector<File>* out, std::string* why);
 

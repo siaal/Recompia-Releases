@@ -187,6 +187,64 @@ impl Ini {
         }
     }
 
+    /// The lines `keep` takes, as a file of their own (same line endings). `keep(section, Some(key))` decides each `key = value` line;
+    /// `keep(section, None)` the section's other lines (header, comments, blanks, lines that are no key such as a binding of the `[`
+    /// key), which also go with it when it keeps any key. Lines before the first section are section "".
+    pub fn filtered(&self, keep: impl Fn(&str, Option<&str>) -> bool) -> Ini {
+        let mut lines = Vec::new();
+        let mut block: Vec<String> = Vec::new(); // the current section's lines, header first
+        let mut cur = String::new();
+        let (mut whole, mut any) = (keep("", None), false);
+        let flush = |block: &mut Vec<String>, whole: bool, any: bool, lines: &mut Vec<String>| {
+            if whole || any {
+                lines.append(block);
+            }
+            block.clear();
+        };
+        for line in &self.lines {
+            if let Some(s) = section_name(line) {
+                flush(&mut block, whole, any, &mut lines);
+                cur = s;
+                whole = keep(&cur, None);
+                any = false;
+                block.push(line.clone());
+                continue;
+            }
+            match key_eq(line) {
+                Some(eq) => {
+                    if keep(&cur, Some(&line[..eq].trim().to_ascii_lowercase())) {
+                        block.push(line.clone());
+                        any = true;
+                    }
+                }
+                None => block.push(line.clone()),
+            }
+        }
+        flush(&mut block, whole, any, &mut lines);
+        Ini { lines, eol: self.eol, final_eol: self.final_eol || self.lines.is_empty() }
+    }
+
+    /// This file with `other`'s lines after its own, a blank line between.
+    pub fn joined(mut self, other: &Ini) -> Ini {
+        if !other.lines.is_empty() {
+            if self.lines.last().map_or(false, |l| !l.trim().is_empty()) {
+                self.lines.push(String::new());
+            }
+            self.lines.extend(other.lines.iter().cloned());
+        }
+        self
+    }
+
+    /// Removes every `key` line of `section` (a repeated key too). Returns whether one was there.
+    pub fn remove(&mut self, section: &str, key: &str) -> bool {
+        let mut removed = false;
+        while let Some(i) = self.find(section, key) {
+            self.lines.remove(i);
+            removed = true;
+        }
+        removed
+    }
+
     pub fn to_text(&self) -> String {
         let mut s = self.lines.join(self.eol);
         if self.final_eol {

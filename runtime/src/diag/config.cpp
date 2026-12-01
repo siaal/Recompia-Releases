@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nxrt/config.h"
 
+#include "nxrt/file_write.h"
+#include "nxrt/ini_edit.h"
 #include "nxrt/log.h"
 #include "nxrt/text.h"
 #include "ini_line.h"
@@ -26,12 +28,17 @@ struct Seen {
     std::string section;   // as first queried
     std::string key;       // as first queried
     std::string value;     // effective value, as text
-    std::string source;    // "env", "ini" or "default"
+    std::string source;    // "env", "layer", "ini" or "default"
 };
 
 std::mutex g_mu;
 // canonical id ("section" 0x1F "key", lower-case) -> value. config_set values live here too (source "ini").
 std::unordered_map<std::string, std::string> g_ini;
+// The layer (config_load_layer): the same kind of map, looked up before g_ini, and the file it came from ("" = no layer).
+std::unordered_map<std::string, std::string> g_layer;
+std::string g_layer_path;
+// The keys the layer owns (config_set_layer_owner): never read from g_ini while a layer is loaded.
+bool (*g_layer_owner)(const char* section, const char* key) = nullptr;
 // every key read so far, keyed by canonical id, ordered for a stable dump.
 std::map<std::string, Seen> g_seen;
 
@@ -110,13 +117,15 @@ void cache_put(const char* section, const char* key, const Found& f, uint64_t ge
 
 void bump_gen() { g_gen.fetch_add(1, std::memory_order_acq_rel); }
 
-// env > ini > nothing. Does not touch g_seen.
+// env > layer > ini > nothing; a key the layer owns skips the ini while a layer is loaded. Does not touch g_seen.
 Found lookup(const std::string& section, const std::string& key) {
     std::string env = config_env_name(section.c_str(), key.c_str());
     if (const char* e = std::getenv(env.c_str())) return {true, e, "env"};
+    const std::string id = canon_id(section, key);
     std::lock_guard<std::mutex> g(g_mu);
-    auto it = g_ini.find(canon_id(section, key));
-    if (it != g_ini.end()) return {true, it->second, "ini"};
+    if (auto it = g_layer.find(id); it != g_layer.end()) return {true, it->second, "layer"};
+    if (!g_layer_path.empty() && g_layer_owner && g_layer_owner(section.c_str(), key.c_str())) return {false, std::string(), "default"};
+    if (auto it = g_ini.find(id); it != g_ini.end()) return {true, it->second, "ini"};
     return {false, std::string(), "default"};
 }
 
@@ -208,6 +217,17 @@ std::unordered_map<std::string, std::string> parse_ini(const std::string& text) 
     return out;
 }
 
+// The whole file; false when it cannot be opened.
+bool read_text(const char* path, std::string* text) {
+    std::FILE* f = path ? std::fopen(path, "rb") : nullptr;
+    if (!f) return false;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text->append(buf, n);
+    std::fclose(f);
+    return true;
+}
+
 void replace_ini(const std::string& text) {
     auto parsed = parse_ini(text);  // parse outside the lock
     {
@@ -226,26 +246,66 @@ std::string fmt_double(double v) {
 }  // namespace
 
 bool config_load_file(const char* path) {
-    std::FILE* f = path ? std::fopen(path, "rb") : nullptr;
-    if (!f) {
-        config_clear();
-        return false;
-    }
     std::string text;
-    char buf[4096];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
-    std::fclose(f);
-    replace_ini(text);
-    return true;
+    const bool ok = read_text(path, &text);
+    replace_ini(text);   // an unreadable file leaves the ini empty (the layer stays)
+    return ok;
 }
 
 void config_clear() {
     {
         std::lock_guard<std::mutex> g(g_mu);
         g_ini.clear();
+        g_layer.clear();
+        g_layer_path.clear();
     }
     bump_gen();
+}
+
+bool config_load_layer(const char* path) {
+    std::string text;
+    const bool ok = read_text(path, &text);
+    auto parsed = parse_ini(text);
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        g_layer = std::move(parsed);
+        g_layer_path = S(path);
+    }
+    bump_gen();
+    return ok;
+}
+
+void config_set_layer_owner(bool (*owns)(const char* section, const char* key)) {
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        g_layer_owner = owns;
+    }
+    bump_gen();
+}
+
+std::string config_layer_path() {
+    std::lock_guard<std::mutex> g(g_mu);
+    return g_layer_path;
+}
+
+bool config_layer_store(const char* section, const char* key, const char* value, std::string* err) {
+    std::string path;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        path = g_layer_path;
+        if (!path.empty()) g_layer[canon_id(S(section), S(key))] = S(value);
+    }
+    if (path.empty()) {
+        if (err) *err = "no layer file is loaded";
+        return false;
+    }
+    bump_gen();
+    // A missing file is the empty text: the layer's file is made by its first value (ini_file_set_value refuses a missing file).
+    std::string text;
+    read_text(path.c_str(), &text);
+    const std::string edited = ini_set_value(text, S(section), S(key), S(value));
+    if (edited == text) return true;
+    return write_file_atomic(path, edited, err);
 }
 
 void config_set(const char* section, const char* key, const char* value) {

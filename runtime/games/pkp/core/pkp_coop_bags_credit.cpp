@@ -3,6 +3,7 @@
 // gains" in the header of pkp_coop_bags.cpp): the bracket a module that adds to this player's bag puts around its add, and how a
 // credit goes into a record.
 #include "core/pkp_coop_bags_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@ namespace nxrt::games::pkp::coop::bags {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kNotCredited{"bags.not_credited", journal::Area::Item, 30.0};
 
 constexpr uint64_t kWordMask = 0x7fffffff;   // a payload's packed word (bits 0..30); two stacks merge when theirs are equal
 
@@ -69,7 +71,12 @@ void gain_begin(::Ctx* c) {
     if (!c || !s.active) return;
     const Selection sel = select(c);
     size_t bad_slot = kSlots;
-    if (!(link::is_authority() || sel.visitor) || !ready(sel, &bad_slot)) return;
+    if (!(link::is_authority() || sel.visitor)) return;
+    if (!ready(sel, &bad_slot)) {
+        refuse::say(kNotCredited, -1, "a gain is not credited to the record: the bag is not ready (%s, bad slot %zu)",
+                    !sel.bag ? "no bag" : !sel.player ? "no player" : "temp or unmade", bad_slot);
+        return;
+    }
     read_bag(sel.bag, &s.gain_pre);
     s.gain_bag = sel.bag;
     s.gain_open = true;

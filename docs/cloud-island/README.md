@@ -60,7 +60,7 @@ others for a test server; the launcher never writes these keys:
 cloud_server = <server address>      ; optional: another server (default: the built-in one, while the switch is on)
 cloud_portal = https://<portal>      ; optional: another account portal (default: the built-in one, while the switch is on)
 cloud_account = off                  ; optional: a server without accounts (no gateway, no sign-in needed to play)
-cloud_account_dir = <folder>         ; optional: the device folder (default: the launcher's data folder under %LOCALAPPDATA% or ~/.local/share)
+cloud_account_dir = <folder>         ; optional: the device folder, for every profile (default: per profile, see below)
 cloud_account_tls_port = 18443       ; optional: the gateway's ports on 127.0.0.1 (these are the launcher's defaults)
 cloud_account_plain_port = 18444
 ```
@@ -73,7 +73,11 @@ the device at `/link?ticket=...` (the device polls `/api/link/remote/poll`; the 
 the device makes its own key and sends only a CSR; the key stays in the device folder (Windows: encrypted, the passphrase protected
 by DPAPI; elsewhere owner-only files). Removing the device on the portal's account page revokes it.
 
-The account is the launcher's, not a game's: one sign-in per device, used by Recompia's Cloud Islands. While the switch is on and the
+The account is the launcher's, not a game's: one sign-in per player on the device, used by Recompia's Cloud Islands. Each profile
+has its own device folder under the OS user's data folder (never the game folder, which is copied between devices): the launcher's
+data folder (`%LOCALAPPDATA%\PokopiaLauncher`, `~/.local/share/pokopia-launcher`) without profiles and for the first profile, so the
+sign-in from before profiles stays the first player's; `profiles\<profile id>\` inside it for every other profile. Signing out
+removes only the playing profile's sign-in. While the switch is on and the
 device is signed out (or its sign-in expired), a launcher start that opens on Recompia or its Co-op shows that screen before Home (a
 start that opens on Zonith is not asked). A
 sign-in continues on it (Back returns to the choice); signed in, it says so for a moment and goes on to Home by itself. **Skip** (or

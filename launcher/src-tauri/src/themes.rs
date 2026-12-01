@@ -36,9 +36,11 @@ const LEDGER_KEEP: usize = 400;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Sets the themes folder (once, at start).
-pub fn init(dir: PathBuf) {
-    let _ = DIR.set(dir);
+/// Sets the themes folder (once, at start): `themes` in the launcher's local data folder, for the window and `--play` alike.
+pub fn init_default() {
+    if let Some(dir) = crate::paths::local_data_dir() {
+        let _ = DIR.set(dir.join("themes"));
+    }
 }
 
 pub fn dir() -> Option<&'static Path> {

@@ -6,7 +6,8 @@
 // Then, by type (offsets from the start of the payload; a payload shorter than its layout is dropped):
 //   StoryStates +2 u16 count n, then n times: u16 quest id (1..1000), u8 that quest's state on the origin (2..4)
 
-//   TalkAsk     +2 u32 character key                         (a member asks the authority for the talk lock)
+//   TalkAsk     +2 u32 character key, +6 u16 its actor id, +8 u8 the asker's Link Play index   (a member asks the authority for
+//               the talk lock; the grant names the asker in the game's owner byte of that actor)
 //   TalkDone    +2 u32 character key                         (the holder gives the lock back)
 //   TalkHolder  +2 u32 character key, +6 u8 holder node (kNobody: free)   (the authority tells every member who holds it)
 //               the key is one character, not its species: (data id << 16) | idx of a resident (pkp_coop_talk.cpp)
@@ -19,10 +20,11 @@
 //   RecipeKnown +2 u16 count n, then n times: u16 recipe id (1..0x5db) the origin's player knows
 //   WildPop     +2 u16 habitat id (1..500), +4 u16 creature data id (1..0x3ff), +6 s16 delay in seconds, +8 u8 1 add / 0 remove
 //                                                            (a member's event script armed or cleared a wild creature's appearance)
-//   Purchase    +2 u16 shop entry (1..0x7ff), +4 u16 count (1..999), +6 u8[16] the buyer's member key   (a member bought it)
+//   Purchase    +2 u16 shop entry (1..0x7ff), +4 u16 count (1..999), +6 u8[16] the buyer's member key, +22 u32 the buyer's cell (x | y <<
+//               16), +26 u16 its z, +28 u8 the buyer's stage (0: none; only a kit carries a place)   (a member bought it)
 //   PurchaseAsk +2 u64 the purchase log this member knows (0: none), +10 u32 the last entry it applied
 //   PurchaseLog +2 u64 the authority's purchase log id, +10 u32 its last entry, +14 u16 count n, then n times: u32 entry number,
-//               u8[16] buyer's member key, u16 shop entry, u16 count     (new purchases, or the answer to a PurchaseAsk)
+//               u8[16] buyer's member key, u16 shop entry, u16 count, u32 the buyer's cell, u16 its z, u8 its stage     (new purchases, or the answer to a PurchaseAsk)
 //   DexKnown    +2 u16 count n, then n times: u16 Pokédex number (1..999), u8 its entry's bits on the origin (0..0xf)
 //   DexScene    +2 u32 actor id, +6 u16 creature id (1..0x3ff), +8 u16 its Pokédex number   (the origin's "registered" scene)
 //   HabitatKnown +2 u16 count n, then n times: u16 habitat id (1..500), u8 its bits on the origin (bit 0 found, bit 1 scene shown)
@@ -54,7 +56,7 @@
 //               (the authority's shared state, every kDigestEvery seconds; pkp_coop_digest.cpp: a member compares its own)
 //   StateAsk    +2 u8 domain                               (a member whose digest differed asks for the authority's entries)
 //   StateFull   +2 u8 domain, +3 u16 count n, then n times: u32 entry id, u32 its value   (the authority's set entries; of a union
-//               or host domain the member takes the bits it lacks)
+//               or host domain the member takes the bits it lacks; of a pull domain that differed in 3 digests, all of them)
 //   StateReport +2 u8 domain, +3 u16 count n (<= 4096), then n times: u32 entry id, u32 the authority's value, u32 the member's
 //               value   (a member's differences: the host's log shows them, and of a union domain the authority takes the bits only
 //               the member has)
@@ -71,10 +73,9 @@
 //               count, 9 the open areas (31 bytes: area 1..31's open byte of the challenge manager); another is skipped),
 //               +3 u8 the authority's area (stage), +4 u16 length n (the record's size; another is skipped), n bytes: the record as the
 //               authority's save holds it   (when it changed, and all of them at a pull and every so often; pkp_coop_records.cpp)
-//   FriendAsk   +2 u8 kind, +3 u16 the creature's actor handle (kind 1; 0 for 2), +5 u32 its chara (< 0x41a), +9 s16 amount (kind 1,
-//               >= 1; 0 for 2), +11 u16 a record byte (kind 1: the caller's once-gate, 0 none / 0x175 / 0x177 / 0x17d; kind 2: 0x17a)
-//               (kind 1: a member's friendship gain with that creature; kind 2: a member set that friend record flag;
-//               pkp_coop_friendship.cpp)
+//   StoryRecordBits +2 u8 record (a set-only bit record: 5 hint groups; another is skipped), +3 u16 length n (the record's size),
+//               n bytes: the bits the origin's own records set that the authority's copy did not show   (a member to the authority,
+//               every 5 s while it holds them; the authority ORs them into its save)
 //   FriendState +2 u16 count n, then n times: u16 chara (< 0x41a), u16 friendship points (+0x2c), u16 meter (+0x2e), u8 the bytes
 //               +0x175, +0x177, +0x17a, +0x17d   (the authority's friend records that changed, or all set ones to a member that pulls)
 //   DepositAsk  +2 u8[16] the asker's member key, +18 u64 ask id (the same on every resend), +26 u32 the drop's cell (x | y << 16),
@@ -85,9 +86,10 @@
 //               stage only, to every member; 1 accepted, 2 refused: the answer to one ask), +10 u8 reason (refused: 1 the stage
 //               differs, 2 the stage's needs are not met, 3 no drop at the cell), +11 u8[16] the asker's member key (0 for none),
 //               +27 u64 its ask id (0 for none)
-//   StoryFollow +2 u8 the origin's stage, +3 u16 the creature's data id (1..0x3ff), +5 u8 the attach's flag   (a member's story
-//               content asked the creature to follow its player; the authority attaches its own copy to its own player unless it
-//               follows someone already; pkp_coop_follow.cpp)
+//   StoryFollow +2 u8 the origin's stage, +3 u16 the creature's data id (1..0x3ff), +5 u8 the attach's flag, +6 u16 the content id
+//               of the record that asked (0: none ran)   (a member's story content asked the creature to follow its player; the
+//               authority makes it the asker's escort, owned by that content's quest, unless it follows someone already;
+//               pkp_coop_follow.cpp; sent again until the record shows it)
 // The shared save (pkp_coop_savecopy.cpp, pkp_coop_saveset.h). A file list is u8 count n (<= 32), then n times: u8 name length L
 // (1..40), L bytes of the name relative to the account folder ("G00/STGDAT01.BIN"; the world files, then "group.bin": the group-state file), u32 size, u64 hash
 // (saveset::hash), and in a SaveOffer one more u8: 1 when its bytes follow in SaveChunks to this member.
@@ -97,19 +99,20 @@
 //               byte), then u8 count m, m times: u8[16] member key, u64 seq, u64 saved_at (every copy the authority knows, its own too)
 //   SaveChunk   +2 u64 the copy's seq, +10 u8 file index (in the offer's list), +11 u32 offset, +15 u32 length n, +19 n bytes of the
 //               file   (in order, after the offer; a member writes them into incoming/)
-//   TalkRecArmed +2 u16 the creature's chara (< 0x41a)   (a member's talk set that creature's talk record flag +0x10; the authority
-//               sets it in its own record; pkp_coop_talkrec.cpp)
-//   ---- a dropped player is waited for (pkp_coop_drop.cpp) ----
-//   DropHere    +2 u8[16] the member's key, +18 u8 1 once its player is in the world (0: in the session, still arriving)
-//               (a member, at each session join; the authority waits only for members that said it)
+//   ---- a player's leave and the host's close (pkp_coop_drop.cpp) ----
 //   DropLeaving nothing more                                 (a member's own leave is filed: its leave that follows is no drop)
-//   DropWait    +2 u8 count n, then n times: u8[16] member key, u8 state (1 awaited, 2 joining again, 3 back, 4 no longer awaited), u16
-//               seconds left on the authority's clock, u8 name length m, m bytes the player's name (UTF-8)   (the authority, every
-//               second while anyone is awaited and at each change; count 0: no one is)
 //   DropClosing nothing more                                 (the authority's own Save and Quit closes the session for everyone)
+//   DropRevoke  nothing more                                 (the authority's Save and Quit filed with DropClosing never started its
+//               trip: its close is off, a later end of the session is a drop again)
+//   ---- a member's build the authority refused (pkp_coop_buildstart.cpp) ----
+//   BuildRefused +2 u8 the requester's Link Play index, +3 u8 the gate (1 no building object, 2 the owner test, 3 the bag balance, 4 the
+//               request's own test), +4 u32 the request's cell (+0x258)   (the authority, to every member: the one whose own index it is says so to its player)
+//   ---- the Link Play health report (pkp_coop_linkhealth.cpp) ----
+//   LinkHealth  +2 u8 the sender's Link Play index, +3 u8 its area (stage), +4 f32 x3 its player's place (as u32 bits), +16 u16 the
+//               characters placed in its area, +18 u32 a hash of their data ids   (every process, shared: every minute and when the group changes)
 //   ---- the characters another member's scenes hold (pkp_coop_scenes.cpp) ----
-//   SceneHolds  +2 u8 count n (<= 16), then n times u32 a character's talk-lock key   (every process, shared: the characters its
-//               running events hold, at each change; n = 0: none)
+//   SceneHolds  +2 u8 the sender's Link Play index, +3 u8 count n (<= 16), then n times {u32 a character's talk-lock key, u16 its
+//               actor id}   (every process, shared: the characters its running events hold, at each change; n = 0: none)
 //   ---- the shared shop stock (pkp_coop_stock.cpp) ----
 //   StockState  +2 u16 first shop entry (1), +4 u16 count n (0x7ff), then n times: u8 the record's flags (+1), u8 stock left (+2)
 //               (the authority's own shop records; when they change, and to a member that asks)
@@ -128,26 +131,29 @@
 //   ---- the escorts (pkp_coop_follow.cpp); the ask is StoryFollow, whose flag byte carries the asker's session slot + 1 in bits
 //   1..3 (bit 0 the attach's flag) ----
 //   PartyEscorts +2 u8 count n, then n times: u16 the creature's data id, u8 its leader's session slot, u8 its leader's node, u16
-//               the creature's save index (0: not seen yet)   (the authority's whole record; when it changes, and when a member
-//               joins or leaves)
-//   EscortRelease +2 u16 the creature's data id   (the member that leads an escort: the story released it there)
+//               the creature's save index (0: not seen yet), u16 its owner's content (0: none), u16 its owner's quest (0: none), u8
+//               the authority's check of that owner (lease::Live: 0 on, 1 over, 2 unknown)   (the authority's whole record; when it
+//               changes, and when a member joins or leaves)
+//   EscortRelease +2 u16 the creature's data id, +4 u8 1: the story released it there, 2: its leader dismissed it (Part Ways, a
+//               talk) (follow::Op)   (the member that leads an escort; sent again until the record no longer shows it)
 //   ---- the party's bags (pkp_coop_party_bags.cpp) ----
 //   PartyBags   +2 u8 players p, then p times: u8 the player's node, u8 kinds k, k times {u16 item id, u16 how many}   (the
 //               authority's sums of every present player's bag record; when one changes, at most every 2 s, and when a member
 //               joins or leaves)
 //   ---- co-op stage mode (pkp_coop_stage.cpp): a family's fields of Cloud Island's record set ----
 //   StageAsk    +2 u8 family (pkp_coop_stage_table.inc; 1 talk)   (a member in the session, until its StageTable arrives; again
-//               every 5 s)
+//               every 5 s, at most 36 times; then every 60 s while its mode is on, to compare)
 //   StageTable  +2 u8 family, +3 u16 record count n, +5 u16 field bytes m, then n times m bytes: record i's fields in order (talk:
-//               n 0x41a, m 0xc, record i's +0x8..+0x13)   (the authority's Cloud set, to the node that asked; a member takes it only
-//               while it asks, with n and m as its table has them)
+//               n 0x41a, m 0xc, record i's +0x8..+0x13)   (the authority's Cloud set, to the node that asked; a member takes it while
+//               it asks, with n and m as its table has them, and its tally bytes alone while on when that column differed in 2 answers in a row)
+//               n 0: not now, m says why (1 the authority's mode is not on, 2 an area load in flight there): the member keeps asking
 //   ---- the area entry (pkp_coop_entry.cpp) ----
 //   EntryPull   +2 u32 the member's entry count (epoch), +6 u8 its stage   (a member, after its own stage play start 0xb4240: the
 //               authority has every part send its whole state, then answers EntryDone; again after 10 s with no answer)
 //   EntryDone   +2 u32 the pull's epoch, +6 u8 the authority's stage, +7 u16 how many parts sent their whole state   (once they
 //               all have, or after 20 s with some still due)
 //   ---- a member's intents (pkp_coop_intents.cpp) ----
-//   Intent      +2 u32 the origin's sequence (from 1), +6 u8 kind (intents::Kind 1..7), +7 u8 the origin's stage, +8 u32 a, +12 u32 b
+//   Intent      +2 u32 the origin's sequence (from 1), +6 u8 kind (intents::Kind 1..11), +7 u8 the origin's stage, +8 u32 a, +12 u32 b
 //               (a member, in order; again every 10 s until an
 //               IntentAck; the authority answers a sequence it has seen again and never applies it twice). a and b by kind:
 //               1 talked to: a the creature's data id (1..0x3ff), b 0; 2 event ended: a the ended value, b the notifier (0 scene
@@ -155,22 +161,47 @@
 //               (1..0x1ff), bits 12..13 the mode (0: the 0x135d80 notice, 1..3: the 0x135cf4 one); 4 fed: a the data id, b bits
 //               0..12 the item (1..0x11f7), bit 15 the feed's flag; 5 newcomer: a the creature's actor handle | its chara (< 0x41a)
 //               << 16, b 0; 6 quest ask: a the quest id (1..1000), b the origin's state of it (1..3); 7 outcome: a the unique
-//               request id (1..200), b 0
-//   IntentAck   +2 u32 the intent's sequence, +6 u8 verdict (1 queued; retired: 2 applied, 3 nothing waits on it, 4 replaced by a
-//               newer one, 5 nothing to do here, 6 refused), +7 u16 the records the authority's notice queued (verdict 2)
-//               (the authority to the origin: once at receipt, once at retirement)
+//               request id (1..200), b 0; 8 friendship gain: a the creature's actor handle | its chara (< 0x41a) << 16, b the amount
+//               (bits 0..15, >= 1) | the mask of once-gate bytes that went 0 -> 1 around the gain << 16 (bit 0 +0x175, bit 1 +0x177,
+//               bit 3 +0x17d; 0 none); 9 friendship flag: a the chara, b the friend record byte set (0x17a); 10 talk record armed:
+//               a the chara, b 0; 11 story talk: a the data id (1..0x415) | the scene (0..0xbb7) << 16, b the content | the
+//               origin's scene before it << 16 (the authority sets it only over that scene)
+//   IntentAck   +2 u32 the intent's sequence, +6 u8 verdict (1 queued, 7 still waits; retired: 2 applied, 3 nothing waits on it, 4
+//               replaced by a newer one, 5 nothing to do here, 6 refused), +7 u16 the records the authority's notice queued (verdict
+//               2), +9 u8 n, n bytes (at most 120, no terminator): why (what it waits for, or the retire's reason; may be empty)
+//               (the authority to the origin: once at receipt, at a new wait reason (at most every 10 s), once at retirement)
 //   ---- the group record (pkp_coop_group.cpp) ----
 //   GroupState  +2 u64 the record's sequence, +10 u8 count n, then n times: u8 field (group::Domain 1..10), u64 the sequence of
 //               its last change, u16 its size (the field's; a message with another size is not taken), that many bytes: the field as the
 //               authority's save holds it, masked to the group's bits   (the fields that changed; all of them at a member's pull
 //               and every 30 s; a member keeps each field whose sequence is newer than its copy's)
-//   ---- a content scene on the member who caused it (pkp_coop_scenes_route.cpp) ----
-//   SceneRoute  +2 u16 scene (1..2999), +4 u8 the authority's stage   (the authority to the member whose intent made its record
-//               queue the scene: the member plays it, the authority does not; answered by one SceneRouteEnd)
-//   SceneRouteEnd +2 u16 scene, +4 u8 result (sceneroute::End 1..4: 1 it plays or played there, 2 played there before, 3 that
-//               member is in another stage, 4 its retry gave it up or the stage changed under it)   (the member to the authority;
-//               1 ends the route, the others hand the scene back to the authority's own retry)
-//   SceneElsewhere +2 u16 scene   (the authority to that member: a scene its intent caused stays on the authority, which plays it)
+//   (81..83 were the routed scenes; a member runs its own records since slice R14, pkp_coop_claims.h. Not reused.)
+//   ---- a record the authority runs for a member (pkp_coop_warp.cpp) ----
+//   Warp        +2 u8 kind (1 warp to a cell 0x4a6: x, y, z, yaw; 2 warp to a stage point 0x4ab: point, second arg, yaw, 0; 3 push 0xe74:
+//               mode, 0, 0, 0), +3 u8 the authority's stage, +4 4 x u32 the words   (the authority to the member the record runs for;
+//               the member makes it in that stage only)
+//   ---- the claims (pkp_coop_lease.h) ----
+//   ClaimBeat   +2 u8 flags (bit 0: the sender is in its own trip window), +3 u8 count n, then n times: u8 kind (lease::KindId),
+//               u64 key   (a member to the authority every 2 s: the claims it still holds; not held by the trip window)
+//   ---- the group's vote on an area change (pkp_coop_vote.cpp); none of them is held by the trip window ----
+//   VoteAsk     +2 u8 source (vote::Source 1 a held script poll, 2 a move by index, 3 an area gate), +3 u8 the stage, +4 u8 the
+//               member's stage   (a member's press to the authority; answered by a VoteOpen, or a VoteResult with id 0)
+//   VoteOpen    +2 u32 the vote's id (from 1), +6 u8 the presser's node, +7 u8 the stage, +8 u8 source, +9 u8 voters ready, +10 u8
+//               voters   (the authority to every member at the open, again at every change of the count, and to a node that joins)
+//   VoteAnswer  +2 u32 the vote's id, +6 u8 answer (1 yes, 2 no)   (a member to the authority, once per vote)
+//   VoteResult  +2 u32 the vote's id (0: a press refused before any vote opened), +6 u8 result (1 passed, 2 called off), +7 u8 why
+//               (vote::Why), +8 u8 the node the why names (0xff none)   (the authority to every member, or to the presser alone for id 0)
+//   ---- drop-in / drop-out (pkp_coop_join.cpp; not held by the trip window) ----
+//   JoinStep    +2 u8 step (join::Step), +3 u8 mark (join::Mark 1 ok, 2 waits, 3 failed), +4 u16 tenths of a second since the
+//               member's channel join   (a member to the authority: a step of its join only it can see; today its standing Member)
+//   ---- the record claims (pkp_coop_claims.cpp); none of them is held by the trip window ----
+//   RecordClaim +2 u64 the record's key (content << 48 | its sorted index << 32 | its id), +10 u8 how it was queued (claims::Source
+//               1 a notice, 2 a poller, 3 a resume), +11 u8 1 for a mode-1 record (0 mode 0), +12 u8 the asker's stage   (a member, for
+//               a record it parked; again every 1 s until a RecordVerdict)
+//   RecordVerdict +2 u64 key, +10 u8 verdict (claims::Verdict 1 granted, 2 held by another node, 3 ran on another node, 4 the
+//               authority gave the claim up), +11 u8 the node it names (0xff none)   (the authority to the asker)
+//   RecordEnd   +2 u64 key, +10 u8 how (claims::End 1 it ran there, 2 not run, 3 lost from its slot, 4 not taken: the grant came
+//               late)   (a member, once for each grant it had)
 // Every new type and every layout change raises kVersion and the co-op rules together (pkp_coop.h kCoopRules): the rules are in the
 // session's mods fingerprint, so a build with other rules is refused at the join; kVersion alone only drops messages. No type is
 // optional and none has an older layout beside it.
@@ -186,7 +217,7 @@
 
 namespace nxrt::games::pkp::coop::wire {
 
-constexpr uint8_t kVersion = 14;   // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
+constexpr uint8_t kVersion = 32;  // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
                                   // 5: StateReport's layout, FieldDigest, the digests' domains 14 and 15; 6: Intent and IntentAck
                                   // replaced CreatureEvent, NewcomerAsk, ReqOutcome and QuestFlagAsk; 7: story record 10 (the trainer level);
                                   // 8: GroupState replaced StoryFlags and story records 2, 3, 4 and 10;
@@ -197,7 +228,24 @@ constexpr uint8_t kVersion = 14;   // 2: StoryStates replaced 1's quest flag set
                                   // 12: ScenePolled;
                                   // 13: members step no quest and run no content record (StoryStates and StoryDigest take a
                                   // member's quests to the authority's states directly), Intent lost its flags byte;
-                                  // 14: ScenePolled removed (members run no content record)
+                                  // 14: ScenePolled removed (members run no content record);
+                                  // 16: ClaimBeat (the talk lock's holders are claims their member beats)
+                                  // 17: IntentAck carries its reason, verdict 7 (still waits)
+                                  // 18: VoteAsk, VoteOpen, VoteAnswer, VoteResult replaced TravelAsk (the group's own area vote)
+                                  // 19: scene routes and owed scenes are lease claims (kinds 3, 4: the member beats its routes)
+                                  // 20: FriendAsk +11 is the once-gate byte mask the member derived (was an offset)
+                                  // 21: DropRevoke; a member's leave and the host's close are claims (kinds 20, 21) the leaver beats; EntryPull claim (22); copies of up to 128 files (20 is the friendship mask)
+                                  // 22: StoryFollow + content, EscortRelease + op, PartyEscorts + owner content, quest and live state (20, 21: other slices)
+                                  // 23: TalkAsk + actor id and the asker's Link Play index; SceneHolds + the sender's index and an actor id per key (20-22: other slices)
+                                  // 24: BuildRefused (115), LinkHealth (116): a refused build is told to its member; each process reports its place, area and creatures
+                                  // 25: friendship gains and talk records are intents (kinds 8-10; FriendAsk and TalkRec messages retired), StageTable answers 'not now' (24: health report)
+                                  // 26: JoinStep (100); DropHere (52) and DropWait (54) retired: a member's drop holds nobody (25: intents kinds)
+                                  // 27: Warp (125); Purchase and PurchaseLog carry the buyer's cell and stage (26: drop-in)
+                                  // 28: intent kinds Ended and Used become one Notice kind replayed through the poster's row (27: member warps)
+                                  // 29: RecordClaim (145), RecordVerdict (146), RecordEnd (147): a member runs its own content records under a claim; scene routing (81-83) and lease kinds 3, 4 retired (28: generic notice)
+                                  // 30: BuildRefused + the request's cell (a member undoes its refused kit start)
+                                  // 31: intent kind 11, a member's story talk (pkp_coop_skits.cpp) (30: refused kit cell)
+                                  // 32: StoryRecordBits (35): a member's own bits of a set-only story record reach the authority; record 1's tip id is each process's own (31: story talk intent)
 constexpr uint8_t kNobody = 0xff;
 constexpr size_t kHeader = 2;
 constexpr size_t kEffectSize = 0x14;
@@ -239,11 +287,10 @@ enum class Type : uint32_t {
     BagRecord = 32,
     BagRestore = 33,
     StoryRecord = 34,   // the story records (pkp_coop_records.cpp)
-    // ---- friendship (pkp_coop_friendship.cpp) ----
-    FriendAsk = 40,
+    StoryRecordBits = 35,
+    // ---- friendship (pkp_coop_friendship.cpp); 40 was FriendAsk (now the FriendGain / FriendFlag intents) ----
     FriendState = 41,
-    // the group travel (pkp_coop_travel.cpp): u8 the member's player index in the session, u8 the stage
-    TravelAsk = 42,
+    // 42 was TravelAsk (the game's area poll asked of the host), retired at version 17
     // ---- a member's deposit into the story's materials drop (pkp_coop_deposit.cpp) ----
     DepositAsk = 44,
     DepositState = 45,
@@ -253,13 +300,12 @@ enum class Type : uint32_t {
     SaveHave = 48,
     SaveOffer = 49,
     SaveChunk = 50,
-    // ---- a creature's talk record flag a member's talk arms (pkp_coop_talkrec.cpp) ----
-    TalkRecArmed = 46,
-    // ---- a dropped player is waited for (pkp_coop_drop.cpp) ----
-    DropHere = 52,
+    // 46 was TalkRecArmed (a member's talk record flag; now the TalkArmed intent)
+    // ---- a player's leave and the host's close (pkp_coop_drop.cpp); 52 was DropHere and 54 DropWait (the wait for a dropped
+    // member), retired by drop-in / drop-out ----
     DropLeaving = 53,
-    DropWait = 54,
     DropClosing = 55,
+    DropRevoke = 99,
     // ---- the story talks (pkp_coop_skits.cpp): u8 the authority's stage, u16 count, then per character u16 data id, u16 scene,
     // u16 content, u8 timer on, u32 timer (f32 bits) ----
     StorySkits = 56,
@@ -297,12 +343,27 @@ enum class Type : uint32_t {
     GroupState = 79,
     // ---- a member's discovery scene, played on its finder (pkp_coop_discovery.cpp) ----
     HabitatFind = 80,
-    // ---- a content scene on the member who caused it (pkp_coop_scenes_route.cpp) ----
-    SceneRoute = 81,
-    SceneRouteEnd = 82,
-    SceneElsewhere = 83,
     // ---- the abilities (pkp_coop_abilities.cpp) ----
     AbilitySet = 90,
+    // ---- the claims (pkp_coop_lease.h) ----
+    ClaimBeat = 91,
+    // ---- the group's vote on an area change (pkp_coop_vote.cpp) ----
+    VoteAsk = 92,
+    VoteOpen = 93,
+    VoteAnswer = 94,
+    VoteResult = 95,
+    // ---- a member's build the authority refused (pkp_coop_buildstart.cpp): u8 the requester's Link Play index, u8 the gate ----
+    BuildRefused = 115,
+    // ---- the Link Play health report (pkp_coop_linkhealth.cpp) ----
+    LinkHealth = 116,
+    // ---- drop-in / drop-out (pkp_coop_join.cpp; 100..104 are this part's) ----
+    JoinStep = 100,
+    // ---- a record the authority runs for a member: its warp or push, made on that member (pkp_coop_warp.cpp) ----
+    Warp = 125,
+    // ---- the record claims (pkp_coop_claims.cpp; 145.. this slice's) ----
+    RecordClaim = 145,
+    RecordVerdict = 146,
+    RecordEnd = 147,
 };
 
 // Builds one payload: the header, then the fields in order.

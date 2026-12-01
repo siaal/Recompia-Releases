@@ -66,7 +66,18 @@ bool CoopChannel::send(int node, uint32_t type, Payload data) {
         inbox_.push_back(std::move(it));
         return true;
     }
-    if (!joined_.count(node)) return false;
+    if (!joined_.count(node)) {   // logged once per node and type every kRefusedLogMs, with the count since the last line
+        Refused& r = refused_[{node, type}];
+        ++r.count;
+        const int64_t now = now_ms();
+        if (r.logged_ms < 0 || now - r.logged_ms >= kRefusedLogMs) {
+            NXLOG_W("net", "coop channel: send of type %u (%zu bytes) to node %d refused: it has not joined (or left); %u refused since "
+                    "the last line", type, data->size(), node, r.count);
+            r.logged_ms = now;
+            r.count = 0;
+        }
+        return false;
+    }
     outbox_bytes_[node] += data->size();
     outbox_.push_back({node, type, std::move(data)});
     return true;
@@ -79,6 +90,8 @@ int CoopChannel::send_all(uint32_t type, const Payload& data) {
         outbox_bytes_[node] += data->size();
         outbox_.push_back({node, type, data});
     }
+    if (joined_.empty())
+        NXLOG_D("net", "coop channel: send of type %u (%zu bytes) to every member: nobody has joined", type, data->size());
     return static_cast<int>(joined_.size());
 }
 
@@ -155,7 +168,8 @@ void CoopChannel::run() {
     if (port_) {
         const int64_t now = now_ms();
         send_frame((my_ip_ & 0xFFFFFF00u) | 0xFFu, kBye, 0, nullptr, 0, now);
-        for (auto& [node, pe] : peers_) send_frame(ip_of(node), kBye, pe.conn, nullptr, 0, now);
+        // to 0, as the subnet-wide one: a closing BYE is a leave, never "it dropped us" (on_frame)
+        for (auto& [node, pe] : peers_) send_frame(ip_of(node), kBye, 0, nullptr, 0, now);
         NXLOG_I("net", "coop channel: closed");
         port_.reset();
     }
@@ -225,7 +239,14 @@ void CoopChannel::drop_peer(int node, const char* why, bool tell, int64_t now) {
     auto it = peers_.find(node);
     if (it == peers_.end()) return;
     const uint32_t conn = it->second.conn;
-    gone_[node] = {conn, now};
+    Gone& g = gone_[node];
+    if (std::find(g.conns.begin(), g.conns.end(), conn) == g.conns.end()) {
+        g.conns.push_back(conn);
+        if (g.conns.size() > kGoneKept) g.conns.erase(g.conns.begin());
+    }
+    g.bye_ms = now;
+    NXLOG_I("net", "coop channel: node %d: connection %08x dropped and refused from now on (%zu refused there)%s", node, conn,
+            g.conns.size(), tell ? ", told with a goodbye" : "");
     if (tell) send_frame(ip_of(node), kBye, conn, nullptr, 0, now);
     forget_peer(node, why);
 }
@@ -256,6 +277,7 @@ void CoopChannel::forget_peer(int node, const char* why) {
 void CoopChannel::renew_conn(int64_t now) {
     uint32_t conn = 0;
     while (!conn || conn == my_conn_) conn = static_cast<uint32_t>(rng_());
+    NXLOG_I("net", "coop channel: this process's connection %08x -> %08x", my_conn_, conn);
     my_conn_ = conn;
     std::vector<int> nodes;
     for (const auto& [node, pe] : peers_) nodes.push_back(node);
@@ -269,32 +291,49 @@ void CoopChannel::on_frame(uint32_t src, const uint8_t* p, size_t n, int64_t now
     if (!get_header(p, n, &h) || src == my_ip_ || !same_subnet(src, my_ip_)) return;
     const int node = node_of(src);
     if (node < 0 || node >= 0xFE) return;
-    if (auto g = gone_.find(node); g != gone_.end()) {
-        if (g->second.conn == h.conn) {   // a connection we dropped: tell it again, in case it has not heard (our goodbye was lost)
-            if (h.kind != kBye && now - g->second.bye_ms >= kHelloReplyGapMs) {
+    if (auto gi = gone_.find(node); gi != gone_.end()) {
+        Gone& g = gi->second;
+        if (std::find(g.conns.begin(), g.conns.end(), h.conn) != g.conns.end()) {
+            // a connection we dropped: tell it again, in case it has not heard (our goodbye was lost)
+            if (h.kind != kBye && now - g.bye_ms >= kHelloReplyGapMs) {
                 send_frame(src, kBye, h.conn, nullptr, 0, now);
-                g->second.bye_ms = now;
+                g.bye_ms = now;
+            }
+            ++g.ignored;
+            if (g.log_ms < 0 || now - g.log_ms >= 5000) {
+                // to our current id: the old id is still a live sender, not late frames on the legs
+                NXLOG_I("net", "coop channel: node %d: a frame (kind %u, to our %08x%s) of its dropped connection %08x ignored; %llu so far",
+                        node, static_cast<unsigned>(h.kind), h.peer_conn, h.peer_conn == my_conn_ ? ", our current id" : "", h.conn,
+                        static_cast<unsigned long long>(g.ignored));
+                g.log_ms = now;
             }
             return;
         }
-        gone_.erase(g);
     }
     auto it = peers_.find(node);
     if (h.kind == kBye) {
-        if (it != peers_.end() && it->second.conn == h.conn) {
+        if (it == peers_.end() || it->second.conn != h.conn) return;
+        if (h.peer_conn == 0) {   // it closed its channel (the subnet-wide BYE): it left, and its old id stays refused
             drop_peer(node, "left (goodbye)", false, now);
-            renew_conn(now);   // it may still be in the session (it timed us out): meet again under a new id
-        }
+        } else if (h.peer_conn == my_conn_) {
+            // it dropped us and is still in the session: forget it without refusing its id (it keeps that id and meets our new one;
+            // a refusal answered its next frame with a BYE that made it do the same, coop_channel.h Failure)
+            forget_peer(node, "left (goodbye)");
+            renew_conn(now);
+        }   // else a BYE to an id we no longer use: old, nothing to do
         return;
     }
     if (it != peers_.end() && it->second.conn != h.conn) {
+        NXLOG_I("net", "coop channel: node %d: connection %08x -> %08x (frame kind %u, to our %08x; ours %08x)", node, it->second.conn,
+                h.conn, static_cast<unsigned>(h.kind), h.peer_conn, my_conn_);
         drop_peer(node, "came back as a new connection", false, now);
         it = peers_.end();
     }
     if (it == peers_.end()) {
         it = peers_.try_emplace(node).first;
         it->second.conn = h.conn;
-        NXLOG_D("net", "coop channel: node %d (%s) found", node, ip_str(src).c_str());
+        NXLOG_I("net", "coop channel: node %d (%s) found as connection %08x (frame kind %u, to our %08x; ours %08x)", node,
+                ip_str(src).c_str(), h.conn, static_cast<unsigned>(h.kind), h.peer_conn, my_conn_);
     }
     Peer& pe = it->second;
     pe.last_rx_ms = now;
@@ -306,7 +345,8 @@ void CoopChannel::on_frame(uint32_t src, const uint8_t* p, size_t n, int64_t now
     if (!pe.joined) {
         pe.joined = true;
         send_hello(node, pe, now);   // the other side may still be waiting for our answer
-        NXLOG_I("net", "coop channel: node %d joined%s", node, node == node_of(host_ip_) ? " (the authority)" : "");
+        NXLOG_I("net", "coop channel: node %d joined%s (its connection %08x, ours %08x)", node,
+                node == node_of(host_ip_) ? " (the authority)" : "", pe.conn, my_conn_);
         std::lock_guard<std::mutex> lk(mu_);
         joined_.insert(node);
         Item item;
@@ -354,8 +394,47 @@ bool CoopChannel::tick(int64_t now) {
         if (now - pe.last_rx_ms > coop_channel::kPeerTimeoutMs) dead.push_back(node);
         else if (pe.joined && now - pe.last_tx_ms >= kKeepaliveMs) send_hello(node, pe, now);
     }
-    for (const int node : dead) drop_peer(node, "timed out", true, now);
-    if (!dead.empty()) renew_conn(now);   // the session lives on: a member that comes back meets a new id, not a refused one
+    bool lost_member = false;
+    for (const int node : dead) {
+        lost_member |= peers_.at(node).joined;
+        drop_peer(node, "timed out", true, now);
+    }
+    // A stream the two ends no longer share (coop_stream.h Desync) never heals: drop the member and take a new id ourselves, so both
+    // meet again with fresh streams even when it drops us at the same time (two refused old ids and no renewal would refuse for good).
+    std::vector<int> desynced;
+    for (auto& [node, pe] : peers_)
+        if (pe.joined && pe.stream.desynced()) desynced.push_back(node);
+    for (const int node : desynced) {
+        const CoopStream& s = peers_.at(node).stream;
+        NXLOG_W("net",
+                "coop channel: node %d: the stream no longer matches (to it: seq %u, una %u, %zu in flight, %u acks below una; from "
+                "it: next %u, %zu kept early, %u frames beyond the window): dropped to meet again",
+                node, s.next_seq(), s.una(), s.in_flight(), s.acks_below(), s.rx_next(), s.early(), s.beyond_window());
+        drop_peer(node, "dropped: its stream no longer matches ours", true, now);
+        lost_member = true;
+    }
+    // A member that keeps its keepalives coming but never acknowledges what we sent (coop_stream.h Stall): its sends held and the
+    // outbox growing for as long as it stays joined. Dropped like a silent one; every lease it held ends by "owner left".
+    std::vector<int> stalled;
+    for (auto& [node, pe] : peers_)
+        if (pe.joined && pe.stream.tx_stalled(now)) stalled.push_back(node);
+    for (const int node : stalled) {
+        const CoopStream& s = peers_.at(node).stream;
+        const size_t bytes = s.flight_bytes();
+        NXLOG_W("net",
+                "coop channel: node %d dropped: no ack progress for %lld s (%zu bytes in flight, %zu frames; seq %u, una %u, %zu bytes "
+                "queued behind them)",
+                node, static_cast<long long>(s.tx_stall_for(now) / 1000), bytes, s.in_flight(), s.next_seq(), s.una(),
+                s.queued_bytes() - bytes);
+        char why[96];
+        snprintf(why, sizeof why, "timed out: no ack progress for %d s (%zu bytes in flight)",
+                 static_cast<int>(CoopStream::kTxStallMs / 1000), bytes);
+        drop_peer(node, why, true, now);
+        lost_member = true;
+    }
+    // the session lives on: a member that comes back meets a new id, not a refused one. An address that never joined (a straggler
+    // of a member that left) costs the others nothing.
+    if (lost_member) renew_conn(now);
 
     std::deque<Pending> fresh;
     {

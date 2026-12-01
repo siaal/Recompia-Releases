@@ -91,8 +91,13 @@ fn decode(files: &[SaveFile]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::with_capacity(files.len());
     let mut total = 0u64;
     for f in files {
+        // a folder opened in the editor itself (a co-op save's, with B00) has no way back here: Write to Game writes only what Load Game
+        // save read, the active singleplayer save. Co-op items live in the bag records (runtime pkp_coop_bags.cpp), not in these files.
         if !valid_path(&f.path) {
-            return Err(format!("The editor sent a file the save cannot hold: {}", f.path));
+            return Err(format!(
+                "Write to Game writes only a save opened with Load Game save (the singleplayer save). Co-op saves can't be edited here yet. ({})",
+                f.path
+            ));
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(&f.data).map_err(|_| format!("The editor sent a damaged file: {}", f.path))?;
         total += bytes.len() as u64;

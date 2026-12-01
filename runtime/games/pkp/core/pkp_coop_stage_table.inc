@@ -21,6 +21,11 @@
 //   PKP_STAGE_RESET(ret, word, family, reg, what)
 //     a reset of one record through its own select (ret and word as a row's): the game's answer stands, and the handler also clears
 //     the family's fields of record wReg in the Cloud set (record 0 when wReg >= count, as the game's own csel does)
+// The Talk rows are checked against the census of every `bl 0x77ecb0` site of main (the 2885 sites tagged by record family:
+// modding-docs coop-v2/robustness/q12-77ecb0-families.tsv, made by tools/q12_gen.py there): the rows with talk_group "talk params"
+// equal this list (65 rows + 1 reset: ret and word), none missing, none extra. A new family's rows come from the same TSV by its
+// `family` column; regenerate the TSV after any change here and diff. At arming every row's word is checked with the other co-op
+// sites and its `bl 0x77ecb0` read once (pkp_coop_stage.cpp verify_sites: a warn per failure, one summary line).
 // One group per family, ascending in each group; pkp_coop_stage.cpp sorts the rows and refuses a site listed twice. Every row needs its
 // `midhook 0x71<ret>` line in recomp/games/pkp/main.sites (the co-op stage mode block, ascending). pkp_coop.cpp's site table includes
 // this file too (each row and reset one Site::StageAnswer midhook).

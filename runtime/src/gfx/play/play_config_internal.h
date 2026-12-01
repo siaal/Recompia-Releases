@@ -18,7 +18,8 @@ enum class Sec { None, Unknown, Retired, Bindings, Fixed };
 
 // play_config.cpp
 Settings builtin_settings();
-bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vector<std::string>* warnings, bool with_default_bindings);
+bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vector<std::string>* warnings, bool with_default_bindings,
+                FilePart part);
 
 // play_config_apply.cpp
 // Applies one `key = value` (key in lower case) of a fixed section. On a bad value returns false with *msg set (no line prefix) and leaves *s
@@ -27,7 +28,8 @@ bool apply_fixed(const SettingSection& sec, const std::string& k, const std::str
 
 // play_config_migrate.cpp
 int defaults_rev();
-void apply_default_changes(Settings* s, int file_rev, std::string* added);
+// Only the changes of keys in `part`: each file of a split gets the ones of its own keys, by its own revision.
+void apply_default_changes(Settings* s, int file_rev, std::string* added, FilePart part);
 void apply_default_additions(Settings* s, int file_rev, std::string* added);
 
 }  // namespace nxrt::play::cfg

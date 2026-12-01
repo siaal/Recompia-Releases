@@ -25,6 +25,7 @@
 // Each process reads bit 1 of every record each frame and sends the ids that became known (one that could not be sent goes at the
 // next frame), and its whole known list every kAllEvery seconds and when it joins and at a member's pull, through the authority.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
@@ -78,8 +79,7 @@ bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::i
 
 // This player is in the group's world (the host, or a member once the visitor bit is set), can walk and talks to no one.
 bool safe_now(bool in_game) {
-    const bool in_world = role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor);
-    return in_world && session::can_walk(in_game) && !talk::talking();
+    return link::in_group_world() && session::can_walk(in_game) && !talk::talking();
 }
 
 // Sends (u16 count, u16 id...) for every id that became known since the last read, or (all) every known id. An id is marked seen

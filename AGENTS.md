@@ -43,6 +43,9 @@ the change, do it and write in the PR which rule was overridden, by whom and why
    doing what it was designed for under our changes (co-op's visitor bags, for one), RE it, then rebuild that part our own way
    (our own data is fine) and switch off the game's paths that fight it, instead of fixing the flawed system again. Say the call in
    the PR.
+8. **A bug that can't be settled ships with new log lines (PROJECT.md 6.8).** If a bug can't be fixed yet, needs more
+   information, or is fixed with its cause not fully proven, add log lines in the same PR that would settle it from the next
+   tester log. Log generously, even if it seems like overkill; rate-limit only lines that would flood.
 
 If a request goes against one of these rules and the person has not said they are overriding it, name the rule and ask whether
 they want to. If yes, do it and note the override in the PR. Don't quietly look for a workaround that has the same effect.

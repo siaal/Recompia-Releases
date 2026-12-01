@@ -4,13 +4,13 @@
 //
 // A creature that makes items keeps its job (recipe, count, timer) in a component the host ticks and replicates; a visitor never
 // ticks it. The host ticks it only while the creature is "mine" there (IsMine): free (owner 0xff) or held by the host itself. A
-// member's talk takes the creature's net owner (RequestCharacterOwnership; it asks for every event actor that is free, also when the
-// creature is only told "I need a little more time"), and the host gives it back when it applies that talk's end record (0x2cb7ec in
-// 0x2197a0). While a member's index stays in the owner byte (the talk still running, or that talk's end record late or lost, which
-// leaves it there for the session), no process ticks a job the creature already has: the host does not own it and the member does
-// not tick. Here the authority's IsMine test in the tick answers yes whoever holds the creature, the answer it already gets while
-// the host holds it itself; the tick's other gates stay. Members still tick nothing, so the job is ticked once. The owner byte and
-// its handshake are untouched.
+// member's talk takes the creature's net owner (the authority writes it from the member's talk and event claims,
+// pkp_coop_charown.h, for every actor of the member's talk or running event, also when the creature is only told "I need a little
+// more time"), and the host gives it back when it applies that talk's end record (0x2cb7ec in 0x2197a0). While a member's index
+// stays in the owner byte (the talk still running, or that talk's end record late or lost, which leaves it there for the session),
+// no process ticks a job the creature already has: the host does not own it and the member does not tick. Here the authority's
+// IsMine test in the tick answers yes whoever holds the creature, the answer it already gets while the host holds it itself; the
+// tick's other gates stay. Members still tick nothing, so the job is ticked once. The owner byte and its handshake are untouched.
 //
 // The game, 2.0.1a:
 //   0x3b38f0(comp, s0 dt)             the item-making tick: returns at once on a visitor (0x376c4); finds the actor by comp u16 +8

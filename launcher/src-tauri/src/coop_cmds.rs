@@ -57,9 +57,58 @@ pub fn coop_list(app: AppHandle) -> Vec<CoopView> {
 #[tauri::command]
 pub fn coop_create(app: AppHandle, name: String, my_name: String, relay: String) -> Result<Vec<CoopView>, String> {
     let root = guarded_root(&app)?;
-    coop::create(&root, &name, &my_name, &relay)?;
+    let p = coop::create(&root, &name, &my_name, &relay)?;
+    run_own_relay(&app, &p);
     Ok(views(&root))
 }
+
+/// Moves online save `id` to relay `relay` on this PC (coop::set_relay); the creator then sends the new invite.
+#[tauri::command]
+pub fn coop_set_relay(app: AppHandle, id: String, relay: String) -> Result<Vec<CoopView>, String> {
+    let root = guarded_root(&app)?;
+    let p = coop::set_relay(&root, &id, &relay)?;
+    run_own_relay(&app, &p);
+    Ok(views(&root))
+}
+
+/// The relay of a save whose relay is this PC's own address runs from the moment there is such a save, not from this player's Play:
+/// a member who hosts first finds it (#1071). Which happened goes to setup.log. A port already taken (a relay started with --host,
+/// another launcher) is not fatal: the game meets whatever relay listens there.
+fn run_own_relay(app: &AppHandle, p: &Profile) -> bool {
+    if p.split {
+        return false;
+    }
+    let how = match crate::relay_cmds::ensure_own(app, &p.relay) {
+        Ok(true) => "the launcher's relay runs it".to_string(),
+        Ok(false) => return false,
+        Err(e) => format!("the launcher's relay did not start ({}); whatever listens there serves the group", e),
+    };
+    crate::setuplog::SetupLog::open(&game_dir(app)).line(&format!("co-op: save {}'s relay {} is this PC's: {}", p.id, p.relay, how));
+    true
+}
+
+/// At launcher start: the first co-op save on this PC's own relay gets it running (one relay per launcher; Play moves it to the save
+/// played). The others in the group can then host or join while this launcher is open, whoever starts first.
+pub fn start_own_relays(app: &AppHandle) {
+    let root = coop::root_of(&game_dir(app));
+    let _ = coop::list(&root).iter().any(|p| run_own_relay(app, p));
+}
+
+/// How a save's relay `relay` looks from here, for its card: "here" (this PC's address: its relay runs, started now if it did not),
+/// "up" (it takes links) or "down" (no answer: the PC that runs it is off, or its launcher is closed).
+#[tauri::command]
+pub async fn coop_relay_state(app: AppHandle, relay: String) -> &'static str {
+    tauri::async_runtime::spawn_blocking(move || match crate::relay_cmds::ensure_own(&app, &relay) {
+        Ok(true) => "here",
+        _ if crate::relay_cmds::answers(&relay, RELAY_PROBE) => "up",
+        _ => "down",
+    })
+    .await
+    .unwrap_or("down")
+}
+
+/// The card's look at a relay: long enough for a VPN's first packet, short enough that the page does not wait on it.
+const RELAY_PROBE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[tauri::command]
 pub fn coop_create_split(app: AppHandle, name: String, players: Vec<String>) -> Result<Vec<CoopView>, String> {
@@ -131,7 +180,8 @@ pub fn coop_invite_members(invite: String) -> Option<InviteView> {
 #[tauri::command]
 pub fn coop_accept(app: AppHandle, invite: String, member: String) -> Result<Vec<CoopView>, String> {
     let root = guarded_root(&app)?;
-    coop::accept(&root, &invite, &member)?;
+    let p = coop::accept(&root, &invite, &member)?;
+    run_own_relay(&app, &p);   // the group's relay may be this PC's
     Ok(views(&root))
 }
 
@@ -182,6 +232,8 @@ pub fn coop_play(app: AppHandle, id: String, start_as: Option<StartAs>, split: O
         coop_launch::prepare_windows(&dir, p.members.len())?;
         start
     } else {
+        // a save whose relay is this PC's own address (a LAN or Radmin/Tailscale/ZeroTier one, #1071): its relay, on its port
+        run_own_relay(&app, &p);
         coop_launch::build(&p, &save, &singleplayer, start_as.unwrap_or_default())?
     };
     play::start(&app, &dir, &cfg, false, Some(go))

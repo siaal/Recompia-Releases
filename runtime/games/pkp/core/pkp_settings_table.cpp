@@ -54,6 +54,7 @@ std::vector<setting_doc::Row> doc_rows() {
         if (sp.parent != Key::Count) r.parent = table::at(sp.parent).name;
         r.opt_in = sp.opt_in;
         r.hidden = sp.hidden;
+        r.scope = sp.scope == Scope::Player ? "player" : "pc";
         r.doc = sp.doc;
         if (sp.applies == Applies::AtStart) r.doc += " Next start.";
         rows.push_back(std::move(r));
@@ -67,6 +68,18 @@ std::vector<setting_doc::Row> doc_rows() {
         rows.push_back(std::move(r));
     }
     return rows;
+}
+
+bool player_key(const char* section, const char* key) {
+    const auto same = [](const char* a, const char* b) {
+        for (; *a && *b; ++a, ++b)
+            if ((*a | 0x20) != (*b | 0x20)) return false;   // ASCII letters, digits and '_' only: the table's names
+        return *a == *b;
+    };
+    if (!section || !key || !same(section, kSection)) return false;
+    for (const Spec& sp : table::kSpecs)
+        if (sp.scope == Scope::Player && same(key, sp.name)) return true;
+    return false;
 }
 
 }  // namespace nxrt::games::pkp::settings

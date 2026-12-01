@@ -1,4 +1,5 @@
-// Steam shortcuts: the launcher shortcut opens this window (add or remove); the old game shortcut an earlier launcher added can only be removed.
+// Steam shortcuts: the launcher shortcut opens this window (add, update or remove; with two or more profiles Add to Steam makes one per profile
+// too, steam_profiles.rs); the old game shortcut an earlier launcher added can only be removed.
 import { api } from '../../api.js';
 import { errText, toast } from '../../ui.js';
 import { fromBackend } from '../../backend-text.js';

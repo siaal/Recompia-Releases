@@ -219,6 +219,7 @@
     <string name="ui_set_dynres_note">Lowers the resolution while the phone cannot keep the frame rate, and raises it back up to the one above.</string>
     <string name="ui_set_fps_limit">Frame rate limit</string>
     <string name="ui_set_match_display">Match display</string>
+    <string name="ui_set_fps_uneven">%1$d (uneven on this screen)</string>
     <string name="ui_set_unlimited">Unlimited</string>
     <string name="ui_set_fps_show">Frame rate counter</string>
     <string name="ui_set_fps_detail">Counter detail</string>
@@ -230,6 +231,7 @@
     <string name="ui_set_upscale_note">SGSR sharpens the enlarged 3D picture; menus and text stay sharp.</string>
     <string name="ui_set_game">Game</string>
     <string name="ui_set_language">Language</string>
+    <string name="ui_set_vibration">Vibration</string>
     <string name="ui_set_automatic">Automatic</string>
     <string name="ui_set_gameplay">Gameplay</string>
     <string name="ui_set_gameplay_note">New ways of playing: switch each one on or off here. They take effect the next time the game starts, and they need the game built with this version (Set up again once after an update).</string>
@@ -286,7 +288,7 @@
     <string name="ui_set_shadow_medium">Medium</string>
     <string name="ui_set_shadow_low">Low</string>
     <string name="ui_set_shadow_note">Lower is faster; shadow edges get blockier and may shimmer. Applies the next time the game starts.</string>
-    <string name="ui_set_fps_limit_note">Lower caps run cooler and steadier. The cap is rounded to whole refreshes of the screen.</string>
+    <string name="ui_set_fps_limit_note">Lower caps run cooler and steadier. Only limits this screen shows evenly are listed; the screen switches to a refresh rate that fits the limit.</string>
     <string name="ui_heap_file_short">This phone uses about %1$d GB of free storage as extra memory for the game, and there is less free now. The game starts without it and may be less stable: free some space for the best results.</string>
     <string name="ui_loading_starting">Starting the game…</string>
     <string name="ui_loading_shaders">Loading shaders…</string>

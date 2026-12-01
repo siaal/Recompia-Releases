@@ -23,23 +23,28 @@ Settings builtin_settings() {
 }
 
 // The core reader. Applies `text` on top of `*s`. Only writes what it parsed into `*s`; the caller decides what to keep.
-// If the text has no [bindings.*] section and with_default_bindings is set, the factory bindings are loaded first.
-bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vector<std::string>* warnings, bool with_default_bindings) {
+// If the text has no [bindings.*] section and with_default_bindings is set, the factory bindings are loaded first. `part`: the sections
+// and keys of the other file are skipped without a warning (play_types.h FilePart).
+bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vector<std::string>* warnings, bool with_default_bindings,
+                FilePart part) {
     const std::vector<std::string> lines = split_lines(text);
+    const bool own_bindings = in_part(SettingScope::Player, part);   // false: the shared file of a split, whose bindings are the player's file's
 
     // Any [bindings.*] section means the file is the whole truth about bindings, so the defaults never apply.
     bool has_bindings = false;
     for (const std::string& raw : lines) {
         const std::string l = trim(raw);
-        if (!l.empty() && l[0] == '[' && lower(l).compare(0, 10, "[bindings.") == 0) has_bindings = true;
+        if (own_bindings && !l.empty() && l[0] == '[' && lower(l).compare(0, 10, "[bindings.") == 0) has_bindings = true;
     }
-    if (has_bindings) {
+    if (!own_bindings) {
+        // s->bindings stay as they are
+    } else if (has_bindings) {
         s->bindings.clear();
     } else if (with_default_bindings) {
         Settings factory = builtin_settings();
         std::string ferr;
         // The factory text has bindings sections, so this inner call never comes back here.
-        if (!parse_onto(default_settings_text(), &factory, &ferr, nullptr, false)) {
+        if (!parse_onto(default_settings_text(), &factory, &ferr, nullptr, false, FilePart::Whole)) {
             if (err) *err = "internal: factory bindings do not parse: " + ferr;
             return false;
         }
@@ -86,9 +91,12 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
             }
             const std::string name = trim(line.substr(1, line.size() - 2));
             const std::string key = lower(name);
-            if (key.compare(0, 9, "bindings.") == 0 && parse_ctx(name.substr(9), &ctx)) sec = Sec::Bindings;
+            if (key.compare(0, 9, "bindings.") == 0 && !own_bindings) sec = Sec::Retired;   // the other file's
+            else if (key.compare(0, 9, "bindings.") == 0 && parse_ctx(name.substr(9), &ctx)) sec = Sec::Bindings;
             else if (key.compare(0, 9, "bindings.") == 0 && retired_ctx(name.substr(9))) sec = Sec::Retired;
-            else if ((fixed = find_section(key)) != nullptr) sec = Sec::Fixed;
+            // [padmap] and [switch] belong to a file as a whole; a Rows section is read key by key (a row may have a scope of its own)
+            else if ((fixed = find_section(key)) != nullptr && fixed->kind != SectionKind::Rows && !in_part(fixed->scope, part)) sec = Sec::Retired;
+            else if (fixed != nullptr) sec = Sec::Fixed;
             else if (retired_section(key)) sec = Sec::Retired;
             else {
                 sec = Sec::Unknown;
@@ -149,6 +157,10 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
             continue;
         }
 
+        if (fixed->kind == SectionKind::Rows) {   // a key of the other file
+            const int r = find_setting(fixed->name, lower(key));
+            if (r >= 0 && !in_part(setting_scope(settings_table()[r]), part)) continue;
+        }
         bool known = false;
         std::string msg;
         int row = -1;
@@ -172,13 +184,16 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
         if (from >= 0 && set_rows[from]) setting_copy(table[from], table[r], s);
     }
 
-    if (has_bindings) {
-        // A file with bindings written by an older revision gets the newer factory bindings it lacks (see GameDefaults).
+    // A text with bindings is a file (not the factory text); the shared file of a split, which has none, always is.
+    const bool from_file = has_bindings || part == FilePart::Pc;
+    if (from_file) {
+        // A file written by an older revision gets the newer factory bindings it lacks and the newer factory values (see GameDefaults),
+        // each in the file that holds them.
         const int file_rev = s->defaults_rev;   // 0 when the file has no [meta]
         if (file_rev < defaults_rev()) {
             std::string added;
-            apply_default_additions(s, file_rev, &added);
-            apply_default_changes(s, file_rev, &added);
+            if (own_bindings) apply_default_additions(s, file_rev, &added);
+            apply_default_changes(s, file_rev, &added, part);
             s->defaults_rev = defaults_rev();
             s->migrated = true;
             s->migration_added = added;
@@ -190,10 +205,10 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
     // Display defaults revision 1 (macOS): vsync on. With it off the swapchain presents immediately and Metal shows frames mid-refresh:
     // the game tore and flashed partly drawn frames on a MacBook with the frame time swinging between 8 and 50 ms. Applied once to the
     // factory text and to an older file (which is then saved); a player who turns vsync off afterwards keeps it off.
-    if (s->display_rev < 1) {
+    if (part != FilePart::Player && s->display_rev < 1) {   // [display] is the shared file's
         if (!s->display.vsync) {
             s->display.vsync = true;
-            if (has_bindings) {
+            if (from_file) {
                 s->migrated = true;
                 s->migration_added += s->migration_added.empty() ? "vsync on (macOS)" : ", vsync on (macOS)";
             }
@@ -208,10 +223,10 @@ bool parse_onto(const std::string& text, Settings* s, std::string* err, std::vec
 
 using namespace cfg;
 
-bool parse_settings(const std::string& text, Settings* out, std::string* err, std::vector<std::string>* warnings) {
+bool parse_settings(const std::string& text, Settings* out, std::string* err, std::vector<std::string>* warnings, FilePart part) {
     Settings s = builtin_settings();
     std::string perr;
-    if (!parse_onto(text, &s, &perr, warnings, true)) {
+    if (!parse_onto(text, &s, &perr, warnings, true, part)) {
         if (err) *err = perr;
         return false;
     }

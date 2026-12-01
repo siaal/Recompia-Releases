@@ -287,8 +287,15 @@ constexpr size_t kUserIdSize = 16;
 // ---- the story records (pkp_coop_records.cpp; modding-docs coop-v2/role-census/followup/STORY-RECORDS.md) ----
 // Save root +: m_effectCommandSaveData (STGDAT, m_saveStage R+0x7419b0 + 0x2311f0 = R+0x972ba0, serializer 0x5f82ec): its fields
 // m_flags +0x8 .. m_sRealTimer +0x1c4..+0x1eb; +0x0..+0x7 is the field object's vtable pointer, not data.
-constexpr uint64_t kSaveEffectCommands = 0x972ba8;
+constexpr uint64_t kSaveEffectRecord = 0x972ba0;    // W, the object (its getters and setters take W)
+constexpr uint64_t kSaveEffectCommands = 0x972ba8;  // W + 8: the record's data
 constexpr size_t kEffectCommandsBytes = 0x1e4;
+static_assert(kSaveEffectCommands == kSaveEffectRecord + 8);
+// W + this: u16 the waiting tip's id (0 none). Contents action 0x836 (0x12b94c; id [cmd+4] 1..500, mode [cmd+8] 1..2, anything else
+// returns with nothing done): mode 1 closes the stored tip, shows the new one with no time (0xa8cc30(0, id, 0, 1)) and stores it
+// (0x5fa240); mode 2 closes the stored tip and clears it (tail call 0x5fa260(W)); getter 0x5fa258. pkp_coop_tutorials.cpp owns it in
+// a session; story record 1 leaves it out of the copy.
+constexpr uint64_t kEffectTipId = 0x18e;
 // CMNDAT m_story (R+0x4a26a0) +0x12c m_charaTownFlag and +0xc40 m_targetStageForEnableMoveStage (u8 per chara index, raw 0x400 each),
 // +0x2c m_storyStageUniqueFlag (8 bytes per stage 0..31); the hint-group flags (128 group bits).
 constexpr uint64_t kSaveTownFlags = 0x4a27cc, kSaveTownTargets = 0x4a32e0;
@@ -309,6 +316,7 @@ constexpr uint64_t kFriendPoints = 0x2c;     // u16, the friendship points (0x31
 constexpr uint64_t kFriendMeter = 0x2e;      // u16, filled at a friendship level-up (0x3bc034), emptied by the reward list
 constexpr uint64_t kFriendGift = 0x175;      // u8 once-gate of a gift's friendship (0x46e308)
 constexpr uint64_t kFriendDaily = 0x177;     // u8 once-gate of the talk / play friendship (0x4aae54 slot 174 and five more callers)
+constexpr uint64_t kFriendAcquainted = 0x178;   // u8 "ours" with no parents (0x28538c reads; 0x296770 on Cloud Island, 0x3b83c4 set)
 constexpr uint64_t kFriendFlag17a = 0x17a;   // u8 set by script callback slot 175 (0x4ab268)
 constexpr uint64_t kFriendOnce17d = 0x17d;   // u8 once-gate of 0x3a83a0's friendship (0x3a8954 reads, 0x3a8d44 sets)
 // ---- gimmick ownership (pkp_coop_owner.cpp; modding-docs coop-v2/role-census/build/owner.md) ----
@@ -363,11 +371,34 @@ constexpr uint32_t kContentsEntryLoaded = 2;
 // clear, kContentsPlayerHold(GM) bit 0 clear. Closed, the notifier returns 0 and queues nothing (the notice is lost).
 constexpr uint64_t kStateStoryOn = 0x8c;
 constexpr uint64_t kContentsHold = 0x538750, kContentsPlayerHold = 0xb530c;
-// ---- a content's "play scene" command 2000 (pkp_coop_contents.cpp, pkp_coop_scenes_route.cpp) ----
+// ---- the pool of every loaded content's records, and the content files (RE-Q17-Q22.md Q17; self-checked by pkp_coop_reconcile.cpp) ----
+// SC + kContentsPoolCount u32 the pool's records (< kContentsPoolMax), record i at SC + kContentsPool + i * kContentsPoolRecSize; the pool
+// is never compacted, a spent record stays in it. A record: u32 +0 its entry index, +4 its id, +0x10 its mode, u64 +0x40 its action
+// list (in the content file), +0x48 its progress (the save's record: u8 +0xc the state, 2 = a mode-0 record that ran its last action).
+// Each active entry holds its records: u32 entry + kContentsEntryRecCount their count, u64 pointers from entry + kContentsEntryRecs.
+// A content's file: SC + kContentsFiles + content * 8 -> a descriptor (u8 +kContentsFileLoaded set), u64 +kContentsFilePtr the file:
+// u32 [0] the record count, [1 + i] the byte offset of header i; a header's words: [0] id, [3] mode, [9] the action list's offset,
+// [10] its action count (actions.md section 0).
+constexpr uint64_t kContentsPoolCount = 0x6cb30, kContentsPool = 0x6cb38, kContentsPoolRecSize = 0x50;
+constexpr uint32_t kContentsPoolMax = 600;
+constexpr uint64_t kContentsRecActions = 0x40, kContentsRecProgress = 0x48, kContentsProgId = 8, kContentsProgState = 0xc;
+constexpr uint8_t kContentsProgSpent = 2;
+constexpr uint64_t kContentsEntryRecCount = 0x12e8, kContentsEntryRecs = 0x12f0;
+constexpr uint64_t kContentsFiles = 0x6a5a8, kContentsFileLoaded = 0x28, kContentsFilePtr = 0x30;
+constexpr uint32_t kContentsFileMax = (kContentsPoolCount - kContentsFiles) / 8;   // the table ends at the pool's count
+// The notices a record waits on again: "scene ended" 0x1356b8(SC, scene) on kContentsEndedList, "building completed" kBuildDoneNotice
+// on kBuildListDone; the first live creature of a data id 0x28cc60(player manager, id); a walk to a block point 0x11a544.
+constexpr uint64_t kSceneEndedNotice = 0x1356b8, kFirstResidentOf = 0x28cc60, kWalkToPoint = 0x11a544;
+constexpr uint32_t kCondRecordRan = 0x1, kCondBuildDone = 0x5eb, kCondCharInBox = 0xd52;
+constexpr uint32_t kActPlayScene = 0x7d0, kActWalk = 0xdc3;
+// ---- a content's "play scene" command 2000 (pkp_coop_contents.cpp) ----
 // kPlayScene(cmd) queues the scene, u16 at cmd + kPlaySceneCmdScene (valid 1..kPlaySceneMax), with 0x2e6ce0. Its only caller is
 // the content interpreter's case 0x12fa1c, so a call that returns to kPlaySceneFromRecord is a record's run.
 constexpr uint64_t kPlayScene = 0x12b544, kPlaySceneCmdScene = 4, kPlaySceneFromRecord = 0x12fa20;
-constexpr uint32_t kPlaySceneMax = 2999;
+constexpr uint32_t kPlaySceneMax = 2999;   // scene ids 1..2999 (0x3ad540's bound 0xbb7 too)
+// ---- id bounds, one definition each (census A-251; pkp_coop_schema.h checks the ones the generated field table counts) ----
+constexpr uint32_t kCreatureMax = 0x3ff;   // creature data ids 1..0x3ff
+constexpr uint32_t kDexMax = 999, kHabitatMax = 500, kTipMax = 0x1f3;   // dex no. 1..999, habitat 1..500, tip / tutorial id 1..0x1f3
 // ---- the session's doors and the start (pkp_coop_doors.cpp, pkp_coop_title.cpp) ----
 // The PC's Link Play screen: u32 +kLinkMenuState its state; kLinkMenuEnter(screen, state) enters one (it calls the entry 0xf282a8).
 constexpr uint64_t kLinkMenuEnter = 0xf266d0, kLinkMenuState = 0xa4;
@@ -442,7 +473,7 @@ constexpr uint64_t kPlayStart = 0xb4240;
 constexpr uint64_t kStageData = 0xb2874;
 // Game state: u32, the entry's load kind (copied from the trip's +0x54 at 0x241968): 1 the own stage file, 2 a visitor (no STGDAT).
 constexpr uint64_t kStateLoadKind = 0x24;
-// ---- a dropped player is waited for (pkp_coop_drop.cpp; modding-docs coop-session/LEAVE-DOORS-RE.md, DISCONNECT-RE.md) ----
+// ---- a player's leave and drop, a lost session (pkp_coop_drop.cpp; modding-docs coop-session/LEAVE-DOORS-RE.md, DISCONNECT-RE.md) ----
 // The trip filers (main offsets of their entries): 0xbd45c(record, reason, member, flag) files a leave or a send-home, 0xbdc68(record)
 // the host's Close the Connection; both file only while the record's u32 phase (game state + kTripRecord) is >= kTripRecordReady.
 constexpr uint64_t kFileTrip = 0xbd45c, kCloseTrip = 0xbdc68;
@@ -457,9 +488,15 @@ constexpr uint32_t kAutosaveAskedNow = 0x4;
 // The network manager NM = *(main + kNetManager); NM + kNetQualityTimer: f32 seconds a member's ping has been over 1499 (0x53ca60;
 // at 20 s it self-disconnects, reason 0).
 constexpr uint64_t kNetManager = 0x3561a20, kNetQualityTimer = 0xb3374;
-// The same step's results: the level (u32; 0 good, 1 and 2 "unstable", 3 the self-disconnect), the worst member's loss (10000 minus
-// its received / sent ratio in 1/10000, i32) and ping (ms, i32).
-constexpr uint64_t kNetQualityLevel = 0xb336c, kNetQualityLoss = 0xb3378, kNetQualityPing = 0xb337c;
+// NM + kNetPending: u64 the reliable-send queue's count (0x53be50 self-disconnects at more than 511). The self-disconnect's own fields
+// (0x5373b8 arms them): NM + kNetCutState u32 (0 armed, 1 leaving, 2 left, -1 idle) and kNetCutReason u32 (0..9); kNetStartFsm u32 the
+// online start-up step (the arm needs >= 6); kNetOwnIndex u8 this player's member index (pkp_coop_cutoff.cpp).
+constexpr uint64_t kNetPending = 0x28, kNetCutState = 0xb3360, kNetCutReason = 0xb3364, kNetStartFsm = 0xb334c, kNetOwnIndex = 0xb3381;
+// NM + kNetHostIndex: u8 the session host's member index, 0..3 (> 3: no host; modding-docs coop/online/SESSION-RE.md 1).
+constexpr uint64_t kNetHostIndex = 0xb3380;
+// The same step's results: the level (u32; 0 good, 1 and 2 "unstable", 3 the warning before the game's self-disconnect), the signal bars (f32), the worst
+// member's loss (10000 minus its received / sent ratio in 1/10000, i32) and ping (ms, i32).
+constexpr uint64_t kNetQualityLevel = 0xb336c, kNetQualityBars = 0xb3370, kNetQualityLoss = 0xb3378, kNetQualityPing = 0xb337c;
 // Error 3103: KTGL_ONLINE_E_SESSIONP2P_NETWORK_LOST, the result 0x547278 shows when the session's network is gone.
 constexpr uint32_t kErrorSessionLost = 0x80401103;
 

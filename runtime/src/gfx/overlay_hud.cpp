@@ -103,16 +103,44 @@ void Overlay::Impl::refresh_counter_text(double now_s) {
             counter_lines[counter_n++] = thermal_lines[0];
         }
         if (!thermal_lines[1].empty()) counter_lines[counter_n++] = thermal_lines[1];
-        // this process's memory as the memory guard last measured it (its 30 s log line), and what the system can still give, read
-        // at most once a second
+        // what the system can still give, this process's memory in swap and the screen's refresh rate: read at most once a second
+        if (now_s - avail_s >= 1.0) {
+            avail_s = now_s;
+            avail_bytes = diag::perf_mem_available();
+            swap_bytes = diag::perf_self_swap();
+            display_hz = platform::display_current_hz();
+        }
+        // this process's memory as the memory guard last measured it (resident: its 30 s log line), plus what of it sits in swap (zram on
+        // a phone, which the resident size leaves out). Memory the GPU driver holds outside the process's pages is in neither.
         uint64_t fp = 0, peak = 0;
         if (memguard_reading(&fp, &peak)) {
-            if (now_s - avail_s >= 1.0) { avail_s = now_s; avail_bytes = diag::perf_mem_available(); }
             constexpr double kGb = 1024.0 * 1024.0 * 1024.0;
-            int k = std::snprintf(buf, sizeof buf, "Mem %.1f GB (peak %.1f)", static_cast<double>(fp) / kGb, static_cast<double>(peak) / kGb);
-            if (avail_bytes && k > 0 && k < static_cast<int>(sizeof buf))
-                std::snprintf(buf + k, sizeof buf - k, "  avail %.1f GB", static_cast<double>(avail_bytes) / kGb);
-            counter_lines[counter_n++] = buf;
+            char line[96];
+            int k = std::snprintf(line, sizeof line, "Mem %.1f GB", static_cast<double>(fp) / kGb);
+            if (swap_bytes >= (64u << 20) && k > 0 && k < static_cast<int>(sizeof line))   // under 64 MB it would read +0.0
+                k += std::snprintf(line + k, sizeof line - k, " +%.1f swap", static_cast<double>(swap_bytes) / kGb);
+            if (k > 0 && k < static_cast<int>(sizeof line))
+                k += std::snprintf(line + k, sizeof line - k, " (peak %.1f)", static_cast<double>(peak) / kGb);
+            if (avail_bytes && k > 0 && k < static_cast<int>(sizeof line))
+                std::snprintf(line + k, sizeof line - k, "  avail %.1f GB", static_cast<double>(avail_bytes) / kGb);
+            counter_lines[counter_n++] = line;
+        }
+        // the screen's current refresh rate, vsync as the present mode in use (not the one asked for: the surface may lack it), and ARR
+        // on an adaptive refresh display, where the panel may run below that rate frame by frame
+        {
+            const char* vsync = "--";
+            if (ctx.renderer) {
+                switch (ctx.renderer->present_mode()) {
+                    case PresentMode::Fifo: vsync = "On"; break;
+                    case PresentMode::FifoRelaxed: vsync = "On (relaxed)"; break;
+                    case PresentMode::Mailbox: vsync = "Mailbox"; break;
+                    case PresentMode::Immediate: vsync = "Off"; break;
+                }
+            }
+            char line[64];
+            if (display_hz > 0.f) std::snprintf(line, sizeof line, "Display %.0f Hz  vsync %s%s", static_cast<double>(display_hz), vsync, platform::display_adaptive_refresh() ? "  ARR" : "");
+            else std::snprintf(line, sizeof line, "Display -- Hz  vsync %s%s", vsync, platform::display_adaptive_refresh() ? "  ARR" : "");
+            counter_lines[counter_n++] = line;
         }
         if constexpr (facts::kPhone) {
             // the live 3D resolution: percent of the screen, the scene's pixels, the output and the upscaler; DR: the phone's dynamic

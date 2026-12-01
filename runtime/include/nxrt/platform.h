@@ -5,6 +5,7 @@
 // Configuration (config.h): [gfx] hidden / NXRT_GFX_HIDDEN=1 creates the window hidden (automated tests).
 #pragma once
 #include <cstdint>
+#include <vector>
 
 namespace nxrt::platform {
 
@@ -55,6 +56,21 @@ enum class FullscreenMode { Windowed, Borderless, Exclusive };
 bool set_fullscreen(FullscreenMode mode, int w = 0, int h = 0, float hz = 0.f);
 FullscreenMode fullscreen_mode();
 float display_refresh_hz();                   // refresh rate of the display the window is on (desktop mode), 0 if unknown
+// The rate the screen runs at now, 0 if unknown. Android: Display.getRefreshRate (the mode the system picked after the frame rate vote,
+// battery saver and the player's peak rate; JNI, so about once a second); else the desktop mode of the window's display.
+float display_current_hz();
+// Every refresh rate the window's display can run at (Android: the modes the app passes, none above the player's peak; else its
+// fullscreen modes, else its current rate), deduplicated, ascending; empty without a window.
+std::vector<float> display_refresh_rates();
+// The rate the game presents at (0: no preference). A phone picks its panel's refresh rate from it (Android: ANativeWindow_setFrameRate,
+// the lowest mode that is a whole multiple of it), so a 30 fps cap can run the panel at 60 Hz and a 24 fps cap at 120 Hz; kept and sent
+// again for a new native surface. No-op on desktop.
+void set_frame_rate(float fps);
+// The refresh rate a frame cap runs at: on a phone the lowest allowed mode that shows it evenly (frame_limiter refresh_rate_for: 60 / 90 Hz,
+// 45 -> 90, 30 -> 60), else its top mode; on desktop display_refresh_hz(). What the frame cap snaps to and votes, so both agree.
+float refresh_rate_for(double cap);
+// The display follows any frame rate evenly (Android 16 adaptive refresh, Display.hasArrSupport): no snap, every limit is even
+bool display_adaptive_refresh();
 // What the window system says about HDR for the window (SDL's window HDR properties): whether its display shows values above SDR
 // white, and the headroom, the display's peak as a multiple of SDR white (1 without HDR). False when there is no window.
 struct WindowHdr {

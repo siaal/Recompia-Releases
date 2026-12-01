@@ -140,6 +140,15 @@ impl Run<'_> {
     }
 }
 
+/// Imports a game package into the install's dump folder, reusing a completed extraction of the same package.
+pub fn import_package(game_dir: &Path, src: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+    crate::writecheck::check(game_dir).map_err(|e| e.message())?;
+    if cancel() {
+        return Err(CANCELLED.into());
+    }
+    extract(src, &game_dir.join("nup_dump"), progress, cancel)
+}
+
 /// Unpacks the package at `path` into `out`. A finished unpack of the same package is reused. `progress(done, total,
 /// current file)` is called per file; `cancel` is polled during the unpack. Returns `out`.
 pub fn extract(path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<PathBuf, String> {

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The copy of the player's own data that is made before the launcher installs an OLDER build: the save folder, `pkp.ini`, `controls.ini`,
-//! `profiles.json` and the launcher's `launcher.json`, in `<game folder>/rollback-backups/<date-time>-before-<tag>/`. The last three are
-//! kept. If the copy cannot be made the install is stopped before anything is replaced. `rollback-backups` is in the update's keep list.
+//! `profiles.json` with the profiles' own small files (`profiles/<id>/`, profile_store.rs) and the launcher's `launcher.json`, in
+//! `<game folder>/rollback-backups/<date-time>-before-<tag>/`. The last three are kept. If the copy cannot be made the install is
+//! stopped before anything is replaced. `rollback-backups` is in the update's keep list.
 
 use crate::fsutil::{copy_tree, file_stamp};
+use crate::profile_store;
 use crate::settings::PKP_INI;
 use std::fs;
 use std::io;
@@ -13,6 +15,9 @@ pub const DIR: &str = "rollback-backups";
 const KEEP_LAST: usize = 3;
 /// Single files next to pkp.exe that are the player's.
 const FILES: [&str; 3] = [PKP_INI, "controls.ini", "profiles.json"];
+/// The most a profile's file may hold to be copied: its record and ini files are a few KiB; anything bigger in a profile's folder
+/// is not settings.
+const PROFILE_FILE_MAX: u64 = 1 << 20;
 
 /// A folder name part: letters, digits, `.` and `-` only.
 fn clean(tag: &str) -> String {
@@ -37,6 +42,7 @@ pub fn backup(game_dir: &Path, config_dir: &Path, tag: &str) -> Result<PathBuf, 
                 fs::copy(&from, dir.join(f))?;
             }
         }
+        copy_profiles(&game_dir.join(profile_store::DIR), &dir.join(profile_store::DIR))?;
         let lj = config_dir.join("launcher.json");
         if lj.is_file() {
             fs::copy(&lj, dir.join("launcher.json"))?;
@@ -52,6 +58,22 @@ pub fn backup(game_dir: &Path, config_dir: &Path, tag: &str) -> Result<PathBuf, 
     }
     prune(&root);
     Ok(dir)
+}
+
+/// The files directly in each profile's folder (profile.json, controls.ini, player.ini), up to `PROFILE_FILE_MAX` each.
+fn copy_profiles(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(folders) = fs::read_dir(from) else { return Ok(()) };
+    for folder in folders.flatten().filter(|e| e.path().is_dir()) {
+        for file in fs::read_dir(folder.path())?.flatten() {
+            let md = file.metadata()?;
+            if md.is_file() && md.len() <= PROFILE_FILE_MAX {
+                let dst = to.join(folder.file_name());
+                fs::create_dir_all(&dst)?;
+                fs::copy(file.path(), dst.join(file.file_name()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn prune(root: &Path) {
@@ -83,6 +105,12 @@ mod tests {
         fs::write(g.join("pkp.ini"), b"[account]\nnickname = Koi\n").unwrap();
         fs::write(g.join("controls.ini"), b"[meta]\n").unwrap();
         fs::write(g.join("profiles.json"), b"{}").unwrap();
+        let p = g.join("profiles").join("p1234abcd");
+        fs::create_dir_all(p.join("data")).unwrap();
+        fs::write(p.join("profile.json"), b"{\"id\":\"p1234abcd\"}").unwrap();
+        fs::write(p.join("controls.ini"), b"[mouse]\n").unwrap();
+        fs::write(p.join("big.bin"), vec![0u8; (PROFILE_FILE_MAX + 1) as usize]).unwrap();
+        fs::write(p.join("data").join("x"), b"x").unwrap();
         fs::write(c.join("launcher.json"), b"{\"channel\":\"testing\"}").unwrap();
         (g, c)
     }
@@ -97,6 +125,10 @@ mod tests {
             assert!(d.join(f).is_file(), "{} must be in the copy", f);
         }
         assert_eq!(fs::read(g.join("pkp.ini")).unwrap(), b"[account]\nnickname = Koi\n", "the originals are not touched");
+        let p = d.join("profiles").join("p1234abcd");
+        assert_eq!(fs::read(p.join("profile.json")).unwrap(), b"{\"id\":\"p1234abcd\"}");
+        assert!(p.join("controls.ini").is_file());
+        assert!(!p.join("big.bin").exists() && !p.join("data").exists(), "small files only, no folders");
     }
 
     #[test]

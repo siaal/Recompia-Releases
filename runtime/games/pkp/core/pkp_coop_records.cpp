@@ -34,7 +34,20 @@
 // clears it only on a visitor) and request 73's slot clear (0x13a9b0) in record 1 stayed apart.
 // Every field is copied: each is save data the game keeps per save, none a pointer or a handle of this process (the record's own
 // first 8 bytes, the field object's vtable, are left out: pkp_layout.h starts it at +0x8). The host-only timers (+0xb8, +0x1c4) are
-// ticked by no member, so the authority's value is the only one there is.
+// ticked by no member, so the authority's value is the only one there is. One span is the member's own (Record::own): record 1's
+// waiting tip id W+0x18e (layout::kEffectTipId). Since slice R14 a member runs its own claimed records, and the authority spends
+// its copy of a key a member ran (pkp_coop_claims.h), so contents action 0x836 shows and stores a member's tip on that member
+// alone. The copy wrote the authority's 0 over it a frame later, and pkp_coop_tutorials.cpp, which ticks first, closed the tip and
+// sent TipClosed: the tip vanished. The tutorials part owns the id in a session; the copy lays the member's own value over the
+// authority's before it compares, so the span is never written, counted or checked here. A member's stored tip from its own save
+// is kept at the first write too: copying it there is the same race (a stage-entry tip set just before the first write would be
+// cleared, and TipClosed would close the authority's copy of it); the tip tick never shows a stored id on its own.
+// A set-only bit record (Merge::Union: record 5, whose writers effect 0x05 and contents action 0xbd6 0x12c600 only set bits) keeps
+// the bits a member's own records set: at each take the bits set here since the last take that the authority's copy lacks are held
+// (written over the copy, never cleared here) and sent to the authority (StoryRecordBits, every kSendEvery while held). The
+// authority ORs them into its save, and its next change look sends the record. A held bit is let go once a copy shows it, or after
+// kHoldFor with a warning (the authority's copy wins again). Bits that differ at the first take of a session or after an area load
+// (entry::epoch(): the load brings back this save's own bytes, from solo play) are not held: the group's record is the authority's.
 // The authority: every kSendEvery seconds (the story digest's period), under its own menus and talks too, it sends each record that
 // changed since it last sent it (StoryRecord, a record per message), and all of them at a member's pull and every kAllEvery seconds (a
 // copy sent while a member was not joined yet is sent again that way, as the requests' whole list is). The effect-command record is
@@ -69,13 +82,18 @@
 //     0x1363dc, 0x13664c) and the rest post on the acting player's own process (0x1356b8 / 0x135720 an event's end, list SC+0x8d0e0,
 //     from the talker's runner 0x47e140; 0x135d80 a gimmick press, list SC+0xb6530, from the presser's 0x765b54; ...). A record on
 //     such a list that writes these records is the case a member's write never reaches the authority. Which content records wait on
-//     which notice and run which action is in the contents data (not parsed), so nothing is forwarded or skipped here; the check
-//     below logs, for every own write the copy reverts, whether the authority's next copies carry it.
+//     which notice and run which action is in the contents data (not parsed). Since R14 every record a member runs is one the authority
+//     spends (the claims), so a member's write there is the group's, but only the set-only bits are forwarded (Merge::Union) and the tip
+//     id kept (Record::own); the check below logs, for every other own write the copy reverts, whether the authority's next copies
+//     carry it (the other record-1 fields and record 7 are still copied whole).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -88,8 +106,19 @@ namespace nxrt::games::pkp::coop::records {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kRecordSkipped{"records.skipped", journal::Area::Sync, 30.0};
 
 enum class Base : uint8_t { Save, Challenges };   // the save root (layout::kSaveRoot), the challenge manager (layout::kChallengeManager)
+// How a member takes the authority's copy.
+enum class Merge : uint8_t {
+    Copy,    // the authority's bytes are written (a member's own write is reverted and logged by the confirm check)
+    Union,   // set-only bits: the bits a member's own records set are held over the copy and sent to the authority
+};
+// Bytes of a record that stay this process's own: laid over the authority's copy before the compare (size 0: none).
+struct Span {
+    uint16_t at = 0, size = 0;
+};
+constexpr size_t kSpanMax = 4;   // the own span is logged as one little-endian value
 
 struct Record {
     uint8_t id;          // the wire's record id
@@ -100,12 +129,17 @@ struct Record {
     bool per_area;       // taken only in the authority's area
     bool settle;         // sent only once the area is settled (session::area_settled): its bytes are the area data's, not the save's
     uint64_t stride = 1; // byte i is at base + at + i * stride
+    Merge merge = Merge::Copy;
+    Span own{};          // this process's own bytes (record offsets)
 };
 constexpr uint64_t kOpenAreasAt =
     layout::kChallengeAreas + layout::kChallengeAreaSize + layout::kChallengeAreaOpen;   // area 1's open byte
+// Record 1's waiting tip id (W + 0x18e, u16; record 1 starts at W + 8): pkp_coop_tutorials.cpp owns it.
+constexpr Span kTipSpan{static_cast<uint16_t>(layout::kSaveEffectRecord + layout::kEffectTipId - layout::kSaveEffectCommands), 2};
+static_assert(kTipSpan.at == 0x186 && size_t{kTipSpan.at} + kTipSpan.size <= layout::kEffectCommandsBytes);
 constexpr Record kRecords[] = {
-    {1, "effect commands", Base::Save, layout::kSaveEffectCommands, layout::kEffectCommandsBytes, true, true},
-    {5, "hint groups", Base::Save, layout::kSaveHintGroups, layout::kHintGroupsBytes, false, false},
+    {1, "effect commands", Base::Save, layout::kSaveEffectCommands, layout::kEffectCommandsBytes, true, true, 1, Merge::Copy, kTipSpan},
+    {5, "hint groups", Base::Save, layout::kSaveHintGroups, layout::kHintGroupsBytes, false, false, 1, Merge::Union},
     {6, "materials drop", Base::Save, layout::kSaveDrop, layout::kDropRecordBytes, false, false},
     {7, "campaign history", Base::Save, layout::kSaveCampaignHistory, layout::kCampaignHistoryBytes, false, false},
     {8, "cleaning count", Base::Save, layout::kSaveCleanCount, 1, false, false},
@@ -118,12 +152,25 @@ static_assert(layout::kHintGroupsBytes <= kMaxBytes && layout::kDropRecordBytes 
               "every record fits a copy");
 constexpr const Record& kOpenAreas = kRecords[5];
 static_assert(kOpenAreas.id == 9 && kOpenAreas.base == Base::Challenges);
+constexpr bool records_ok() {
+    for (const Record& r : kRecords) {
+        if (r.own.size > kSpanMax || size_t{r.own.at} + r.own.size > r.size) return false;
+        if (r.merge == Merge::Union && (r.per_area || r.stride != 1 || r.own.size)) return false;   // a held bit is the save's, one area
+    }
+    return true;
+}
+static_assert(records_ok(), "kRecords: an own span fits its record and kSpanMax; a Union record is not per area, has stride 1, no span");
 
 constexpr double kSendEvery = 5.0;   // the authority's look for changes: the story digest's period (pkp_coop_story.cpp)
 constexpr double kAllEvery = 30.0;   // every record again
 constexpr double kLogGap = 30.0;     // a member's "differed" line, at most once per this many seconds per record
+// A record this build cannot take (census B-W24: skipped silently before): another size, or an id it does not know.
+constexpr refuse::Reason kOtherSize{"records.other_size", journal::Area::Sync, 60.0};
+constexpr refuse::Reason kUnknownId{"records.unknown_id", journal::Area::Sync, 60.0};
 constexpr double kCheckFor = kAllEvery + 2 * kSendEvery;   // a confirm check's wait: a full copy has come by then
 constexpr size_t kCheckShown = 8;    // offsets named in a confirm line
+constexpr double kHoldFor = kCheckFor;   // a member: a held bit no copy of the authority showed in this long is let go
+constexpr refuse::Reason kBitsWait{"records.bits_wait", journal::Area::Sync, 30.0};
 
 struct Copy {
     bool have = false;
@@ -149,6 +196,20 @@ std::array<double, kCount> never() {
     return a;
 }
 
+// A member, a Union record: the bits its own records set that the authority's copy does not show yet.
+struct Hold {
+    bool active = false;
+    double since = 0, sent = -1e9;
+    unsigned sends = 0;
+    std::array<uint8_t, kMaxBytes> bits{};
+};
+
+// A member, a record with an own span: the values in the last line (said on a change, not every frame).
+struct OwnSaid {
+    bool have = false;
+    uint32_t here = 0, theirs = 0;
+};
+
 struct State {
     // The authority.
     Copy sent[kCount];                 // what was sent last, per record
@@ -156,10 +217,13 @@ struct State {
     bool send_all = true;
     // A member.
     Copy theirs[kCount];               // the authority's latest copy
-    Copy written[kCount];              // what this save held right after the last write or check (the own-writes baseline)
+    Copy written[kCount];              // what this save held right after the last take (the own-writes baseline)
     std::array<double, kCount> logged_at = never();
     unsigned unlogged[kCount] = {};    // writes since the last line
     Check checks[kCount];
+    std::array<uint32_t, kCount> written_epoch{};   // entry::epoch() at the last take: an area load since ends the baseline
+    Hold holds[kCount];
+    OwnSaid own_said[kCount];
 };
 State& st() {
     static State s;
@@ -223,6 +287,116 @@ void check_copy(size_t i, const Copy& t) {
     if (k.made == k.total) check_report(i, "a later copy");
 }
 
+uint32_t span_value(const uint8_t* bytes, Span s) {
+    uint32_t v = 0;
+    for (size_t k = 0; k < s.size; ++k) v |= uint32_t{bytes[s.at + k]} << (8 * k);
+    return v;
+}
+
+size_t bit_count(const uint8_t* bits, size_t n) {
+    size_t c = 0;
+    for (size_t p = 0; p < n; ++p) c += static_cast<size_t>(std::popcount(bits[p]));
+    return c;
+}
+
+// A member: what the save should hold, the authority's copy with this process's own span and its held bits laid over it.
+void lay_own(size_t i, const uint8_t* here, uint8_t* want) {
+    const Record& rec = kRecords[i];
+    std::memcpy(want + rec.own.at, here + rec.own.at, rec.own.size);
+    const Hold& h = st().holds[i];
+    if (rec.merge == Merge::Union && h.active)
+        for (size_t p = 0; p < rec.size; ++p) want[p] |= h.bits[p];
+}
+
+// A member: the own span's line, when this save's value or the authority's changed since the last line and they differ.
+void say_own(size_t i, const uint8_t* here, const Copy& t) {
+    const Record& rec = kRecords[i];
+    if (!rec.own.size) return;
+    OwnSaid& o = st().own_said[i];
+    const uint32_t mine = span_value(here, rec.own), theirs = span_value(t.bytes.data(), rec.own);
+    if (o.have && o.here == mine && o.theirs == theirs) return;
+    const bool first = !o.have;
+    o = OwnSaid{true, mine, theirs};
+    if (mine == theirs && first) return;
+    NXLOG_I(kTag, "Co-op records: %s: +0x%x (%u bytes) is this process's own: here 0x%x, the authority's copy 0x%x (copy %u)%s",
+            rec.name, unsigned{rec.own.at}, unsigned{rec.own.size}, mine, theirs, t.seq, mine == theirs ? ", the same" : ", kept");
+}
+
+// A member, a Union record: the bits set here since the last take that the authority's copy lacks are held; held bits the copy shows
+// are let go; a hold older than kHoldFor is let go with a warning.
+void hold_own(size_t i, const uint8_t* here, const uint8_t* last, const Copy& t, double now) {
+    const Record& rec = kRecords[i];
+    Hold& h = st().holds[i];
+    std::array<uint8_t, kMaxBytes> fresh{};
+    size_t added = 0;
+    for (size_t p = 0; p < rec.size; ++p) {
+        fresh[p] = static_cast<uint8_t>(here[p] & ~last[p] & ~t.bytes[p] & ~h.bits[p]);
+        added += static_cast<size_t>(std::popcount(fresh[p]));
+    }
+    if (added) {
+        if (!h.active) {
+            h.active = true;
+            h.sends = 0;
+        }
+        h.since = now;   // the wait runs from the newest add: a bit added late gets its full kHoldFor
+        h.sent = -1e9;   // and goes out at the next forward
+        std::string at;
+        for (size_t p = 0; p < rec.size; ++p) {
+            if (!fresh[p]) continue;
+            h.bits[p] |= fresh[p];
+            char one[24];
+            std::snprintf(one, sizeof one, "%s+0x%zx:0x%02x", at.empty() ? "" : " ", p, unsigned{fresh[p]});
+            at += one;
+        }
+        NXLOG_I(kTag, "Co-op records: %s: %zu bits set here by this member's own records, not in the authority's copy %u: held over "
+                "the copy and sent to the authority (%s; %zu held in all)", rec.name, added, t.seq, at.c_str(),
+                bit_count(h.bits.data(), rec.size));
+    }
+    if (!h.active) return;
+    size_t shown = 0;
+    for (size_t p = 0; p < rec.size; ++p) {
+        const uint8_t in_copy = static_cast<uint8_t>(h.bits[p] & t.bytes[p]);
+        shown += static_cast<size_t>(std::popcount(in_copy));
+        h.bits[p] = static_cast<uint8_t>(h.bits[p] & ~in_copy);
+    }
+    const size_t left = bit_count(h.bits.data(), rec.size);
+    if (shown)
+        NXLOG_I(kTag, "Co-op records: %s: the authority's copy %u shows %zu held bits after %.1f s (%u sends)%s", rec.name, t.seq, shown,
+                now - h.since, h.sends, left ? "" : ": the hold ends");
+    if (!left) {
+        h = Hold{};
+        return;
+    }
+    if (now - h.since >= kHoldFor) {
+        NXLOG_W(kTag, "Co-op records: %s: %zu held bits are still not in the authority's copy %u after %.0f s (%u sends): let go, the "
+                "authority's copy is written", rec.name, left, t.seq, now - h.since, h.sends);
+        h = Hold{};
+    }
+}
+
+// A member: held bits go to the authority every kSendEvery until a copy shows them (the let-go runs in take, so a member in a long
+// talk or menu keeps sending every kSendEvery: one authority line per send, not a flood).
+void forward() {
+    State& s = st();
+    if (link::standing() != link::Standing::Member) return;
+    const double now = qpc::seconds();
+    for (size_t i = 0; i < kCount; ++i) {
+        Hold& h = s.holds[i];
+        if (!h.active || now - h.sent < kSendEvery) continue;
+        const Record& rec = kRecords[i];
+        if (!link::to_authority(wire::Type::StoryRecordBits, wire::Writer(link::self())
+                                                                 .u8(rec.id)
+                                                                 .u16(static_cast<uint16_t>(rec.size))
+                                                                 .bytes(h.bits.data(), rec.size)
+                                                                 .take()))
+            continue;   // the channel refused it: tried again next frame
+        h.sent = now;
+        ++h.sends;
+        NXLOG_I(kTag, "Co-op records: %s: %zu held bits sent to the authority (send %u, held %.1f s)", rec.name,
+                bit_count(h.bits.data(), rec.size), h.sends, now - h.since);
+    }
+}
+
 // The authority: the records that changed since they were last sent (all of them when due).
 void send(bool in_game) {
     State& s = st();
@@ -267,15 +441,15 @@ void send(bool in_game) {
 
 // A member in the group's world, at a moment its own story parts take changes too.
 bool member_safe(bool in_game) {
-    return role() == CoopRole::Visit && !link::is_authority() && link::in_session() && (session_bits() & layout::kSessionVisitor) &&
-           session::can_walk(in_game) && !talk::talking();
+    return link::standing() == link::Standing::Member && session::can_walk(in_game) && !talk::talking();
 }
 
-// A member: the authority's copies written wherever this save differs.
+// A member: the authority's copies written wherever this save differs (its own span and held bits laid over them first).
 void take(bool in_game) {
     State& s = st();
     if (!member_safe(in_game)) return;
     const uint8_t stage = session::area_stage();
+    const double now = qpc::seconds();
     for (size_t i = 0; i < kCount; ++i) {
         const Record& rec = kRecords[i];
         const Copy& t = s.theirs[i];
@@ -285,19 +459,24 @@ void take(bool in_game) {
         read_record(rec, at, bytes.data());
         const uint8_t* here = bytes.data();
         Copy& w = s.written[i];
-        const bool baseline = w.have && (!rec.per_area || w.stage == stage);
-        if (std::memcmp(here, t.bytes.data(), rec.size)) {
-            const size_t differ = differing(here, t.bytes.data(), rec.size);
+        // An area load since the last take (entry::epoch(), every stage play start 0xb4240, a trip home and back too) reloads CMNDAT and
+        // STGDAT from this save: what it brings back is this save's own, not a write of this member's records, so there is no baseline.
+        const bool baseline = w.have && (!rec.per_area || w.stage == stage) && s.written_epoch[i] == entry::epoch();
+        if (baseline && rec.merge == Merge::Union) hold_own(i, here, w.bytes.data(), t, now);
+        std::array<uint8_t, kMaxBytes> want = t.bytes;
+        lay_own(i, here, want.data());
+        say_own(i, here, t);
+        if (std::memcmp(here, want.data(), rec.size)) {
+            const size_t differ = differing(here, want.data(), rec.size);
             const size_t own = baseline ? differing(here, w.bytes.data(), rec.size) : 0;
-            const double now = qpc::seconds();
             ++s.unlogged[i];
             if (now - s.logged_at[i] >= kLogGap) {
                 if (baseline)
                     NXLOG_I(kTag, "Co-op records: %s: %zu bytes differ from the authority's copy, %zu of them written here since the last "
                             "write (%u writes since the last line); the authority's copy is written", rec.name, differ, own, s.unlogged[i]);
                 else
-                    NXLOG_I(kTag, "Co-op records: %s: %zu bytes differ from the authority's copy at the first write of this session; "
-                            "the authority's copy is written", rec.name, differ);
+                    NXLOG_I(kTag, "Co-op records: %s: %zu bytes differ from the authority's copy at the first write of this session or "
+                            "area load (epoch %u); the authority's copy is written", rec.name, differ, entry::epoch());
                 s.logged_at[i] = now;
                 s.unlogged[i] = 0;
             }
@@ -305,7 +484,7 @@ void take(bool in_game) {
             if (own && !k.active) {
                 k.total = k.made = 0;
                 for (size_t p = 0; p < rec.size; ++p) {
-                    k.open[p] = here[p] != w.bytes[p] && here[p] != t.bytes[p];
+                    k.open[p] = here[p] != w.bytes[p] && here[p] != want[p];
                     k.value[p] = here[p];
                     k.total += k.open[p];
                 }
@@ -314,9 +493,13 @@ void take(bool in_game) {
                 k.seq = t.seq;
                 k.since = now;
             }
-            write_record(rec, at, t.bytes.data());
+            write_record(rec, at, want.data());
         }
-        if (!baseline || w.seq != t.seq) w = t;   // the save holds the authority's copy now
+        // The save holds `want` now: the next take's own-writes baseline. Refreshed every take, not only on a new copy, since `want`
+        // changes with no new copy too (the own span, the holds).
+        w = t;
+        std::memcpy(w.bytes.data(), want.data(), rec.size);
+        s.written_epoch[i] = entry::epoch();
     }
 }
 
@@ -325,13 +508,23 @@ void take(bool in_game) {
 void on_record_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     const uint8_t id = r.u8(), stage = r.u8();
     const uint16_t n = r.u16();
-    if (!r.ok() || link::is_authority()) return;
+    if (!r.ok() || link::is_authority()) {
+        refuse::say(kRecordSkipped, -1, "a StoryRecord (id %u) is ignored: %s", id, !r.ok() ? "short body" : "this process is the authority");
+        return;
+    }
     for (size_t i = 0; i < kCount; ++i) {
         if (kRecords[i].id != id) continue;
-        if (n != kRecords[i].size) return;   // a record of another size (another build's layout): skipped
+        if (n != kRecords[i].size) {   // a record of another size (another build's layout): skipped
+            refuse::say(kOtherSize, -1, "record %s (id %u, stage %u): %u bytes, this build's is %zu: skipped", kRecords[i].name, id,
+                        stage, n, kRecords[i].size);
+            return;
+        }
         Copy got;
         r.bytes(got.bytes.data(), n);
-        if (!r.ok()) return;
+        if (!r.ok()) {
+            refuse::say(kRecordSkipped, -1, "record %u: the body is short: skipped", id);
+            return;
+        }
         Copy& t = st().theirs[i];
         got.have = true;
         got.stage = stage;
@@ -341,11 +534,63 @@ void on_record_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         return;
     }
     // A record this build does not know: skipped.
+    refuse::say(kUnknownId, -1, "record id %u (stage %u, %u bytes): not a record this build knows; skipped", id, stage, n);
+}
+
+void on_bits_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
+    const uint8_t id = r.u8();
+    const uint16_t n = r.u16();
+    if (!r.ok() || !link::is_authority()) {
+        refuse::say(kRecordSkipped, origin, "a StoryRecordBits (id %u) from node %u is ignored: %s", id, origin,
+                    !r.ok() ? "short body" : "this process is not the authority");
+        return;
+    }
+    for (size_t i = 0; i < kCount; ++i) {
+        const Record& rec = kRecords[i];
+        if (rec.id != id) continue;
+        if (rec.merge != Merge::Union || n != rec.size) {
+            refuse::say(kOtherSize, origin, "record %s (id %u) bits from node %u: %u bytes, %s: skipped", rec.name, id, origin, n,
+                        rec.merge != Merge::Union ? "not a bit record in this build" : "another size than this build's");
+            return;
+        }
+        std::array<uint8_t, kMaxBytes> bits{};
+        r.bytes(bits.data(), n);
+        if (!r.ok()) {
+            refuse::say(kRecordSkipped, origin, "record %u bits from node %u: the body is short: skipped", id, origin);
+            return;
+        }
+        const uint64_t at = record_at(rec);
+        if (!at) {   // the member sends again every kSendEvery while it holds them
+            refuse::say(kBitsWait, origin, "record %s bits from node %u: no save here yet; the member sends them again", rec.name, origin);
+            return;
+        }
+        std::array<uint8_t, kMaxBytes> cur;
+        read_record(rec, at, cur.data());
+        size_t added = 0, had = 0;
+        std::string list;
+        for (size_t p = 0; p < rec.size; ++p) {
+            const uint8_t fresh = static_cast<uint8_t>(bits[p] & ~cur[p]);
+            had += static_cast<size_t>(std::popcount(static_cast<uint8_t>(bits[p] & cur[p])));
+            if (!fresh) continue;
+            added += static_cast<size_t>(std::popcount(fresh));
+            cur[p] = static_cast<uint8_t>(cur[p] | fresh);
+            char one[24];
+            std::snprintf(one, sizeof one, "%s+0x%zx:0x%02x", list.empty() ? "" : " ", p, unsigned{fresh});
+            list += one;
+        }
+        if (added) write_record(rec, at, cur.data());
+        NXLOG_I(kTag, "Co-op records: %s: node %u's records set %zu bits: %zu set here for the group (%s), %zu were set here already%s",
+                rec.name, origin, added + had, added, added ? list.c_str() : "none", had,
+                added ? "; the next change look sends the record" : "");
+        return;
+    }
+    refuse::say(kUnknownId, origin, "record id %u bits from node %u (%u bytes): not a record this build knows; skipped", id, origin, n);
 }
 
 void tick(bool in_game) {
     send(in_game);
     take(in_game);
+    forward();
     const double now = qpc::seconds();
     for (size_t i = 0; i < kCount; ++i)
         if (st().checks[i].active && now - st().checks[i].since >= kCheckFor) check_report(i, "after the wait");
@@ -359,6 +604,9 @@ void on_session_change() {
         s.written[i].have = false;
         s.unlogged[i] = 0;
         s.checks[i].active = false;
+        s.holds[i] = Hold{};
+        s.own_said[i] = OwnSaid{};
+        s.written_epoch[i] = 0;
     }
     s.send_all = true;
 }

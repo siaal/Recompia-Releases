@@ -10,6 +10,9 @@
 //! Before the portal has answered, a sign-in that names another portal than today's (`other`: launcher.json was
 //! written at the old address) counts as needing one. Once the portal says the account is fine, the sign-in is noted
 //! as belonging to today's portal, so that guess is not made again.
+//!
+//! Each player has their own device folder (cloud_account.rs `device_dir`), so what the portal said is kept per folder,
+//! device and portal: switching players neither shows one player's answer to another nor asks the portal again.
 
 use recompia_cloud_gateway::{device, recover};
 use serde_json::Value;
@@ -25,22 +28,28 @@ const AGAIN: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(60);
 
 struct Known {
-    /// The device and the portal the answer is about.
+    /// The device folder, the device and the portal the answer is about ([`key`]).
     key: String,
     needed: Option<bool>,
     asked: Instant,
     asking: bool,
 }
 
-static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+/// One answer per device folder (a player), device and portal: a handful at most.
+static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
-fn known() -> std::sync::MutexGuard<'static, Option<Known>> {
+fn known() -> std::sync::MutexGuard<'static, Vec<Known>> {
     KNOWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What an answer is about: the device folder, the device's id and the portal.
+fn key(dir: &Path, device: &str, portal: &str) -> String {
+    format!("{}\n{device}\n{portal}", dir.display())
+}
+
 fn learned(key: &str, dir: &Path, portal: &str, answer: Result<recover::Need, String>) {
-    let mut slot = known();
-    let Some(k) = slot.as_mut().filter(|k| k.key == key) else { return };
+    let mut all = known();
+    let Some(k) = all.iter_mut().find(|k| k.key == key) else { return };
     k.asking = false;
     k.asked = Instant::now();
     match answer {
@@ -60,14 +69,13 @@ fn learned(key: &str, dir: &Path, portal: &str, answer: Result<recover::Need, St
 /// Whether the signed-in account needs a new passkey, as far as is known now; asks the portal in the background when
 /// the answer is missing or may have changed. `device`: the device's id; `other`: the sign-in names another portal.
 pub fn needed(dir: &Path, portal: &str, device: &str, other: bool) -> bool {
-    let key = format!("{device}\n{portal}");
-    let mut slot = known();
-    if slot.as_ref().is_none_or(|k| k.key != key) {
-        *slot = Some(Known { key: key.clone(), needed: None, asked: Instant::now(), asking: false });
-        ask(slot.as_mut(), &key, dir, portal);
+    let key = key(dir, device, portal);
+    let mut all = known();
+    let Some(k) = all.iter_mut().find(|k| k.key == key) else {
+        all.push(Known { key: key.clone(), needed: None, asked: Instant::now(), asking: false });
+        ask(all.last_mut(), &key, dir, portal);
         return other;
-    }
-    let k = slot.as_mut().expect("set above");
+    };
     let due = match k.needed {
         Some(false) => false,
         Some(true) => k.asked.elapsed() >= AGAIN,
@@ -75,7 +83,7 @@ pub fn needed(dir: &Path, portal: &str, device: &str, other: bool) -> bool {
     };
     let needed = k.needed.unwrap_or(other);
     if due {
-        ask(slot.as_mut(), &key, dir, portal);
+        ask(Some(k), &key, dir, portal);
     }
     needed
 }
@@ -102,9 +110,22 @@ pub async fn cloud_passkey_begin(app: AppHandle) -> Result<Value, String> {
         // it has one already (made on another device, perhaps): say so at the next state
         None => {
             if let Ok(s) = device::summary(&dir) {
-                learned(&format!("{}\n{portal}", s.device), &dir, &portal, Ok(recover::Need::Nothing));
+                learned(&key(&dir, &s.device, &portal), &dir, &portal, Ok(recover::Need::Nothing));
             }
         }
     }
     Ok(crate::cloud_signin::cloud_signin_state(app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_kept_per_player() {
+        let (first, other) = (Path::new("base"), Path::new("base").join("profiles").join("p1a2b3c4d"));
+        assert_ne!(key(first, "dev", "https://portal"), key(&other, "dev", "https://portal"), "two players never share an answer");
+        assert_ne!(key(first, "dev", "https://portal"), key(first, "dev", "https://other"));
+        assert_eq!(key(first, "dev", "https://portal"), key(Path::new("base"), "dev", "https://portal"));
+    }
 }

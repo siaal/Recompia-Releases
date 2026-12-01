@@ -130,6 +130,7 @@ export const store = {
     store.refreshZonith(false).then(() => store.refreshZonith(true));
     api.padPoll().then(feedNativePad, () => {});   // a pad already connected before the first pad-state
     afterUpdate();
+    afterProfileStart();
     store.refreshStorage().then(offerCompact);
     store.keepLockedMods().then(() => store.updateMods());
   },
@@ -439,6 +440,12 @@ async function offerCompact() {
   if (compactOffered || !compactOffer(store.state)) return;
   compactOffered = true;
   await askCompact();
+}
+
+/** A window start whose --profile could not be selected (cli.rs select_window_profile): say why, once. */
+function afterProfileStart() {
+  const why = store.state.app?.profile_refusal;
+  if (why) toast(fromBackend(why), 'error');
 }
 
 /** After a self-update restart: say so, and finish the update without being asked. */

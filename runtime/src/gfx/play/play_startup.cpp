@@ -19,7 +19,7 @@ using namespace detail;
     if (st.dirty) {
         std::string err;
         std::lock_guard<std::mutex> lk(st.mu);
-        if (!save_settings(st.path, st.settings, &err)) NXLOG_W(kTag, "cannot save %s: %s", st.path.c_str(), err.c_str());
+        if (!save_settings(st.files, st.settings, &err)) NXLOG_W(kTag, "cannot save %s: %s", st.files.shared.c_str(), err.c_str());
         st.dirty = false;
     }
     if (flush_gpu_cache) nvn::backend_flush_caches();   // unsafe after VK_ERROR_DEVICE_LOST; normal early-exit paths still save it
@@ -79,34 +79,53 @@ bool load() {
     G& st = g();
     if (st.loaded) return st.load_ok;
     st.loaded = true;
-    st.path = config_get_str("play", "controls", "controls.ini");
-    std::string err;
-    const bool existed = GetFileAttributesA(st.path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    std::vector<std::string> warnings;
-    st.load_ok = load_settings(st.path, &st.settings, &err, &warnings);
-    for (const std::string& w : warnings) NXLOG_W(kTag, "%s: %s", st.path.c_str(), w.c_str());
-    if (!existed) {
-        std::string e2;
-        if (save_settings(st.path, st.settings, &e2)) NXLOG_I(kTag, "wrote the factory settings to %s", st.path.c_str());
-    } else if (!st.load_ok) {
-        NXLOG_W(kTag, "%s: %s (the factory settings are in use)", st.path.c_str(), err.c_str());
-        // A later save (the F1 page, the exit) writes the factory settings over the file: keep what the player wrote first.
-        const std::string bad = st.path + ".bad";
-        if (CopyFileA(st.path.c_str(), bad.c_str(), FALSE)) NXLOG_W(kTag, "kept the unreadable %s as %s", st.path.c_str(), bad.c_str());
-    } else {
-        NXLOG_I(kTag, "settings loaded from %s (%zu bindings)", st.path.c_str(), st.settings.bindings.size());
+    st.files = settings_files();
+    FileLoad shared, player;
+    st.load_ok = load_settings(st.files, &st.settings, &shared, &player);
+    if (st.files.split())
+        NXLOG_I(kTag, "settings in two files: the PC's in %s, the player's (bindings, mouse, pad, prompts, timing, tweaks) in %s",
+                st.files.shared.c_str(), st.files.player.c_str());
+    // Each file on its own: a missing one is written (the factory settings, or a new player's part made from the shared file), an
+    // unreadable one is kept as .bad, an older one (play_config.cpp: newer factory bindings and values) is kept once as .bak and written
+    // upgraded. CopyFileA with bFailIfExists = TRUE leaves an existing .bak alone. One save writes every file.
+    bool save = false;
+    const std::string upgraded = [&] {
+        std::string r;
+        for (const FileLoad* f : {&shared, &player})
+            if (f->existed && f->ok && f->migrated) r += (r.empty() ? "" : "; ") + f->path + ": " + (f->migration_added.empty() ? "nothing new" : f->migration_added);
+        return r;
+    }();
+    for (FileLoad* f : {&shared, &player}) {
+        if (f->path.empty()) continue;   // no player's file
+        for (const std::string& w : f->warnings) NXLOG_W(kTag, "%s: %s", f->path.c_str(), w.c_str());
+        if (!f->existed && !f->err.empty()) {
+            NXLOG_W(kTag, "%s (the factory settings are in use for its part)", f->err.c_str());
+        } else if (!f->existed) {
+            save = true;
+            if (f->made && f->seeded)
+                NXLOG_I(kTag, "the player's file %s is new: made from the player's part of %s", f->path.c_str(), st.files.shared.c_str());
+            else if (f->made)
+                NXLOG_I(kTag, "the player's file %s is new: the factory settings (%s has no player part%s)", f->path.c_str(),
+                        st.files.shared.c_str(), shared.existed ? "" : ", none yet");
+        } else if (!f->ok) {
+            NXLOG_W(kTag, "%s: %s (the factory settings are in use)", f->path.c_str(), f->err.c_str());
+            // A later save (the F1 page, the exit) writes the factory settings over the file: keep what the player wrote first.
+            const std::string bad = f->path + ".bad";
+            if (CopyFileA(f->path.c_str(), bad.c_str(), FALSE)) NXLOG_W(kTag, "kept the unreadable %s as %s", f->path.c_str(), bad.c_str());
+        } else {
+            NXLOG_I(kTag, "settings loaded from %s (%zu bindings)", f->path.c_str(), st.settings.bindings.size());
+            if (f->migrated) {
+                save = true;
+                const std::string bak = f->path + ".bak";
+                if (CopyFileA(f->path.c_str(), bak.c_str(), TRUE)) NXLOG_I(kTag, "kept the previous %s as %s", f->path.c_str(), bak.c_str());
+            }
+        }
     }
-    // An older controls.ini got the newer factory bindings (play_config.cpp, kDefaultAdditions): keep the old file once as .bak, then
-    // write the upgraded one. CopyFileA with bFailIfExists = TRUE leaves an existing .bak alone.
-    if (existed && st.load_ok && st.settings.migrated) {
-        const std::string bak = st.path + ".bak";
-        if (CopyFileA(st.path.c_str(), bak.c_str(), TRUE)) NXLOG_I(kTag, "kept the previous %s as %s", st.path.c_str(), bak.c_str());
-        std::string e3;
-        if (save_settings(st.path, st.settings, &e3))
-            NXLOG_I(kTag, "controls.ini updated to defaults revision %d (added: %s)", st.settings.defaults_rev,
-                    st.settings.migration_added.empty() ? "nothing new" : st.settings.migration_added.c_str());
-        else
-            NXLOG_W(kTag, "cannot save the upgraded %s: %s", st.path.c_str(), e3.c_str());
+    if (save) {
+        std::string e2;
+        if (!save_settings(st.files, st.settings, &e2)) NXLOG_W(kTag, "cannot save %s: %s", st.files.shared.c_str(), e2.c_str());
+        else if (!upgraded.empty()) NXLOG_I(kTag, "controls.ini updated to defaults revision %d (added: %s)", st.settings.defaults_rev, upgraded.c_str());
+        else NXLOG_I(kTag, "wrote the factory settings to %s%s%s", st.files.shared.c_str(), st.files.split() ? " and " : "", st.files.player.c_str());
     }
     // Display extras: a value set in the game's ini or in the environment (NXRT_HDR_MODE ...) overrides the file; the file overrides the built-in defaults.
     st.settings.extras = merge_env(st.settings.extras);
@@ -162,7 +181,7 @@ FrameLimiter* limiter() {
 
 std::string settings_path() {
     load();
-    return g().path;
+    return g().files.shared;
 }
 
 // The default render size on a small GPU. Based on pokopia-native (MIT) windows/src/nxrt/vk/vk_dev.c (vk_vram_bytes) and
@@ -306,7 +325,7 @@ void stop() {
     if (st.dirty) {
         std::string err;
         std::lock_guard<std::mutex> lk(st.mu);
-        save_settings(st.path, st.settings, &err);
+        save_settings(st.files, st.settings, &err);
         st.dirty = false;
     }
     st.limiter.set_pre_frame_hook(nullptr, nullptr);

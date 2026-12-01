@@ -32,7 +32,9 @@
 //     file next to its save (<save dir>/account/<key>.coop_purchases), so a later session still has it; each entry holds the buyer's
 //     member key (the launch's 32 hex digits, the same on every launch of that player);
 //   - every new entry goes to every member (PurchaseLog); a member asks for what it lacks (PurchaseAsk: the log it knows and the
-//     last entry it applied) when it joins a session and when it sees a gap, and gets the rest from the authority;
+//     last entry it applied) when it joins a session and when it sees a gap, and gets the rest from the authority. An ask that no
+//     PurchaseLog answered (the member still knows no log: the answer was lost, census B-W16) is asked again every kAskEvery, at
+//     most kAskMax times, then given up with a line (refuse "purchases.ask_unanswered");
 //   - every process (the authority too) applies the log, one entry per safe moment (it can walk, talks to no one): its own
 //     purchases are skipped, another's are given here through kGrant (no price), then the bought bit as the buy would. A bag give
 //     that fails (a full bag) is tried again later, kTries times, then skipped with a line. Each entry has its own tries and retry
@@ -48,15 +50,28 @@
 //     this world (a replayed one once verified, or this process's own buy in a session at its grant) owes a written save at once
 //     (pkp_coop_savenow.cpp): the game wrote nothing after a placement until its next autosave, so a session that ended first lost
 //     the kit and its mark together (modding-docs coop-v2/SHOP-PLACED-ITEMS-RE.md 1(d));
+//   - a kit is placed next to its buyer (census B-S06): the buyer's cell and stage (the game's 0x84f64 on its own player, read when it
+//     bought a place-class entry) travel with the purchase and sit in the log, and the host's replay of it arms that cell for the
+//     one grant call (pkp_coop_purchase_world.cpp) when the buyer stood in the kit's stage; otherwise the game's own cell (the
+//     host's player) as before;
+//   - a kit that waited for its area or was refused for kParkAfter is parked (census B-W17: it held the mark, and every purchase
+//     more than kWindow after it was never applied): it moves out of the window into the parked list of this save (below), the mark
+//     moves over it, and it is still tried whenever its area is reached (one parked give per safe moment, before the window's). At
+//     most kParkSlots are parked; a full list leaves the kit in the window, as before, with a line;
 //   - the entries applied are kept in this player's own save, in unused elements of the unique request record array
 //     (layout::kSaveUniqueRequests; pkp_coop_outcomes.cpp uses 201..208, readers check id <= 200): element 209 kMarkMagic, 210 the
 //     mark (every entry up to it is applied), 211..212 the log id; 213 kDoneMagic, 214 the entries applied past the mark (bit i =
 //     entry mark + 1 + i; at most kWindow ahead), 215 the mark that bitmap is relative to (a bitmap of another mark is not read). An
-//     old save has no 213 and reads as no entries past its mark; an old build reads the mark alone. It is saved with the bag AND
+//     old save has no 213 and reads as no entries past its mark; an old build reads the mark alone. 216 kParkMagic, 217 the low
+//     word of the log id the parked entries belong to, 218..225 the parked entries (0: a free slot). It is saved with the bag AND
 //     the world, so a give, a placed kit and the mark are kept or lost together: a kit lost with an unsaved session is replayed with
 //     its mark, and a save that lost one that way recovers by the normal replay (no side file of placed kits is needed). Another log
 //     (a new group's, or the authority's file lost) starts over at its first entry.
+#include "core/pkp_coop_actor.h"
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
+#include "core/pkp_journal.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_items.h"
@@ -101,12 +116,17 @@ constexpr uint32_t kMarkMagic = 0x706f6873;   // "shop"; the default element is 
 constexpr uint32_t kDoneMagicAt = 213, kDoneBitsAt = 214, kDoneBaseAt = 215;   // the entries applied past the mark
 constexpr uint32_t kDoneMagic = 0x656e6f64;   // "done"
 constexpr uint32_t kWindow = 32;              // entries past the mark that are applied (the bitmap's width)
+constexpr uint32_t kParkMagicAt = 216, kParkLogAt = 217, kParkAt = 218;   // the parked kits
+constexpr uint32_t kParkMagic = 0x6b726170;   // "park"
+constexpr uint32_t kParkSlots = 8;            // 218..225
+constexpr double kParkAfter = 300.0;          // a kit waiting or refused this long is parked
 
 constexpr size_t kKeyBytes = kMemberKeyBytes;
-constexpr size_t kEntryBytes = 4 + kKeyBytes + 2 + 2;   // seq, buyer, entry, count
+constexpr size_t kEntryBytes = 4 + kKeyBytes + 2 + 2 + 4 + 2 + 1;   // seq, buyer, entry, count, the buyer's cell, z, its stage
 constexpr size_t kPerMessage = 32;                     // entries in one PurchaseLog
-constexpr char kFileMagic[8] = {'P', 'K', 'P', 'C', 'P', 'U', 'R', '1'};
+constexpr char kFileMagic[8] = {'P', 'K', 'P', 'C', 'P', 'U', 'R', '2'};
 constexpr double kAskEvery = 10.0;   // seconds between two asks while a gap stays
+constexpr uint32_t kAskMax = 18;     // asks in a row that no PurchaseLog answered before they stop (3 min)
 constexpr double kRetryAfter = 30.0;
 constexpr int kTries = 5;
 
@@ -114,6 +134,9 @@ struct Entry {
     uint32_t seq = 0;
     uint8_t buyer[kKeyBytes] = {};
     uint16_t entry = 0, count = 0;
+    uint32_t cell = 0;    // a kit: the buyer's cell when it bought (u32 x | y << 16, u16 z), in the stage `stage`; stage 0: none
+    uint16_t cell_z = 0;
+    uint8_t stage = 0;
 };
 
 // One entry's own tries (a stuck entry never holds another back).
@@ -122,6 +145,8 @@ struct Retry {
     double retry_at = 0.0;
     bool waiting_logged = false;   // the "waits for its stage" line was written
     bool refused_noticed = false;  // the "not placed by the game" line and notice were written
+    double since = 0.0;            // a kit: first waited for its area or refused at (0: neither yet)
+    bool park_full_logged = false; // the "parked list is full" line was written
 };
 
 struct State {
@@ -139,6 +164,7 @@ struct State {
     std::map<uint32_t, Retry> retries; // by seq: the tries of the entries that did not go through
     bool ask = true;
     double asked_at = -1e9;
+    uint32_t asks = 0;                 // asks since the last PurchaseLog
     double quiet_until = 0.0;          // a received upgrade's scripted event may still run until then
 };
 State& st() {
@@ -196,6 +222,26 @@ void set_applied(uint64_t id, uint32_t seq) {
     write_mark(id, mark, bits);
 }
 
+// The parked kits of log `id` in this save (empty when the list belongs to another log).
+std::vector<uint32_t> parked(uint64_t id) {
+    std::vector<uint32_t> out;
+    const uint64_t recs = records();
+    if (!recs || guest::rd<uint32_t>(recs + kParkMagicAt * 4) != kParkMagic ||
+        guest::rd<uint32_t>(recs + kParkLogAt * 4) != static_cast<uint32_t>(id))
+        return out;
+    for (uint32_t i = 0; i < kParkSlots; ++i)
+        if (const uint32_t seq = guest::rd<uint32_t>(recs + (kParkAt + i) * 4)) out.push_back(seq);
+    return out;
+}
+
+void write_parked(uint64_t id, const std::vector<uint32_t>& seqs) {
+    const uint64_t recs = records();
+    if (!recs) return;
+    guest::wr<uint32_t>(recs + kParkMagicAt * 4, kParkMagic);
+    guest::wr<uint32_t>(recs + kParkLogAt * 4, static_cast<uint32_t>(id));
+    for (uint32_t i = 0; i < kParkSlots; ++i) guest::wr<uint32_t>(recs + (kParkAt + i) * 4, i < seqs.size() ? seqs[i] : 0);
+}
+
 bool mine(const Entry& e) {
     return std::memcmp(e.buyer, member_key_bytes(), kKeyBytes) == 0;
 }
@@ -209,6 +255,10 @@ void put_entry(std::string& out, const Entry& e) {
     out += static_cast<char>(e.entry >> 8);
     out += static_cast<char>(e.count);
     out += static_cast<char>(e.count >> 8);
+    for (int i = 0; i < 4; ++i) out += static_cast<char>(e.cell >> (8 * i));
+    out += static_cast<char>(e.cell_z);
+    out += static_cast<char>(e.cell_z >> 8);
+    out += static_cast<char>(e.stage);
 }
 
 bool get_entry(const uint8_t* p, Entry* e) {
@@ -216,6 +266,9 @@ bool get_entry(const uint8_t* p, Entry* e) {
     std::memcpy(e->buyer, p + 4, kKeyBytes);
     e->entry = static_cast<uint16_t>(p[20] | p[21] << 8);
     e->count = static_cast<uint16_t>(p[22] | p[23] << 8);
+    e->cell = p[24] | p[25] << 8 | p[26] << 16 | static_cast<uint32_t>(p[27]) << 24;
+    e->cell_z = static_cast<uint16_t>(p[28] | p[29] << 8);
+    e->stage = p[30];
     return e->seq && e->entry >= 1 && e->entry <= kEntryMax && e->count >= 1 && e->count <= kCountMax;
 }
 
@@ -272,27 +325,24 @@ std::vector<uint8_t> log_message(size_t from, size_t to) {
     w.u32(static_cast<uint32_t>(s.log.size())).u16(static_cast<uint16_t>(to - from));
     for (size_t i = from; i < to; ++i) {
         const Entry& e = s.log[i];
-        w.u32(e.seq).bytes(e.buyer, kKeyBytes).u16(e.entry).u16(e.count);
+        w.u32(e.seq).bytes(e.buyer, kKeyBytes).u16(e.entry).u16(e.count).u32(e.cell).u16(e.cell_z).u8(e.stage);
     }
     return w.take();
 }
 
 // The authority: a purchase into the log, then to every member (and to this process's own apply).
-void append(const uint8_t* buyer, uint16_t entry, uint16_t count) {
+void append(Entry e) {
     State& s = st();
     load_log();
-    Entry e;
     e.seq = static_cast<uint32_t>(s.log.size() + 1);
-    std::memcpy(e.buyer, buyer, kKeyBytes);
-    e.entry = entry;
-    e.count = count;
     s.log.push_back(e);
     save_log();
     link::to_members(wire::Type::PurchaseLog, log_message(s.log.size() - 1, s.log.size()));
     s.known_log = s.log_id;
     s.known_end = e.seq;
     s.pending[e.seq] = e;
-    NXLOG_I(kTag, "Co-op purchases: purchase %u: shop entry %u x%u", e.seq, entry, count);
+    NXLOG_I(kTag, "Co-op purchases: purchase %u: shop entry %u x%u%s", e.seq, e.entry, e.count,
+            e.stage ? journal::fmt(" (the buyer stood in area %u at cell %u,%u,%u)", e.stage, e.cell & 0xffff, e.cell >> 16, e.cell_z).c_str() : "");
 }
 
 // ---- applying ----
@@ -314,11 +364,9 @@ std::string item_name(::Ctx* c, uint32_t item) {
     return name;
 }
 
-// A member in a session: the game gives a world-placed purchase to the process that holds the world, not to this one.
-bool member_in_session() {
-    const uint8_t bits = session_bits();
-    return (bits & layout::kSessionOnline) && !(bits & layout::kSessionHost);
-}
+// A member in the host's world (link::visiting): the game gives a world-placed purchase to the process that holds the world, not
+// to this one.
+bool member_in_session() { return link::visiting(); }
 
 enum class Result { Done, Retry, Wait };
 
@@ -338,6 +386,7 @@ Result give(::Ctx* c, const Entry& e) {
         }
         const uint8_t area = world::shop_area(c, e.entry);
         if (!world::in_stage(area)) {
+            if (r.since == 0.0) r.since = qpc::seconds();
             if (!r.waiting_logged) {
                 r.waiting_logged = true;
                 NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed in area %u; it waits until the player is there", e.seq,
@@ -346,12 +395,21 @@ Result give(::Ctx* c, const Entry& e) {
             return Result::Wait;
         }
         before = world::snapshot();
+        if (e.stage == area) {   // next to its buyer (B-S06): the buyer stood in the kit's own area when it bought
+            world::arm(e.cell, e.cell_z);
+            NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed next to its buyer's cell %u,%u,%u (area %u)", e.seq, e.entry,
+                    e.cell & 0xffff, e.cell >> 16, e.cell_z, area);
+        } else {
+            NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed next to this player: the buyer's area was %u, the kit's is "
+                    "%u", e.seq, e.entry, e.stage, area);
+        }
     }
     ++s.remote;
     bags::gain_begin(c);   // a bag give is credited to the bag record (no write-back takes it away)
     const bool called = guest::call(c, base() + kGrant, 0, e.entry, e.count, 0) & 1;
     bags::gain_end(c);
     --s.remote;
+    world::disarm();
     if (called && cat == kCategoryEvent) s.quiet_until = qpc::seconds() + kEventQuiet;
     // A recipe give that returns 0 had nothing left to give: done. A kit counts only when it is in the world after the call.
     const bool nothing_to_give = !called && (cat == kCategoryRecipe || cat == kCategoryRecipeBundle);
@@ -360,6 +418,7 @@ Result give(::Ctx* c, const Entry& e) {
         // A kit the game refused to place (no room next to the player) is not in the world and cannot be bought again: it is never
         // given up, and its tries are not counted. Only a call that answered 1 with no new object counts (the object may be there).
         const bool refused = placed && !called;
+        if (refused && r.since == 0.0) r.since = qpc::seconds();
         if (refused || ++r.tries < kTries) {
             r.retry_at = qpc::seconds() + kRetryAfter;
             if (refused ? !r.refused_noticed : r.tries == 1) notice::post(strings::get(base(), strings::Str::CoopBuyRetry));
@@ -401,6 +460,59 @@ Result give(::Ctx* c, const Entry& e) {
     return Result::Done;
 }
 
+// The authority: a kit that waited or was refused for kParkAfter leaves the window (the header's rule); true when it was parked.
+bool park(uint32_t seq) {
+    State& s = st();
+    if (!link::is_authority()) return false;
+    Retry& r = s.retries[seq];
+    const double now = qpc::seconds();
+    if (r.since == 0.0 || now - r.since < kParkAfter) return false;
+    std::vector<uint32_t> list = parked(s.known_log);
+    if (list.size() >= kParkSlots) {
+        if (!r.park_full_logged)
+            NXLOG_W(kTag, "Co-op purchases: purchase %u waited %.0f s, but %u kits are parked already; it holds the window", seq,
+                    now - r.since, kParkSlots);
+        r.park_full_logged = true;
+        return false;
+    }
+    list.push_back(seq);
+    write_parked(s.known_log, list);
+    set_applied(s.known_log, seq);
+    s.pending.erase(seq);
+    NXLOG_W(kTag, "Co-op purchases: purchase %u (a kit) waited %.0f s; parked (%zu parked): the later purchases go on, it is still "
+                  "placed once its area is reached", seq, now - r.since, list.size());
+    return true;
+}
+
+// The authority: one parked kit given when its area is here (true when the grant was called: this safe moment is used).
+bool tick_parked(::Ctx* c) {
+    State& s = st();
+    if (!link::is_authority()) return false;
+    std::vector<uint32_t> list = parked(s.known_log);
+    const double now = qpc::seconds();
+    for (size_t i = 0; i < list.size(); ++i) {
+        const uint32_t seq = list[i];
+        if (seq == 0 || seq > s.log.size()) {
+            NXLOG_W(kTag, "Co-op purchases: parked purchase %u is not in the log (%zu entries); dropped", seq, s.log.size());
+            list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+            write_parked(s.known_log, list);
+            return false;
+        }
+        const auto r = s.retries.find(seq);
+        if (r != s.retries.end() && now < r->second.retry_at) continue;
+        const Result res = give(c, s.log[seq - 1]);
+        if (res == Result::Wait) continue;
+        if (res == Result::Done) {
+            list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+            write_parked(s.known_log, list);
+            s.retries.erase(seq);
+            NXLOG_I(kTag, "Co-op purchases: parked purchase %u applied (%zu still parked)", seq, list.size());
+        }
+        return true;
+    }
+    return false;
+}
+
 // One entry per call. The mark and the entries past it (set_applied) say what is applied; an entry that fails or waits never holds the
 // later ones back.
 void tick_apply(::Ctx* c, bool in_game) {
@@ -417,6 +529,7 @@ void tick_apply(::Ctx* c, bool in_game) {
     if (s.known_end > mark && !s.pending.count(mark + 1)) s.ask = true;   // a gap: the rest is asked for
     const bool safe = session::can_walk(in_game) && !talk::talking();
     const double now = qpc::seconds();
+    if (safe && tick_parked(c)) return;
     for (const auto& item : s.pending) {
         const uint32_t seq = item.first;
         const Entry e = item.second;
@@ -427,6 +540,7 @@ void tick_apply(::Ctx* c, bool in_game) {
             const auto r = s.retries.find(seq);
             if (r != s.retries.end() && now < r->second.retry_at) continue;   // its own retry time: the next entry goes on
             const Result res = give(c, e);
+            if (res != Result::Done && park(seq)) return;   // pending changed: the loop ends here
             if (res == Result::Wait) continue;
             if (res == Result::Retry) return;
         }
@@ -440,23 +554,40 @@ void tick_apply(::Ctx* c, bool in_game) {
 void tick_send() {
     State& s = st();
     if (link::is_authority()) {
-        for (const Entry& e : s.unsent) append(e.buyer, e.entry, e.count);
+        for (const Entry& e : s.unsent) append(e);
         s.unsent.clear();
         return;
     }
     while (!s.unsent.empty()) {
         const Entry& e = s.unsent.front();
-        if (!link::to_authority(wire::Type::Purchase, wire::Writer(link::self()).u16(e.entry).u16(e.count).bytes(e.buyer, kKeyBytes).take()))
+        if (!link::to_authority(wire::Type::Purchase, wire::Writer(link::self()).u16(e.entry).u16(e.count).bytes(e.buyer, kKeyBytes)
+                                                          .u32(e.cell).u16(e.cell_z).u8(e.stage).take()))
             return;
         s.unsent.erase(s.unsent.begin());
     }
 }
 
+constexpr refuse::Reason kAskUnanswered{"purchases.ask_unanswered", journal::Area::Sync, 0.0};
+
 void tick_ask() {
     State& s = st();
-    if (!s.ask || link::is_authority()) return;
+    if (link::is_authority()) return;
+    const bool unanswered = !s.ask && !s.known_log;   // asked, and no PurchaseLog came: its answer was lost
+    if (!s.ask && !unanswered) return;
+    if (unanswered && entry::in_trip()) return;   // the answer may be held by this process's own window (a join's): not lost
     const double now = qpc::seconds();
     if (now - s.asked_at < kAskEvery) return;
+    if (unanswered) {
+        if (s.asks == kAskMax)
+            refuse::say(kAskUnanswered, -1, "%u asks for the purchase log, no answer: no shared purchase reaches this player this session",
+                        s.asks);
+        if (s.asks >= kAskMax) {
+            s.asks = kAskMax + 1;   // said once
+            return;
+        }
+        NXLOG_I(kTag, "Co-op purchases: no purchase log from the authority %.0f s after the ask; asked again (%u of %u)",
+                now - s.asked_at, s.asks + 1, kAskMax);
+    }
     const uint64_t id = s.known_log ? s.known_log : marked_log();   // the log this player knows: only what it lacks is sent
     const uint32_t done = id ? applied(id) : 0;
     wire::Writer w(link::self());
@@ -464,6 +595,7 @@ void tick_ask() {
     if (!link::to_authority(wire::Type::PurchaseAsk, w.u32(done).take())) return;
     s.ask = false;
     s.asked_at = now;
+    ++s.asks;
 }
 
 }  // namespace
@@ -480,8 +612,7 @@ int on_offline_only(::Ctx* c) {
 }
 
 int on_shop_tile(::Ctx* c) {
-    constexpr uint8_t kMember = layout::kSessionOnline | layout::kSessionVisitor;
-    if ((session_bits() & kMember) != kMember) return 0;
+    if (!link::visiting()) return 0;
     c->x[0] = 1;
     return 1;   // the function returns x0
 }
@@ -496,12 +627,16 @@ int on_grant(::Ctx* c) {
     std::memcpy(e.buyer, member_key_bytes(), kKeyBytes);
     e.entry = static_cast<uint16_t>(entry);
     e.count = static_cast<uint16_t>(count);
-    s.unsent.push_back(e);
-    NXLOG_I(kTag, "Co-op purchases: bought shop entry %u x%u here; shared with the group", entry, count);
     // This process's own kit in a session: the game's grant places it in the host's world right after this entry if it has room next
     // to the player, so a written save is owed for it as for a replayed one (a save starts only at a later frame, after the grant).
+    // The buyer's place travels with it (the host's replay puts the kit next to it).
     const uint32_t item = entry_item(c, e.entry);
-    if (!member_in_session() && world::is_place_class(c, item, category(c, item))) {
+    const bool kit = world::is_place_class(c, item, category(c, item));
+    if (kit && world::buyer_cell(c, &e.cell, &e.cell_z)) e.stage = session::area_stage();
+    s.unsent.push_back(e);
+    NXLOG_I(kTag, "Co-op purchases: bought shop entry %u x%u here; shared with the group%s", entry, count,
+            e.stage ? journal::fmt(" (a kit, bought in area %u at cell %u,%u,%u)", e.stage, e.cell & 0xffff, e.cell >> 16, e.cell_z).c_str() : "");
+    if (!member_in_session() && kit) {
         const uint32_t n = savenow::owe();
         NXLOG_I(kTag, "Co-op purchases: shop entry %u is a kit the game places next to this player if it has room; the game save is owed "
                 "(change %u)", entry, n);
@@ -509,13 +644,26 @@ int on_grant(::Ctx* c) {
     return 0;
 }
 
+constexpr refuse::Reason kMessageDropped{"purchases.message_dropped", journal::Area::Sync, 10.0};
+
 void on_purchase_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     const uint16_t entry = r.u16(), count = r.u16();
-    uint8_t buyer[kKeyBytes];
-    r.bytes(buyer, kKeyBytes);
-    if (!r.ok() || !link::is_authority() || entry < 1 || entry > kEntryMax || count < 1 || count > kCountMax) return;
+    Entry e;
+    r.bytes(e.buyer, kKeyBytes);
+    e.cell = r.u32();
+    e.cell_z = r.u16();
+    e.stage = r.u8();
+    if (!r.ok() || !link::is_authority() || entry < 1 || entry > kEntryMax || count < 1 || count > kCountMax) {
+        refuse::say(kMessageDropped, origin, "a Purchase from node %u (entry %u x%u) is dropped: %s", origin, entry, count,
+                    !r.ok() ? "short body" : !link::is_authority() ? "this process is not the authority" : "entry or count out of range");
+        return;
+    }
+    e.entry = entry;
+    e.count = count;
     NXLOG_I(kTag, "Co-op purchases: node %u bought shop entry %u x%u", origin, entry, count);
-    append(buyer, entry, count);
+    // Its bought bit is set here when the purchase is given (kBought); leaf 0x9d3 reads it: the polled records that do run for it.
+    actor::credit(actor::Domain::Purchase, entry, actor::Cause{origin, actor::Why::Shared, entry, 0});
+    append(e);
 }
 
 void on_ask_message(::Ctx*, int from, uint8_t origin, wire::Reader& r) {
@@ -523,7 +671,10 @@ void on_ask_message(::Ctx*, int from, uint8_t origin, wire::Reader& r) {
     uint64_t id = 0;
     for (int i = 0; i < 8; ++i) id |= uint64_t{r.u8()} << (8 * i);
     const uint32_t done = r.u32();
-    if (!r.ok() || !link::is_authority()) return;
+    if (!r.ok() || !link::is_authority()) {
+        refuse::say(kMessageDropped, from, "a PurchaseAsk from node %d is dropped: %s", from, !r.ok() ? "short body" : "this process is not the authority");
+        return;
+    }
     load_log();
     size_t from_at = id == s.log_id ? std::min<size_t>(done, s.log.size()) : 0;
     if (from_at == s.log.size()) {   // nothing to send: the end is named, so the member knows the log
@@ -542,7 +693,11 @@ void on_log_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     for (int i = 0; i < 8; ++i) id |= uint64_t{r.u8()} << (8 * i);
     const uint32_t end = r.u32();
     const uint16_t n = r.u16();
-    if (!r.ok() || !id || link::is_authority()) return;
+    if (!r.ok() || !id || link::is_authority()) {
+        refuse::say(kMessageDropped, -1, "a PurchaseLog is dropped: %s", !r.ok() ? "short body" : !id ? "no log id" : "this process is the authority");
+        return;
+    }
+    s.asks = 0;
     if (id != s.known_log) {
         if (s.known_log) NXLOG_I(kTag, "Co-op purchases: the authority's purchase log is another one; this player starts at its first entry");
         s.known_log = id;
@@ -583,6 +738,7 @@ void on_session_change() {
     State& s = st();
     s.ask = true;
     s.asked_at = -1e9;
+    s.asks = 0;
     s.known_end = 0;
     s.pending.clear();
     s.retries.clear();

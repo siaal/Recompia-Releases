@@ -268,7 +268,8 @@ const SettingDef kTable[] = {
     {ROW("pad", "rumble", Bool), FLAG(pad.rumble), .doc = "Pass the game's rumble to the pad."},
     {ROW("pad", "rumble_scale", Real), REAL(pad.rumble_scale), .doc = "Rumble strength multiplier."},
     {ROW("pad", "controller", Int), WHOLE(pad.controller), .lo = 0, .hi = 8, .auto_word = "all", .auto_at = 0,
-     .doc = "The controller that plays: all (every connected pad), or one pad's player number, 1 = the first."},
+     .doc = "The controller that plays: all (every connected pad), or one pad's player number, 1 = the first.",
+     .scope = SettingScope::Pc},   // which pads this PC has, not the person's
 
     {ROW("timing", "tap_ms", Int), WHOLE(timing.tap_ms), .lo = 1, .hi = 5000, .doc = "A press shorter than this is a tap (ms)."},
     {ROW("timing", "hold_ms", Int), WHOLE(timing.hold_ms), .lo = 1, .hi = 5000, .doc = "A hold starts after this (ms)."},
@@ -425,13 +426,19 @@ const SettingDef kTable[] = {
 #undef ENUM
 #undef CUSTOM
 
-// The file's sections in the order they are written.
+// The file's sections in the order they are written, and whose each is. The player's: how the person plays (the owner's split,
+// PROFILES-PLAN 3.2), and the [quit] and [overlay] key and pad combos, which are bindings too. The PC's: what the screen, the GPU and
+// the speakers can do, the volume of this PC's sound ([audio] volume goes with its device) and the frame counter (a diagnostics display).
 constexpr SettingSection kSections[] = {
-    {"meta", SectionKind::Rows},    {"mouse", SectionKind::Rows},   {"tweaks", SectionKind::Rows},  {"pad", SectionKind::Rows},
-    {"padmap", SectionKind::PadMap}, {"timing", SectionKind::Rows}, {"display", SectionKind::Rows}, {"audio", SectionKind::Rows},
-    {"hdr", SectionKind::Rows},     {"upscale", SectionKind::Rows}, {"latency", SectionKind::Rows}, {"picture", SectionKind::Rows},
-    {"prompts", SectionKind::Rows}, {"fps", SectionKind::Rows},     {"quit", SectionKind::Rows},    {"overlay", SectionKind::Rows},
-    {"switch", SectionKind::Switch},
+    {"meta", SectionKind::Rows, SettingScope::File},       {"mouse", SectionKind::Rows, SettingScope::Player},
+    {"tweaks", SectionKind::Rows, SettingScope::Player},   {"pad", SectionKind::Rows, SettingScope::Player},
+    {"padmap", SectionKind::PadMap, SettingScope::Player}, {"timing", SectionKind::Rows, SettingScope::Player},
+    {"display", SectionKind::Rows, SettingScope::Pc},      {"audio", SectionKind::Rows, SettingScope::Pc},
+    {"hdr", SectionKind::Rows, SettingScope::Pc},          {"upscale", SectionKind::Rows, SettingScope::Pc},
+    {"latency", SectionKind::Rows, SettingScope::Pc},      {"picture", SectionKind::Rows, SettingScope::Pc},
+    {"prompts", SectionKind::Rows, SettingScope::Player},  {"fps", SectionKind::Rows, SettingScope::Pc},
+    {"quit", SectionKind::Rows, SettingScope::Player},     {"overlay", SectionKind::Rows, SettingScope::Player},
+    {"switch", SectionKind::Switch, SettingScope::Player},
 };
 constexpr const char* kRetiredSections[] = {"aim", "camera"};   // [aim] lock_mode free_lock_margin, [camera] gun_drives_view
 
@@ -482,6 +489,31 @@ bool retired_section(const std::string& lower_name) {
 }
 
 std::span<const SettingDef> settings_table() { return kTable; }
+
+SettingScope section_scope(const std::string& lower_name) {
+    if (lower_name.compare(0, 9, "bindings.") == 0) return SettingScope::Player;
+    const SettingSection* s = find_section(lower_name);
+    return s ? s->scope : SettingScope::Pc;
+}
+
+SettingScope setting_scope(const SettingDef& d) { return d.scope != SettingScope::Section ? d.scope : section_scope(d.section); }
+
+bool in_part(SettingScope scope, FilePart part) {
+    switch (part) {
+        case FilePart::Whole: return true;
+        case FilePart::Pc: return scope != SettingScope::Player;
+        case FilePart::Player: return scope == SettingScope::Player || scope == SettingScope::File;
+    }
+    return true;
+}
+
+const char* scope_word(SettingScope scope) {
+    switch (scope) {
+        case SettingScope::Player: return "player";
+        case SettingScope::File: return "file";
+        default: return "pc";
+    }
+}
 
 const char* setting_key(const SettingDef& d) { return d.key ? d.key : d.key_fn(); }
 
@@ -640,10 +672,18 @@ std::vector<setting_doc::Row> settings_doc_rows() {
             if (d.renamed_from) r.aliases.push_back(d.renamed_from);
             if (d.fallback) r.fallback = d.fallback;
             if (d.nxrt_key) r.nxrt_key = d.nxrt_key;
+            r.scope = scope_word(setting_scope(d));
             rows.push_back(r);
         }
     }
     return rows;
+}
+
+std::vector<setting_doc::SectionScope> settings_doc_section_scopes() {
+    std::vector<setting_doc::SectionScope> r;
+    for (const SettingSection& sec : kSections) r.push_back({sec.name, scope_word(sec.scope)});
+    r.push_back({"bindings.*", scope_word(section_scope("bindings."))});
+    return r;
 }
 
 }  // namespace nxrt::play

@@ -26,6 +26,7 @@ static bool snap_wanted(const DisplaySettings& d, const char** reason) {
     if (forced_off) { *reason = "fps_snap off"; return false; }
     // a phone's panel has no VRR either: auto snaps there too, so a cap is a whole number of refreshes (120 Hz: 30, 24, 20)
     if (!forced_on && !host_is_steam_deck() && !host_is_phone()) { *reason = "fps_snap auto, not a Steam Deck or a phone"; return false; }
+    if (!forced_on && platform::display_adaptive_refresh()) { *reason = "adaptive refresh display"; return false; }
     return true;
 }
 
@@ -60,8 +61,9 @@ void apply_frame_cap(const Settings& s) {
         const float hz = st.window ? platform::display_refresh_hz() : 0.f;
         cap = hz > 0 ? static_cast<double>(hz) : 0;
     }
-    // A fixed-refresh panel with vsync (what fps_snap decides, whatever the cap)
-    const float panel_hz = st.window ? platform::display_refresh_hz() : 0.f;
+    // A fixed-refresh panel with vsync (what fps_snap decides, whatever the cap). A phone's panel has several modes and takes the lowest one
+    // that shows the cap evenly (the vote below): that is the rate the cap snaps to (60 / 90 Hz: 20 at 60 Hz, not 18 at 90).
+    const float panel_hz = st.window ? platform::refresh_rate_for(cap) : 0.f;
     const char* why_not_fixed = "";
     const bool fixed = panel_hz > 0 && snap_wanted(s.display, &why_not_fixed);
     {   // there the limiter keeps frames on the display's refresh grid; [latency] grid = false: every pace stays on its free schedule.
@@ -98,8 +100,10 @@ void apply_frame_cap(const Settings& s) {
         double snapped = cap;
         const char* reason = "";
         const int k = frame_snap_k(s.display, cap, hz, &snapped, &reason);
-        // k < 2 on a fixed panel: the cap is the refresh rate, above it, or within the snap's 0.5 % under it
-        const bool display_paces = fixed && fifo_pace && k < 2;
+        // k < 2 on a fixed panel: the cap is the refresh rate, above it, or within the snap's 0.5 % under it. Only the panel's top mode
+        // is left to vsync: below it the phone may still raise the mode over the vote (touch boost, vendor policy), so the limiter keeps
+        // the cap (60 on a 60 / 120 Hz panel)
+        const bool display_paces = fixed && fifo_pace && k < 2 && hz >= platform::display_refresh_hz() * 0.99f;
         log_frame_cap(req, snapped, hz, k, display_paces ? "at the refresh rate: vsync alone paces, the limiter does not wait" : reason);
         if (k >= 2) cap = snapped;      // hz / k: the limiter period is exactly k refresh intervals
         else if (display_paces) cap = 0;
@@ -108,6 +112,9 @@ void apply_frame_cap(const Settings& s) {
         log_frame_cap(cap, cap, 0.f, 0, "vsync off");
     }
     st.limiter.set_target_fps(cap);
+    // The panel's rate follows the game's: the cap the limiter keeps (snapped or not), else the panel's top rate (uncapped, auto, at the
+    // refresh rate). A phone then runs its panel at the lowest mode the rate divides (30 fps: 60 Hz, 24 or 40 fps: 120 Hz).
+    if (st.window) platform::set_frame_rate(cap > 0 && (panel_hz <= 0 || cap < panel_hz * 0.99) ? static_cast<float>(cap) : panel_hz);
     // Reflex / Anti-Lag pace to the same cap (remembered for a renderer that is created later), the game's ceiling included (set_max_fps)
     extras::lowlat_note_cap(st.limiter.effective_fps());
 }

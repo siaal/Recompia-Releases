@@ -422,11 +422,39 @@ FrameSnap snap_frame_cap(double cap, double hz) {
     FrameSnap r;
     r.cap = cap;
     if (!(hz > 0) || !(cap > 0) || cap >= hz) return r;
-    const int k = static_cast<int>(std::ceil(hz / (cap * 1.005)));
+    const int k = static_cast<int>(std::ceil(hz / (cap * (1 + kRefreshTolerance))));
     if (k < 2) return r;
     r.k = k;
     r.cap = hz / k;
     return r;
 }
+
+std::vector<int> phone_frame_limits(const std::vector<float>& rates, bool arr, int saved, int* uneven) {
+    std::vector<int> l = even_frame_limits(rates, arr);
+    const bool extra = saved > 0 && !std::binary_search(l.begin(), l.end(), saved);
+    if (extra) l.insert(std::upper_bound(l.begin(), l.end(), saved), saved);
+    *uneven = extra && !arr ? saved : 0;
+    return l;
+}
+
+// The test vectors of the app's SettingsModel.selfCheck, kept identical so the two lists cannot drift
+#if defined(__cpp_lib_constexpr_vector)
+static_assert(even_frame_limits({60.f}) == std::vector<int>{20, 30, 60});
+static_assert(even_frame_limits({59.94f}) == std::vector<int>{20, 30, 60});
+static_assert(even_frame_limits({60.f, 90.f}) == std::vector<int>{20, 30, 45, 60, 90});
+static_assert(even_frame_limits({60.f, 120.f}) == std::vector<int>{20, 24, 30, 40, 60, 120});
+static_assert(even_frame_limits({60.f, 90.f, 120.f}) == std::vector<int>{20, 24, 30, 40, 45, 60, 90, 120});
+static_assert(even_frame_limits({}).empty());
+static_assert(even_frame_limits({60.f, 120.f}, true) == std::vector<int>{20, 25, 30, 35, 40, 45, 50, 55, 60, 120});
+// a foldable's real mode set (its 10 Hz mode is below every limit)
+static_assert(even_frame_limits({10.f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80.f, 96.00001f, 120.00001f}) ==
+              std::vector<int>{20, 24, 30, 32, 40, 48, 60, 80, 96, 120});
+static_assert(refresh_rate_for(24, {10.f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80.f, 96.00001f, 120.00001f}) == 24.000002f &&
+              refresh_rate_for(20, {10.f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80.f, 96.00001f, 120.00001f}) == 60.000004f &&
+              refresh_rate_for(32, {10.f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80.f, 96.00001f, 120.00001f}) == 96.00001f &&
+              refresh_rate_for(40, {10.f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80.f, 96.00001f, 120.00001f}) == 80.f);
+static_assert(refresh_rate_for(45, {60.f, 90.f}) == 90.f && refresh_rate_for(30, {60.f, 90.f}) == 60.f && refresh_rate_for(24, {60.f, 120.f}) == 120.f &&
+              refresh_rate_for(0, {60.f, 90.f}) == 90.f && refresh_rate_for(30, {60.f, 120.f}, true) == 120.f);
+#endif
 
 }  // namespace nxrt

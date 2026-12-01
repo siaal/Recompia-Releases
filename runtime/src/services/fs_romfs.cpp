@@ -73,29 +73,16 @@ uint64_t bucket_count(uint64_t n) {
     return c;
 }
 
-bool to_utf8(const std::wstring& w, std::string& out) {
-    out.clear();
-    if (w.empty()) return true;
-    const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return false;
-    out.resize(static_cast<size_t>(n));
-    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr) == n;
-}
+// Host paths stay std::filesystem::path in their native form (wide on Windows, bytes on Linux and macOS) and never go through
+// wchar_t on POSIX: libstdc++ converts path <-> wstring with the "C" locale's codecvt, which throws on any non-ASCII byte, so a
+// valid UTF-8 game folder ("Pokémon ...") aborted the native Linux build at start with an uncaught filesystem_error.
 
-bool to_wide(const std::string& s, std::wstring& out) {
-    out.clear();
-    if (s.empty()) return false;
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return false;
-    out.resize(static_cast<size_t>(n));
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), out.data(), n) == n;
-}
-
-// The wide form of a host path. False when it has none: on Linux and macOS a name is bytes, and path::wstring() throws on one that is
-// not UTF-8 (a folder made under another encoding, a copy from a drive that kept the old bytes). Windows names are wide already.
-bool wide_of(const std::filesystem::path& p, std::wstring& out) {
+// The UTF-8 form of a host path or name. False only on Windows, for a name that is not valid UTF-16 (a lone surrogate); on POSIX
+// u8string() returns the bytes as they are.
+bool utf8_of(const std::filesystem::path& p, std::string& out) {
     try {
-        out = p.wstring();
+        const std::u8string u = p.u8string();
+        out.assign(u.begin(), u.end());
         return true;
     } catch (const std::exception&) {
         out.clear();
@@ -103,16 +90,28 @@ bool wide_of(const std::filesystem::path& p, std::wstring& out) {
     }
 }
 
-// Host paths that may exceed MAX_PATH get the extended-length prefix. The input must already use backslashes.
-std::wstring long_path(std::wstring p) {
+// The host path of a UTF-8 string. False for an empty one, or on Windows one that is not valid UTF-8.
+bool path_of(const std::string& s, std::filesystem::path& out) {
+    if (s.empty()) return false;
+    try {
+        out = std::filesystem::path(std::u8string(s.begin(), s.end()));
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Host paths that may exceed MAX_PATH get the extended-length prefix.
+std::filesystem::path long_path(const std::filesystem::path& in) {
 #if defined(_WIN32)
+    std::wstring p = in.native();
     std::replace(p.begin(), p.end(), L'/', L'\\');
     if (p.size() < kLongPath || p.compare(0, 4, L"\\\\?\\") == 0) return p;
     if (p.compare(0, 2, L"\\\\") == 0) return L"\\\\?\\UNC\\" + p.substr(2);
     return L"\\\\?\\" + p;
 #else
     // POSIX has no MAX_PATH and no extended-length prefix; '\' is an ordinary character there, so the path is used as is.
-    return p;
+    return in;
 #endif
 }
 
@@ -120,7 +119,7 @@ std::wstring long_path(std::wstring p) {
 struct Node {
     std::string name;            // UTF-8; empty for the root
     std::string path;            // image path: "" for the root, "/a/b" otherwise
-    std::wstring host;           // host path to open
+    std::filesystem::path host;  // host path to open
     bool is_dir = false;
     uint64_t size = 0;           // files only
     uint64_t src = 0;            // files: offset of the data in the host file (0, or the extent in a .nup)
@@ -140,7 +139,7 @@ std::string shown(const Node& n) { return n.path.empty() ? std::string("/") : n.
 // Fills dir.kids from the host folder dir.host, recursively. False with msg set at the first entry that cannot be described.
 bool scan(Node& dir, std::string& msg) {
     std::error_code ec;
-    std::filesystem::directory_iterator it(std::filesystem::path(dir.host), ec);
+    std::filesystem::directory_iterator it(dir.host, ec);
     if (ec) {
         msg = "cannot read folder " + shown(dir);
         return false;
@@ -154,12 +153,11 @@ bool scan(Node& dir, std::string& msg) {
         if (it == end) break;
         const std::filesystem::directory_entry& e = *it;
         std::string name;
-        std::wstring wname, whost;
-        if (!wide_of(e.path().filename(), wname) || !wide_of(e.path(), whost)) {
-            msg = "a name in the folder " + shown(dir) + " is not valid UTF-8 (rename it, or copy the game files again)";
+        if (!utf8_of(e.path().filename(), name)) {
+            msg = "a name in the folder " + shown(dir) + " is not valid Unicode (rename it, or copy the game files again)";
             return false;
         }
-        if (!to_utf8(wname, name) || name.empty() || name.size() > kMaxName) {
+        if (name.empty() || name.size() > kMaxName) {
             msg = "name cannot be stored in a RomFS (1 to 255 bytes of UTF-8): " + shown(dir) + "/" + name;
             return false;
         }
@@ -170,7 +168,7 @@ bool scan(Node& dir, std::string& msg) {
             msg = "path too long for a RomFS (0x300 bytes): " + k.path;
             return false;
         }
-        k.host = long_path(std::move(whost));
+        k.host = long_path(e.path());
         std::error_code sec;
         const std::filesystem::file_status st = e.symlink_status(sec);
         if (sec) {
@@ -269,7 +267,7 @@ struct Segment {
 };
 
 struct FileRec {
-    std::wstring host;
+    std::filesystem::path host;
     uint64_t size = 0;
     uint64_t image_off = 0;
     uint64_t src = 0;            // offset of the data in the host file
@@ -291,25 +289,20 @@ struct Layout {
 // Scans a host folder (or a .nup's RomFS) into root. False with *err set.
 bool scan_root(const std::string& host_dir, Node& root, std::string* err) {
     std::string msg;
-    std::wstring wdir;
+    std::filesystem::path dir;
     const bool packaged = nup::is_nup(host_dir);
-    if (!to_wide(host_dir, wdir)) {
+    if (!path_of(host_dir, dir)) {
         if (err) *err = "host folder name is empty or not valid UTF-8";
         return false;
     }
     std::error_code ec;
-    const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(wdir), ec);
+    const std::filesystem::path abs = std::filesystem::absolute(dir, ec);
     if (ec || (!packaged && !std::filesystem::is_directory(abs, ec))) {
         if (err) *err = "not a folder: " + host_dir;
         return false;
     }
-    std::wstring wabs;
-    if (!wide_of(abs, wabs)) {
-        if (err) *err = "the full path of " + host_dir + " is not valid UTF-8 (move the game folder to a path with plain characters)";
-        return false;
-    }
     root.is_dir = true;
-    root.host = long_path(std::move(wabs));
+    root.host = long_path(abs);
     if (!(packaged ? scan_nup(host_dir, root, msg) : scan(root, msg))) {
         if (err) *err = msg;
         return false;

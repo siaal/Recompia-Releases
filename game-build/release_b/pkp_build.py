@@ -811,6 +811,9 @@ def lift(runner, exefs, gen, jobs, extra_sites, skip=()):
         cmd = [sys.executable, '-I', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
 
         def on_line(line, at=at, shards=shards, said=said):
+            if line.startswith('stall: '):   # the lifter's pass waits on a task (driver._results): into setup.log
+                print('%s %s' % (name, line), flush=True)
+                return
             if not line.startswith('@lift '):
                 return
             _, done, whole, text = (line.split(' ', 3) + ['', '', ''])[:4]
@@ -818,6 +821,14 @@ def lift(runner, exefs, gen, jobs, extra_sites, skip=()):
                 progress('lift', int((at + shards * int(done) / int(whole)) * 1000), total * 1000, said + ', ' + text)
 
         rc, tail = runner.run(cmd, cwd=RECOMP, on_line=on_line)
+        if rc != 0 and 'LiftStalled' in tail:
+            raise Fail('Translating %s stopped: part of it did not finish for 20 minutes, so it was ended. Try again: it '
+                       'continues where it stopped. If it stops again, send setup.log (its "stall:" lines say where).\n%s'
+                       % (name, tail))
+        if rc != 0 and 'BrokenProcessPool' in tail:
+            raise Fail('Translating %s stopped: one of its worker processes ended abruptly (out of memory, or a crash of an '
+                       'unstable CPU: Intel 13th/14th generation CPUs need the BIOS with Intel\'s microcode fix). Try again: '
+                       'it continues where it stopped.\n%s' % (name, tail))
         if rc != 0:
             raise Fail('Translating %s failed (exit %d):\n%s' % (name, rc, tail))
         if TARGET:                           # Android: vector registers in locals, FCMP readers from operands (recomp/native)

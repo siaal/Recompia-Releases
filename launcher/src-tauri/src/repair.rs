@@ -3,14 +3,22 @@
 //! versions left behind. Every action is planned first (what exactly would change), the small text files it changes are copied to
 //! `reset-backup/<date-time>/` before anything is touched, and `undo` puts them back.
 //!
-//! What it never touches, whatever the action: the saves, the profile list, the shader cache, the game build, the dump, the update's own
-//! folder. Paths come only from the fixed lists below or from the install folder's own file names, never from the caller.
+//! What it never touches, whatever the action: the saves, the profile list, the shader cache, the game build, the dump, the update's
+//! own folder. Of the profiles' folders only the active player's own settings, the same as the action resets in the shared files:
+//! player.ini with the game settings, controls.ini with the controls, the launcher values of profile.json (config.rs PLAYER_FIELDS)
+//! with the launcher preferences; with the same backup and undo. Paths come only from the fixed lists below, the install folder's own
+//! file names and the profile store's layout (profile_store.rs), never from the caller.
 
 use crate::ini::Ini;
+use crate::profile_store::{self as store, CONTROLS, PLAYER_INI, RECORD};
 use crate::settings::{write_atomic, CONTROLS_INI, PKP_INI};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[path = "repair_places.rs"]
+mod places;
+use places::{Entry, Manifest, Places, Root};
 
 pub const BACKUP_DIR: &str = "reset-backup";
 const MANIFEST: &str = "manifest.json";
@@ -67,22 +75,7 @@ const VERSIONED: [&str; 10] = [
     "Recompia.exe", "Recompia.AppImage", "Recompia", "PokopiaLauncher.exe", "PokopiaLauncher.AppImage",
 ];
 /// Never a target of any action (a unit test checks that no plan names one).
-pub const PROTECTED: [&str; 14] = ["save", "save-backups", "rollback-backups", "profiles.json", "shader_cache", "build", "nup_dump", ".update", "tools", "pkp.exe", "pkp", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib"];
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Root {
-    Game,
-    Config,
-}
-
-impl Root {
-    fn name(self) -> &'static str {
-        match self {
-            Root::Game => "game",
-            Root::Config => "config",
-        }
-    }
-}
+pub const PROTECTED: [&str; 15] = ["save", "save-backups", "rollback-backups", "profiles.json", "profiles", "shader_cache", "build", "nup_dump", ".update", "tools", "pkp.exe", "pkp", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib"];
 
 /// One file the plan changes. `text` None removes it, Some rewrites it.
 struct Step {
@@ -126,33 +119,18 @@ pub struct BackupInfo {
     pub files: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    root: String,
-    rel: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Manifest {
-    entries: Vec<Entry>,
-}
-
 /// A plain file name: no folder, no `..`, not empty.
 fn safe_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains('\0')
 }
 
-fn base_path(root: Root, game: &Path, cfg: &Path) -> PathBuf {
-    match root {
-        Root::Game => game.to_path_buf(),
-        Root::Config => cfg.to_path_buf(),
-    }
-}
-
-/// Which pkp.ini values survive a reset: the places the launcher put (the game files and shader folders), the profile's identity and the
-/// Link Play uid. Everything else is a tuning choice and goes back to the runtime's default by being absent.
+/// Which pkp.ini values survive a reset: the places the launcher put (the game files and shader folders), the profile's identity, the
+/// Link Play uid and the names of the profile's own files (profiles.rs apply_active). Everything else is a tuning choice and goes back to
+/// the runtime's default by being absent.
 fn keep_key(key: &str) -> bool {
-    key.starts_with("fs.") || key.starts_with("account.") || matches!(key, "net.uid" | "nvn.shader_cache" | "nvn.dump_missing")
+    key.starts_with("fs.")
+        || key.starts_with("account.")
+        || matches!(key, "net.uid" | "nvn.shader_cache" | "nvn.dump_missing" | "play.player_controls" | "play.player_ini")
 }
 
 pub fn reset_ini_text(old: &str) -> String {
@@ -206,7 +184,19 @@ fn size_of(path: &Path) -> u64 {
     fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-fn steps(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[String]>) -> Result<Vec<Step>, String> {
+/// An ini reset of the file at `path` (pkp.ini, or the player's player.ini) for `partial` (empty: the full reset), when it changes it.
+fn ini_step(root: Root, path: &Path, rel: &str, partial: &[String]) -> Option<Step> {
+    let bytes = fs::read(path).ok()?;
+    let old = String::from_utf8_lossy(&bytes).into_owned();
+    let text = if partial.is_empty() { reset_ini_text(&old) } else { reset_ini_groups(&old, partial) };
+    // the full reset keeps its old test (any rewrite counts); a partial one counts only when a picked key is really there
+    let changed = if partial.is_empty() { text != old } else { Ini::parse(&text).all() != Ini::parse(&old).all() };
+    changed.then(|| Step { action: "game_settings", root, rel: rel.into(), text: Some(text), backup: true, bytes: bytes.len() as u64, groups: partial.to_vec() })
+}
+
+fn steps(places: &Places, actions: &[String], groups: Option<&[String]>) -> Result<Vec<Step>, String> {
+    let (game, cfg) = (places.game, places.cfg);
+    let player = places.player.is_some().then(|| places.base(Root::Profile));
     for a in actions {
         if !ACTIONS.contains(&a.as_str()) {
             return Err(format!("Unknown repair action '{}'.", a));
@@ -223,21 +213,17 @@ fn steps(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[String]>)
     let want = |name: &str| actions.iter().any(|a| a == name);
     let mut out: Vec<Step> = Vec::new();
     if want("game_settings") {
-        let path = game.join(PKP_INI);
-        if let Ok(bytes) = fs::read(&path) {
-            let old = String::from_utf8_lossy(&bytes).into_owned();
-            let text = if partial.is_empty() { reset_ini_text(&old) } else { reset_ini_groups(&old, &partial) };
-            // the full reset keeps its old test (any rewrite counts); a partial one counts only when a picked key is really there
-            let changed = if partial.is_empty() { text != old } else { Ini::parse(&text).all() != Ini::parse(&old).all() };
-            if changed {
-                out.push(Step { action: "game_settings", root: Root::Game, rel: PKP_INI.into(), text: Some(text), backup: true, bytes: bytes.len() as u64, groups: partial.clone() });
-            }
-        }
+        out.extend(ini_step(Root::Game, &game.join(PKP_INI), PKP_INI, &partial));
+        // the player's [pkp] keys (the game reads them from there alone)
+        out.extend(player.as_ref().and_then(|p| ini_step(Root::Profile, &p.join(PLAYER_INI), PLAYER_INI, &partial)));
     }
     if want("controls") {
-        let path = game.join(CONTROLS_INI);
-        if path.is_file() {
-            out.push(Step { action: "controls", root: Root::Game, rel: CONTROLS_INI.into(), text: None, backup: true, bytes: size_of(&path), groups: Vec::new() });
+        let shared = (Root::Game, game.join(CONTROLS_INI), CONTROLS_INI);
+        let mine = player.as_ref().map(|p| (Root::Profile, p.join(CONTROLS), CONTROLS));
+        for (root, path, rel) in std::iter::once(shared).chain(mine) {
+            if path.is_file() {
+                out.push(Step { action: "controls", root, rel: rel.into(), text: None, backup: true, bytes: size_of(&path), groups: Vec::new() });
+            }
         }
     }
     if want("launcher_prefs") {
@@ -247,6 +233,15 @@ fn steps(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[String]>)
             let text = reset_launcher_text(&old);
             if text != old {
                 out.push(Step { action: "launcher_prefs", root: Root::Config, rel: LAUNCHER_JSON.into(), text: Some(text), backup: true, bytes: bytes.len() as u64, groups: Vec::new() });
+            }
+        }
+        // the player's own launcher values go back to the defaults too
+        if let (Some(id), Some(p)) = (&places.player, &player) {
+            let defaults = crate::config::player_part(&crate::config::Config::default());
+            if let (Ok(bytes), Some(text)) = (fs::read(p.join(RECORD)), store::record_text_with_launcher(game, id, defaults)) {
+                if text != String::from_utf8_lossy(&bytes) {
+                    out.push(Step { action: "launcher_prefs", root: Root::Profile, rel: RECORD.into(), text: Some(text), backup: true, bytes: bytes.len() as u64, groups: Vec::new() });
+                }
             }
         }
     }
@@ -287,11 +282,12 @@ pub fn plan(game: &Path, cfg: &Path, actions: &[String]) -> Result<Plan, String>
 
 /// `groups`: which game settings groups to reset when "game_settings" is picked; None is all of them.
 pub fn plan_with(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[String]>) -> Result<Plan, String> {
-    let changes = steps(game, cfg, actions, groups)?
+    let places = Places::active(game, cfg);
+    let changes = steps(&places, actions, groups)?
         .into_iter()
         .map(|s| Change {
             action: s.action.into(),
-            file: s.rel,
+            file: places.shown(s.root, &s.rel),
             what: if s.text.is_some() { "reset" } else { "remove" }.into(),
             bytes: s.bytes,
             backup: s.backup,
@@ -317,7 +313,11 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
 pub fn last_backup(game: &Path) -> Option<BackupInfo> {
     let name = backups(game).pop()?;
     let manifest = read_manifest(&game.join(BACKUP_DIR).join(&name)).ok()?;
-    Some(BackupInfo { name, files: manifest.entries.into_iter().map(|e| e.rel).collect() })
+    let shown = |e: Entry| match (e.root.as_str(), &manifest.player) {
+        ("profile", Some(id)) => store::rel(id, &e.rel),
+        _ => e.rel,
+    };
+    Some(BackupInfo { name, files: manifest.entries.into_iter().map(shown).collect() })
 }
 
 fn stamp(game: &Path) -> String {
@@ -358,7 +358,8 @@ pub fn apply(game: &Path, cfg: &Path, actions: &[String]) -> Result<Report, Stri
 }
 
 pub fn apply_with(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[String]>) -> Result<Report, String> {
-    let steps = steps(game, cfg, actions, groups)?;
+    let places = Places::active(game, cfg);
+    let steps = steps(&places, actions, groups)?;
     if steps.is_empty() {
         return Ok(Report { done: vec!["Nothing needed changing.".into()], backup: None });
     }
@@ -370,14 +371,16 @@ pub fn apply_with(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[
         let dir = game.join(BACKUP_DIR).join(&name);
         let result = (|| -> Result<(), String> {
             for s in &kept {
-                let from = base_path(s.root, game, cfg).join(&s.rel);
+                let from = places.base(s.root).join(&s.rel);
                 let to = dir.join(s.root.name()).join(&s.rel);
                 copy_into(&from, &to)?;
                 if size_of(&from) != size_of(&to) {
                     return Err(format!("The backup copy of {} is not complete.", s.rel));
                 }
             }
-            let manifest = Manifest { entries: kept.iter().map(|s| Entry { root: s.root.name().into(), rel: s.rel.clone() }).collect() };
+            let entries = kept.iter().map(|s| Entry { root: s.root.name().into(), rel: s.rel.clone() }).collect();
+            let player = kept.iter().any(|s| s.root == Root::Profile).then(|| places.player.clone()).flatten();
+            let manifest = Manifest { entries, player };
             let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
             write_atomic(&dir.join(MANIFEST), &text)
         })();
@@ -390,7 +393,7 @@ pub fn apply_with(game: &Path, cfg: &Path, actions: &[String], groups: Option<&[
     // 2. the changes
     let mut done = Vec::new();
     for s in &steps {
-        let path = base_path(s.root, game, cfg).join(&s.rel);
+        let path = places.base(s.root).join(&s.rel);
         let result = match &s.text {
             Some(text) => write_atomic(&path, text),
             None => fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {}", path.display(), e)),
@@ -414,18 +417,18 @@ pub fn undo(game: &Path, cfg: &Path) -> Result<Report, String> {
     let name = backups(game).pop().ok_or("There is nothing to undo.")?;
     let dir = game.join(BACKUP_DIR).join(&name);
     let manifest = read_manifest(&dir)?;
+    // the player the backup was made for, not whoever is active now
+    let places = Places::of_backup(game, cfg, manifest.player.as_deref());
     let mut done = Vec::new();
     for e in &manifest.entries {
-        let root = match e.root.as_str() {
-            "game" => Root::Game,
-            "config" => Root::Config,
-            other => return Err(format!("The backup lists an unknown place '{}'.", other)),
+        let Some(root) = Root::of(&e.root, places.player.is_some()) else {
+            return Err(format!("The backup lists an unknown place '{}'.", e.root));
         };
         if !safe_name(&e.rel) || PROTECTED.contains(&e.rel.as_str()) {
             return Err(format!("The backup lists a file that is not allowed: {}.", e.rel));
         }
-        copy_into(&dir.join(root.name()).join(&e.rel), &base_path(root, game, cfg).join(&e.rel))?;
-        done.push(format!("{} restored", e.rel));
+        copy_into(&dir.join(root.name()).join(&e.rel), &places.base(root).join(&e.rel))?;
+        done.push(format!("{} restored", places.shown(root, &e.rel)));
     }
     let _ = fs::remove_dir_all(&dir);
     Ok(Report { done, backup: None })
@@ -460,7 +463,7 @@ mod tests {
             fs::write(game.join(f), f.as_bytes()).unwrap();
         }
         fs::write(game.join("profiles.json"), "{\"active\":\"default\"}").unwrap();
-        for d in ["save", "shader_cache", "build", "nup_dump", ".update", "tools"] {
+        for d in ["save", "profiles", "shader_cache", "build", "nup_dump", ".update", "tools"] {
             fs::create_dir_all(game.join(d).join("inner")).unwrap();
             fs::write(game.join(d).join("inner").join("data.bin"), d.as_bytes()).unwrap();
         }
@@ -497,6 +500,16 @@ mod tests {
         for (k, v) in [("fs.exefs", "/g/exefs"), ("fs.romfs", "/g/romfs"), ("fs.save_dir", "save"), ("net.uid", "aaaa"), ("account.nickname", "Koi"), ("account.uid", "bbbb"), ("nvn.shader_cache", "shader_cache/spirv"), ("nvn.dump_missing", "shader_cache/missing")] {
             assert_eq!(ini.get(k.split('.').next().unwrap(), k.split('.').nth(1).unwrap()).as_deref(), Some(v), "{}", k);
         }
+        // the profile's own files stay named through a reset of every group, gameplay ([play]) included
+        let named = reset_ini_text("[play]
+player_controls = profiles/p1/controls.ini
+player_ini = profiles/p1/player.ini
+mouse = 1
+");
+        let named = Ini::parse(&named);
+        assert_eq!(named.get("play", "player_controls").as_deref(), Some("profiles/p1/controls.ini"));
+        assert_eq!(named.get("play", "player_ini").as_deref(), Some("profiles/p1/player.ini"));
+        assert_eq!(named.get("play", "mouse"), None);
         for (s, k) in [("nvn", "pool_mirror"), ("nvn", "tex_write_watch"), ("net", "server"), ("time", "clock_offset"), ("time", "event_preset"), ("pkp", "jump_momentum")] {
             assert_eq!(ini.get(s, k), None, "{}.{}", s, k);
         }
@@ -550,7 +563,7 @@ mod tests {
     #[test]
     fn apply_changes_only_its_files_and_leaves_everything_protected_untouched() {
         let (game, cfg) = install();
-        let guarded = ["save", "shader_cache", "build", "nup_dump", ".update", "tools"];
+        let guarded = ["save", "profiles", "shader_cache", "build", "nup_dump", ".update", "tools"];
         let before: Vec<_> = guarded.iter().map(|d| snapshot(&game.join(d))).collect();
         let profiles = fs::read(game.join("profiles.json")).unwrap();
         let report = apply(&game, &cfg, &all("")).unwrap();

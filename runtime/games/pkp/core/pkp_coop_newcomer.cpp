@@ -36,6 +36,7 @@
 // The game's own forward runs 0x3b9b40 on the host a second time (in either order); with w2 = 1 that run skips 0x1be640, and the
 // rest of it sets state and once-bits (0x5d1620 returns when the bit is set already).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -48,6 +49,7 @@ namespace nxrt::games::pkp::coop::newcomer {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kSkipped{"newcomer.skipped", journal::Area::Service, 30.0};
 constexpr uint64_t kComponentOf = 0x333f10;   // (&u16 handle) -> the creature's component, or main + kNoComponent
 constexpr uint64_t kNoComponent = 0x3567db0;
 constexpr uint64_t kHasParents = 0x285100;    // (comp) -> bit 0: its record (as this process selects it) has a parents user id
@@ -72,13 +74,26 @@ uint8_t stage() {
 
 int on_befriend(::Ctx* c) {
     // Midhook 0x48235c in 0x481e2c, on its `bl 0x3b9674`: x0 = the creature's component (or the stand-in), x1 = &own user id.
-    if (!quests::member_rules() || stage() == layout::kStageCloudIsland) return 0;
+    if (!quests::member_rules()) return 0;
+    if (stage() == layout::kStageCloudIsland) {
+        refuse::say(kSkipped, -1, "a first-talk end is not sent: Cloud Island");
+        return 0;
+    }
     const uint64_t comp = c->x[0];
-    if (comp == base() + kNoComponent || !guest::ok(comp, kCompChara + 4)) return 0;
+    if (comp == base() + kNoComponent || !guest::ok(comp, kCompChara + 4)) {
+        refuse::say(kSkipped, -1, "a first-talk end is not sent: no creature component (0x%llx)", static_cast<unsigned long long>(comp));
+        return 0;
+    }
     const uint32_t chara = guest::rd<uint32_t>(comp + kCompChara);
-    if (chara >= layout::kFriendCount) return 0;
-    if (guest::call(c, base() + kHasParents, comp) & 1) return 0;   // befriended already: 0x3b9674 takes its other path
-    if (!talk::talking()) {   // an event this player did not start by a talk: kept out, as pkp_coop_friendship.cpp keeps its gain
+    if (chara >= layout::kFriendCount) {
+        refuse::say(kSkipped, -1, "a first-talk end is not sent: chara %u is out of range", chara);
+        return 0;
+    }
+    if (guest::call(c, base() + kHasParents, comp) & 1) {   // befriended already: 0x3b9674 takes its other path
+        refuse::say(kSkipped, -1, "a first-talk end of chara %u is not sent: it is befriended already", chara);
+        return 0;
+    }
+    if (!talk::talking()) {   // an event this player did not start by a talk: kept out (pkp_coop_friendship.cpp sends that step's gain: its table gate limits it; this befriend has no such gate)
         NXLOG_I(kTag, "Co-op newcomer: chara %u's first-talk end ran here, but this player holds no talk: not sent", chara);
         return 0;
     }

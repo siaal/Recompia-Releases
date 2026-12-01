@@ -10,6 +10,7 @@ mod cloud_account;
 mod cloud_passkey;
 mod cloud_signin;
 mod cli;
+mod cli_progress;
 mod config;
 mod coop;
 mod coop_cmds;
@@ -40,6 +41,8 @@ mod lan;
 mod logbundle;
 mod logbundle_cmds;
 mod managed;
+#[cfg(test)]
+mod migration_tests;
 mod modtopia_ffi;
 mod mods;
 mod mods_additions;
@@ -59,12 +62,15 @@ mod pad;
 mod open;
 mod paths;
 mod play;
+mod play_run;
 mod play_time;
+mod player_settings;
 mod presence;
 mod proc_tree;
 mod preflight;
 mod prompts;
 mod profile_cmds;
+mod profile_store;
 mod profiles;
 mod public_ip;
 mod readiness;
@@ -86,12 +92,16 @@ mod saves;
 mod settings;
 mod settings_cmds;
 mod setup_job;
+mod setup_run;
 mod setuplog;
 mod shader_archive;
 mod shaders;
 mod steam;
+mod steam_account;
 mod steam_cmds;
 mod steam_dirs;
+mod steam_entry;
+mod steam_profiles;
 mod steam_vdf;
 mod states;
 mod storage;
@@ -120,12 +130,15 @@ use states::States;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--host") {
-        std::process::exit(cli::run_headless(&args));
+    if let Some(code) = cli::dispatch(&args) {
+        std::process::exit(code);
     }
-    // no `--play` mode any more: old Steam/Sunshine shortcuts still pass it (alone or with `--game <dir>`) and just get the window,
-    // which checks for updates first; Tauri's builder ignores arguments it does not know
     readiness::UPDATED.store(args.iter().any(|a| a == "--updated"), Ordering::SeqCst);
+    // --profile (Steam's per-profile shortcuts) is selected before the page loads; a refusal is shown on the page
+    if let Err(why) = cli::select_window_profile(&args) {
+        eprintln!("--profile: {why}");
+        readiness::refuse_start_profile(why);
+    }
     // WebKitGTK's DMA-BUF renderer leaves the window blank or kills it ("Error 71 (Protocol error)") on NVIDIA's driver
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && std::path::Path::new("/sys/module/nvidia").exists() {
@@ -142,9 +155,7 @@ fn main() {
             None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
         })
         .setup(|app| {
-            if let Ok(dir) = app.path().app_local_data_dir() {
-                themes::init(dir.join("themes"));
-            }
+            themes::init_default();
             if let Some(window) = app.get_webview_window("main") {
                 // a failed screen query only means the window keeps its default size: it must never stop the launcher from starting
                 let _ = window::fit_window(&window, load_config(app.handle()).window);
@@ -168,6 +179,9 @@ fn main() {
                     branding::on_start(&load_config(&handle));
                 });
             }
+            // a co-op save on this PC's own relay: the relay runs while the launcher is open, whoever in the group starts first (#1071)
+            let handle = app.handle().clone();
+            std::thread::spawn(move || coop_cmds::start_own_relays(&handle));
             // controllers read natively, for a webview without the Gamepad API (pad.rs)
             pad::start(app.handle().clone());
             #[cfg(debug_assertions)]
@@ -229,6 +243,8 @@ fn main() {
             profile_cmds::profile_select,
             coop_cmds::coop_list,
             coop_cmds::coop_create,
+            coop_cmds::coop_set_relay,
+            coop_cmds::coop_relay_state,
             coop_cmds::coop_create_split,
             coop_cmds::coop_add_member,
             coop_cmds::coop_remove_member,

@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
         const std::string path = args[++i];
         bool ok = true;
         if (opt == "--schema") {
-            ok = put_file(path, doc::schema_json("controls.ini", controls));
+            ok = put_file(path, doc::schema_json("controls.ini", controls, doc::Store::OwnFile, nxrt::play::settings_doc_section_scopes()));
         } else if (opt == "--game-schema") {
             ok = put_file(path, doc::schema_json(game_ini, game_rows, doc::Store::GameIni));
         } else if (opt == "--markdown") {

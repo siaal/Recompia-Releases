@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <utility>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -75,7 +76,7 @@ private:
     // its next frame finds it again as a new member.
     void forget_peer(int node, const char* why);
     // After losing a member while this process stays in the session (#827): a new connection id for this process. The member that
-    // dropped us refuses our old id, and we refuse its old one; under the new id the two meet again on the next HELLO. Every other
+    // dropped us refuses our old id, and we forget it (a BYE to our id: on_frame); under the new id the two meet again on the next HELLO. Every other
     // member sees the new id as a new connection and starts its stream to us afresh, so ours to each of them starts afresh too.
     void renew_conn(int64_t now);
     bool tick(int64_t now);   // timers, queued messages, acknowledgements; true while a stream has work
@@ -89,11 +90,18 @@ private:
     std::unique_ptr<SessionPort> port_;
     uint32_t my_ip_ = 0, host_ip_ = 0, my_conn_ = 0;
     std::map<int, Peer> peers_;   // by node
+    // Every connection dropped at a node this session (the newest kGoneKept), refused for good: a frame of one of them is old, never a
+    // member coming back (that is a new random id). Keeping only the last one, and forgetting it at the first frame of the next,
+    // let late frames of two ids take turns: the member was dropped and met again ~90 times in 13 s and its stream to us started
+    // over each time while ours to it did not (0.20.1, a member deaf to the authority for the rest of the session).
+    static constexpr size_t kGoneKept = 8;
     struct Gone {
-        uint32_t conn = 0;
-        int64_t bye_ms = 0;
+        std::vector<uint32_t> conns;   // oldest first
+        int64_t bye_ms = 0;            // our last BYE answering one of them
+        uint64_t ignored = 0;          // frames of them ignored (for the log)
+        int64_t log_ms = -1;
     };
-    std::map<int, Gone> gone_;    // by node: the last connection dropped there, until a new one shows up
+    std::map<int, Gone> gone_;    // by node
     int64_t last_bcast_ms_ = 0;
     size_t rr_ = 0;               // which peer pumps first (fair share of the per-tick budget)
     std::vector<uint8_t> tx_;
@@ -106,6 +114,12 @@ private:
     std::set<int> joined_;
     std::deque<Pending> outbox_;
     std::map<int, size_t> outbox_bytes_, stream_bytes_;
+    struct Refused {   // sends to a node that has not joined: the log line's rate limit
+        int64_t logged_ms = -1;
+        uint32_t count = 0;
+    };
+    static constexpr int64_t kRefusedLogMs = 5000;
+    std::map<std::pair<int, uint32_t>, Refused> refused_;   // by (node, type)
     std::deque<Item> inbox_;
     std::mutex stop_mu_;   // one joiner
     std::thread thread_;

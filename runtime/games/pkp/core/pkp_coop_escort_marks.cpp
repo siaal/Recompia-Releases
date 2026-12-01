@@ -16,12 +16,15 @@
 // A row is named by the creature's save index, the u32 the game's own attach, leave and restore take from the creature's party
 // block: an index is only ever read from a live creature, never derived.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
 namespace nxrt::games::pkp::coop::follow::marks {
 
 namespace {
+
+constexpr refuse::Reason kNoMark{"escort.no_mark", journal::Area::Quest, 30.0};
 
 // The story mark of a save index, in this player's own save or in the visiting copy. 0: not readable, or no row of its own.
 uint64_t mark_at(uint32_t index, bool visiting) {
@@ -41,7 +44,11 @@ bool marked(uint32_t index) {
 
 bool put(uint32_t index, bool on, bool visiting) {
     const uint64_t at = mark_at(index, visiting);
-    if (!at) return false;
+    if (!at) {
+        refuse::say(kNoMark, -1, "the story mark of save index %u (%s) is not written: %s", index, visiting ? "visiting copy" : "own save",
+                    index == 0 || index >= layout::kFollowRowCount ? "no row of its own" : "the save is not readable");
+        return false;
+    }
     if ((guest::rd<uint8_t>(at) != 0) != on) guest::wr<uint8_t>(at, on ? 1 : 0);
     return true;
 }

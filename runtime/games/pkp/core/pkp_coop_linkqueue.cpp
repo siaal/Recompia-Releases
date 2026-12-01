@@ -37,6 +37,23 @@
 // SyncGimmickOwnership the classes use elsewhere (owner::give_back_cell); the record still goes once it can. A new take of the same
 // object by this member drops a release still kept for it (that use ends with a release of its own).
 #include "core/pkp_coop_internal.h"
+// The sequence numbers (RE: VISITOR-SERVICES-RE.md section 11, HELD-EVENTS-RE.md). A strict request carries seq u16 msg +0x3ba; the
+// receive check 0x2148a0(q, msg, &sender) takes it only when it is the next one: on the host (GM+0x90 bit 1) msg seq == q[sender - 1]
+// + 1 (sender 1..4; 0x216860 then counts q[sender - 1] up), on a visitor (bit 2) an answer's seq == q[1] + 1 (the reply 0x226280 counts
+// q[1] up at 0x2262b4). Anything else is dropped with no answer. Pipelined kinds skip the check (0x21486c). Once one strict request
+// was dropped, nothing answers it: the member's q[0] != q[1] for the rest of the session, every later strict request and every
+// talk-end record with items (kept here) wait for good, so the member's talk outcomes (jobs, rewards, item hand-overs) never reach
+// the host. The co-op channel is one reliable, in-order stream per member, so a seq past the expected one means requests were lost
+// before it (or one side's counter was reset without the other: the host zeroes q[slot] at MemberAdd 0x546190, the member at session
+// start 0x214954); a seq at or before it is a resend of one already taken (the game resends kinds 25 / 26), kept dropped (no double
+// apply). So, in a co-op session:
+//   - entry 0x2148a0: a strict request (host) or answer (member) ahead of the expected seq brings the counter up to it (seq - 1), and
+//     the game's check then takes it; logged with both values. A seq behind stays dropped: a resend, or a member whose counter was
+//     reset while the host's was not (co-op's rejoin resets both, MemberAdd and session start), logged.
+//   - a member's q[0] != q[1] with q[1] still for kStallGiveUp: the requests out are given up (q[1] = q[0]) and the strict kind in
+//     flight cleared as its answer would (0x226ac0..0x226b18: 0x243ce0(player, 0, 8, 0, 0x51, 0), player +0xa988 bit 1 cleared,
+//     q[4] = 0xffff; player = [[main + 0x3561928] + 0x30]). Their effects are lost (one pickup, one release), not the session's.
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -53,9 +70,17 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 constexpr uint64_t kSendRecord = 0x2159c0;   // (q, rec, entries)
+constexpr uint64_t kGmSession = 0x90;     // GM ([main + layout::kGameState]) + : u8, bit 1 host, bit 2 visitor
+constexpr uint64_t kMsgSeq = 0x3ba, kMsgType = 0x3b8;
+constexpr uint64_t kPlayerRef = 0x3561928, kPlayerOf = 0x30;   // main + : -> +0x30 the local player (0x226ad0)
+constexpr uint64_t kPlayerWait = 0x243ce0;                     // (player, 0, 8, 0, 0x51, 0): the strict request's wait ended
+constexpr uint64_t kPlayerWaitFlags = 0xa988;                  // player + : u8, bit 1 the strict request's wait
+constexpr double kStallGiveUp = 15.0;   // q[1] still this long while q[0] != q[1]: the requests out are given up (an answer is one RTT)
+constexpr uint32_t kSeqLogMax = 32;     // resync lines per session, then counted
 constexpr uint64_t kSendRequest = 0x214974;  // (q, rec): the generic request send
 constexpr uint64_t kFreeCounted = 0x1ad7290;  // (object): a counted object whose count reached 0
 constexpr size_t kRecordSize = 0x3c0, kEntriesSize = 4 * 0x50;
+constexpr size_t kEntrySize = 0x50, kEntryActor = 0xe;   // a talk-end entry and its u16 actor id
 constexpr uint64_t kRecordCounted = 0x3b0, kRecordType = 0x3b8, kCount = 0x20;
 constexpr uint64_t kRecordCell = 0x258, kRecordKind = 0x2be;   // release records: packed cell u32 (x 12, y 8, z 12 bits), kind u16
 constexpr uint16_t kTalkEndItems = 0xb;
@@ -64,9 +89,14 @@ constexpr uint16_t kNoKind = 0xffff, kStrictIdle = 0x23;          // q[4] >= kSt
 constexpr size_t kHeldMax = 16;   // the queue's own window for requests ahead of their answers
 constexpr int kTries = 3;
 constexpr double kWaitLog = 10.0;
-constexpr double kReleaseWait = 10.0;
+constexpr double kReleaseWait = 3.0;   // a release answer takes well under 1 s; the forced give-back is the designed fallback
 // The return addresses of the release sends into 0x214974 (main offsets), see above.
 constexpr uint64_t kReleaseSends[] = {0x7b8df0, 0x7b8c60, 0x82a630, 0x767b88, 0x85b7e4};
+// 0x85b430's record (sent at 0x85b7e4) is also a building kit's start: state +0x367 = 6 (pkp_coop_buildstart.cpp). The host's apply
+// 0x221d00 tests the owner first (0x538f60 at 0x221d84), so a kit start given back by Sync before its record goes is refused there
+// ("The host did not accept that build", gate 2). Such a record waits for the queue with no timed give-back (only a drop gives it back).
+constexpr uint64_t kKitStartSend = 0x85b7e4, kRecordState = 0x367;
+constexpr uint8_t kKitStart = 6;
 
 enum class Kind : uint8_t { TalkEnd, Release };
 
@@ -77,6 +107,7 @@ struct Held {
     int tries = 0;
     double since = 0;      // kept at
     bool given = false;    // a release: given back by Sync after kReleaseWait
+    bool kit_start = false;   // a release that is a building kit's start: no timed give-back (see kKitStartSend)
 };
 
 struct State {
@@ -85,6 +116,10 @@ struct State {
     double since = 0;       // the front record waits since
     bool logged_wait = false;
     uint32_t gates_opened = 0;   // gates turned true (logged the first few)
+    uint16_t stall_sent = 0, stall_answered = 0;   // a member's counters when they last moved, and since when
+    double stall_since = 0;
+    bool stall_logged = false;
+    uint32_t resyncs = 0, behind = 0;   // receive checks moved / resends dropped this session
     alignas(16) std::array<uint8_t, kRecordSize> rec;   // the record and entries as the call reads them (guest addresses)
     alignas(16) std::array<uint8_t, kEntriesSize> entries;
 };
@@ -103,9 +138,11 @@ bool idle(uint64_t q) {
     return guest::rd<uint16_t>(q + kSent) == guest::rd<uint16_t>(q + kAnswered) && guest::rd<uint16_t>(q + kStrictKind) >= kStrictIdle;
 }
 
-bool member_in_session() {
-    return role() != CoopRole::Host && link::in_session() && !link::is_authority() && (session_bits() & layout::kSessionVisitor);
-}
+// The game is in the host's world as a visitor (Joining or Member). Everything this file keeps and sends goes on the game's own Link Play,
+// not on the co-op channel, so a channel drop (Member -> Joining, pkp_coop_link.cpp) changes nothing for it; only the game leaving the
+// world does. Was Member only: a channel blip dropped every kept release unsent (its object stayed the member's on the host for the
+// session) and the stall watch and seq checks stopped.
+bool in_host_world() { return link::visiting(); }
 
 uint64_t counted(const Held& h) {
     uint64_t p;
@@ -161,7 +198,7 @@ void give_back_unsent(::Ctx* c, Held& h, const char* why) {
 }
 
 // Keeps the record (and, for a talk-end record, its entries) at the back of the queue.
-void keep(::Ctx* c, Kind kind, uint64_t q, uint64_t rec, uint64_t entries) {
+void keep(::Ctx* c, Kind kind, uint64_t q, uint64_t rec, uint64_t entries, bool kit_start = false) {
     State& s = st();
     if (s.held.size() >= kHeldMax) {
         NXLOG_W(kTag, "Co-op Link Play queue: more than %zu records waiting; the oldest (%s) is dropped", kHeldMax,
@@ -176,13 +213,15 @@ void keep(::Ctx* c, Kind kind, uint64_t q, uint64_t rec, uint64_t entries) {
     if (entries) std::memcpy(h.entries.data(), reinterpret_cast<const void*>(entries), kEntriesSize);
     else h.entries.fill(0);
     hold_ref(counted(h));
+    h.kit_start = kit_start;
     h.since = qpc::seconds();
     if (s.held.empty()) s.since = h.since;
     s.held.push_back(h);
     if (kind == Kind::Release) {
         const uint32_t cell = field<uint32_t>(h, kRecordCell);
-        NXLOG_I(kTag, "Co-op Link Play queue: gimmick release kept (record type %u, kind %u, cell (%u,%u,%u); requests %u sent / %u "
-                "answered, strict kind %u; %zu kept)", field<uint16_t>(h, kRecordType), field<uint16_t>(h, kRecordKind), cell & 0xfff,
+        NXLOG_I(kTag, "Co-op Link Play queue: gimmick release%s kept (record type %u, kind %u, cell (%u,%u,%u); requests %u sent / %u "
+                "answered, strict kind %u; %zu kept)", kit_start ? " (a building kit's start: no timed give-back)" : "",
+                field<uint16_t>(h, kRecordType), field<uint16_t>(h, kRecordKind), cell & 0xfff,
                 (cell >> 12) & 0xff, cell >> 20, guest::rd<uint16_t>(q + kSent), guest::rd<uint16_t>(q + kAnswered),
                 guest::rd<uint16_t>(q + kStrictKind), s.held.size());
     } else {
@@ -197,14 +236,14 @@ void keep(::Ctx* c, Kind kind, uint64_t q, uint64_t rec, uint64_t entries) {
 void give_back_waiting(::Ctx* c) {
     const double now = qpc::seconds();
     for (Held& h : st().held)
-        if (now - h.since >= kReleaseWait) give_back_unsent(c, h, "waited for a busy queue");
+        if (!h.kit_start && now - h.since >= kReleaseWait) give_back_unsent(c, h, "waited for a busy queue");
 }
 
 }  // namespace
 
 int on_send_record(::Ctx* c) {
     State& s = st();
-    if (s.sending || !member_in_session()) return 0;
+    if (s.sending || !in_host_world()) return 0;
     const uint64_t q = c->x[0], rec = c->x[1], entries = c->x[2];
     if (!guest::ok(q, kStrictKind + 2) || !guest::ok(rec, kRecordSize) || !guest::ok(entries, kEntriesSize)) return 0;
     if (guest::rd<uint16_t>(rec + kRecordType) != kTalkEndItems || !local_player()) return 0;
@@ -214,7 +253,7 @@ int on_send_record(::Ctx* c) {
 }
 
 int on_release_gate(::Ctx* c, uint64_t site) {
-    if ((c->x[0] & 1) || !member_in_session()) return 0;
+    if ((c->x[0] & 1) || !in_host_world()) return 0;
     c->x[0] = 1;   // the release record is built; 0x214974's hook below keeps it until the queue takes it
     State& s = st();
     if (s.gates_opened++ < 8)
@@ -225,15 +264,17 @@ int on_release_gate(::Ctx* c, uint64_t site) {
 
 int on_send_request(::Ctx* c) {
     State& s = st();
-    if (s.sending || !member_in_session()) return 0;
+    if (s.sending || !in_host_world()) return 0;
     const uint64_t from = c->x[30] - base();
     bool release = false;
     for (uint64_t r : kReleaseSends) release = release || from == r;
     if (!release) return 0;
     const uint64_t q = c->x[0], rec = c->x[1];
     if (!guest::ok(q, kStrictKind + 2) || !guest::ok(rec, kRecordSize)) return 0;
+    const bool kit = from == kKitStartSend && guest::ok(rec + kRecordState, 1) && guest::rd<uint8_t>(rec + kRecordState) == kKitStart;
+    if (kit) buildstart::on_kit_start_sent(c, c->x[19], rec);   // 0x85b430 keeps the kit in x19 across the send
     if (s.held.empty() && idle(q)) return 0;   // the game sends it now
-    keep(c, Kind::Release, q, rec, 0);
+    keep(c, Kind::Release, q, rec, 0, kit);
     c->x[0] = 0;   // every caller ignores the answer (each reads its record's counted object next)
     return 1;
 }
@@ -257,9 +298,99 @@ void on_take(::Ctx* c, uint16_t kind, uint32_t cell) {
     }
 }
 
+namespace {
+
+bool co_op_session() { return link::is_authority() ? link::in_session() : in_host_world(); }
+
+void say_resync(const char* side, uint16_t seq, uint16_t had, uint16_t type, unsigned slot) {
+    State& s = st();
+    if (++s.resyncs <= kSeqLogMax)
+        NXLOG_W(kTag, "Co-op Link Play queue: %s: seq %u (kind %u, sender slot %u) is ahead of the expected %u: requests before it were "
+                "lost or a counter was reset; the counter goes to %u and the game takes it (%u this session)", side, seq, type, slot,
+                static_cast<uint16_t>(had + 1), static_cast<uint16_t>(seq - 1), s.resyncs);
+}
+
+// A member: the requests out with no answer for kStallGiveUp are given up, as their answers would end them.
+void watch_stall(::Ctx* c) {
+    State& s = st();
+    const uint64_t q = queue();
+    if (!q || !in_host_world()) return;
+    const uint16_t sent = guest::rd<uint16_t>(q + kSent), answered = guest::rd<uint16_t>(q + kAnswered);
+    const double now = qpc::seconds();
+    if (sent == answered || sent != s.stall_sent || answered != s.stall_answered) {
+        s.stall_sent = sent;
+        s.stall_answered = answered;
+        s.stall_since = now;
+        s.stall_logged = false;
+        return;
+    }
+    if (now - s.stall_since < kStallGiveUp) return;
+    const uint16_t kind = guest::rd<uint16_t>(q + kStrictKind);
+    uint64_t player = guest::deref(base() + kPlayerRef);
+    player = player ? guest::deref(player + kPlayerOf) : 0;
+    NXLOG_W(kTag, "Co-op Link Play queue: %u request(s) out with no answer for %.0f s (%u sent / %u answered, strict kind %u): given up "
+            "as answered, so later requests and kept records go (%zu kept); their own effects are lost", static_cast<uint16_t>(sent - answered),
+            now - s.stall_since, sent, answered, kind, s.held.size());
+    guest::wr<uint16_t>(q + kAnswered, sent);
+    if (kind < kStrictIdle) {
+        if (player && guest::ok(player + kPlayerWaitFlags, 1)) {
+            guest::call_n<6>(c, base() + kPlayerWait, {player, 0, 8, 0, 0x51, 0}, guest::scratch(c));
+            guest::wr<uint8_t>(player + kPlayerWaitFlags, guest::rd<uint8_t>(player + kPlayerWaitFlags) & ~uint8_t{2});
+        }
+        guest::wr<uint16_t>(q + kStrictKind, kNoKind);
+        NXLOG_I(kTag, "Co-op Link Play queue: strict kind %u's wait ended as its answer would (player %s)", kind, player ? "found" : "missing");
+    }
+    s.stall_sent = s.stall_answered = sent;
+    s.stall_since = now;
+}
+
+}  // namespace
+
+int on_receive_check(::Ctx* c) {
+    if (!co_op_session()) return 0;
+    const uint64_t q = c->x[0], msg = c->x[1], sender = c->x[2];
+    const uint64_t gm = guest::deref(base() + layout::kGameState);
+    if (!gm || !guest::ok(gm + kGmSession, 1) || !guest::ok(q, kStrictKind + 2) || !guest::ok(msg + kMsgType, 4)) return 0;
+    const uint8_t sess = guest::rd<uint8_t>(gm + kGmSession);
+    const uint16_t seq = guest::rd<uint16_t>(msg + kMsgSeq), type = guest::rd<uint16_t>(msg + kMsgType);
+    uint64_t at = 0;
+    unsigned slot = 0;
+    const char* side = nullptr;
+    if (sess & 2) {
+        if (!guest::ok(sender, 1)) return 0;
+        slot = guest::rd<uint8_t>(sender);
+        if (slot < 1 || slot > 4) return 0;   // the game drops it
+        at = q + (slot - 1) * 2;
+        side = "the host, a member's request";
+    } else if (sess & 4) {
+        at = q + kAnswered;
+        side = "this member, the host's answer";
+    } else {
+        return 0;
+    }
+    const uint16_t had = guest::rd<uint16_t>(at);
+    const uint16_t ahead = static_cast<uint16_t>(seq - static_cast<uint16_t>(had + 1));
+    if (ahead == 0) return 0;   // the next one: the game takes it
+    State& s = st();
+    if (ahead < 0x8000) {
+        say_resync(side, seq, had, type, slot);
+        guest::wr<uint16_t>(at, static_cast<uint16_t>(seq - 1));
+        return 0;
+    }
+    if (++s.behind <= kSeqLogMax)
+        NXLOG_I(kTag, "Co-op Link Play queue: %s: seq %u (kind %u, sender slot %u) is at or before the expected %u: a resend of one "
+                "already taken, dropped as the game does (%u this session)", side, seq, type, slot, static_cast<uint16_t>(had + 1), s.behind);
+    return 0;
+}
+
 int on_session_reset(::Ctx* c) {
-    if (!member_in_session()) return 0;
+    // The game's own reset at the start of a join (0x214954): the visitor bit and the channel come 10-20 s later, so this gates only
+    // on not being the authority (was Member only: never true here, a strict kind left from an earlier session stayed for good).
+    if (link::is_authority()) return 0;
+    NXLOG_I(kTag, "Co-op Link Play queue: the game reset its request queue (standing %s)", link::standing_name(link::standing()));
     clear(c, "a new Link Play session started");
+    st().resyncs = st().behind = 0;
+    st().stall_since = qpc::seconds();
     const uint64_t q = c->x[0];
     if (!guest::ok(q + kStrictKind, 2)) return 0;
     const uint16_t kind = guest::rd<uint16_t>(q + kStrictKind);
@@ -271,8 +402,9 @@ int on_session_reset(::Ctx* c) {
 
 void tick(::Ctx* c, bool in_game) {
     State& s = st();
+    watch_stall(c);
     if (s.held.empty()) return;
-    if (!member_in_session()) return clear(c, "the session ended");
+    if (!in_host_world()) return clear(c, "the game left the host's world");
     const uint64_t q = queue();
     if (!q) return;
     if (!idle(q)) {
@@ -318,6 +450,19 @@ bool unanswered() {
 
 bool kept() {
     return !st().held.empty();
+}
+
+bool kept_talk_end(uint16_t actor) {
+    if (!actor) return false;
+    for (const Held& h : st().held) {
+        if (h.kind != Kind::TalkEnd) continue;
+        for (size_t e = 0; e < 4; ++e) {   // the up to four 0x50-byte entries, the u16 actor id at +0xe (0x2159c0's send)
+            uint16_t id;
+            std::memcpy(&id, h.entries.data() + e * kEntrySize + kEntryActor, sizeof id);
+            if (id == actor) return true;
+        }
+    }
+    return false;
 }
 
 void reset() {

@@ -34,9 +34,15 @@ mod host;
 mod ini;
 #[path = "../src/managed.rs"]
 mod managed;
+#[allow(dead_code)]
+#[path = "../src/player_settings.rs"]
+mod player_settings;
 #[allow(dead_code, clippy::all)]
 #[path = "../src/paths.rs"]
 mod paths;
+#[allow(dead_code)]
+#[path = "../src/profile_store.rs"]
+mod profile_store;
 #[path = "../src/proc_tree.rs"]
 mod proc_tree;
 #[allow(dead_code)]

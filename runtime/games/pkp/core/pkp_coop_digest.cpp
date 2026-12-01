@@ -21,17 +21,26 @@
 // pkp_coop_unlocks.cpp) is repaired one way: a member takes the bits it lacks, and the bits only it has are its own world's (solo
 // play), never taken by the authority. Once a StateFull shows that a member differs only by such bits of its own, that pair of hashes
 // (the authority's, its own) counts as equal until either changes, so the member does not ask again every kAskEvery and the field audit
-// does not report that domain's rows (own_extras). A watch domain is logged only: it is carried by its own parts (the quest states by
-// the story's share and a member's steps, the open areas by story record 9 in pkp_coop_records.cpp, the trainer level, the story flags, the
-// abilities and the area levels by the group record (pkp_coop_group.cpp), the homes by
-// the game's own replication, the story flags by pkp_coop_story_flags.cpp), and a difference that stays is a real fault there.
+// does not report that domain's rows (own_extras). A pull domain (Mode::Pull) is carried by its own part (the quest states by the
+// story's share and a member's steps; the trainer level, the story flags, the abilities and the area levels by the group record,
+// pkp_coop_group.cpp), and the authority is the truth: once it differs in kPullAfter digests in a row (or the field audit names one of
+// its rows, request_pull), the member's next StateFull hands the authority's entries to that part, which writes them its own way at
+// its own safe moment (the story: every quest to the authority's state, lowered too; the group record: its copy over the save, the
+// holds let go, no rise rule). One pull per pair of hashes: a pull that did not settle it is not made again until either hash
+// changes. A watch domain (the open areas, story record 9 in pkp_coop_records.cpp; the gates and the homes, the game's own
+// replication) has no part that could take the authority's value, so it is logged only.
+// The asks are bounded (lease kind DigestAsk, one claim per domain while it differs): a domain asked about kAskMax times with the same
+// pair of hashes is given up (one line) until either hash changes or an area entry; every repair or pull happens inside that bound.
 // Nothing is compared or applied while this process is in its trip window or, on a member, before the authority answered the pull
-// of its last area entry (entry::synced()).
+// of its last area entry (entry::synced()); a digest, a StateFull or a StateReport skipped for that says so (the first of a stretch,
+// and how many were skipped once it is synced again).
 // The keep (PLAN 3.3): an area move reloads CMNDAT on every process, and the save before it is not guaranteed (RE-Q1-Q2), so a bit set
 // since the last save would be lost. Each process keeps the union and host domains' entries as last seen here (each look, and once more
 // at its trip filing 0xbcde0), and at its stage play start 0xb4240 queues what the load lost back into the domain's part.
 // Every look writes a line (j.sync digest) when a domain's own hash changed, on every process, so logs can also be compared by hand.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_lease.h"
+#include "core/pkp_coop_schema.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -40,21 +49,33 @@
 #include <array>
 #include <cstring>
 
+#include "nxrt/log.h"
 #include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::digest {
 
 namespace {
 
+constexpr const char* kTag = "pkp";
+
 constexpr double kDigestEvery = 30.0, kAskEvery = 30.0;
 constexpr size_t kReportMax = 4096;   // entries one StateReport carries
 constexpr size_t kLogMax = 64, kDiffLines = 400;
+constexpr uint8_t kPullAfter = 3;     // a pull domain that differs in this many digests in a row takes the authority's entries
+constexpr uint8_t kAskMax = 4;        // looks (one per kAskEvery) a domain's ask claim lives with the same hashes, then given up
 
 enum class Mode : uint8_t {
     Union,      // set-only knowledge: repaired both ways through its part's queue, kept over area loads
     FromHost,   // set-only knowledge only the authority records: a member takes what it lacks, its own extra bits stay its own; kept
-    Watch,      // compared and logged only
+    Pull,       // the authority's value: a member that differs for good hands the authority's entries to the domain's part
+    Watch,      // compared and logged only: no part could take the authority's value
 };
+
+// The pull domains carried by the group record: the field's copy goes over the save at the record's next safe moment.
+size_t pull_abilities(const Entries& host) { return group::pull_field(group::Domain::Abilities, "digest") ? host.size() : 0; }
+size_t pull_levels(const Entries& host) { return group::pull_field(group::Domain::AreaLevels, "digest") ? host.size() : 0; }
+size_t pull_trainer(const Entries& host) { return group::pull_field(group::Domain::TrainerLevel, "digest") ? host.size() : 0; }
+size_t pull_flags(const Entries& host) { return group::pull_field(group::Domain::StoryFlags, "digest") ? host.size() : 0; }
 
 struct Domain {
     uint8_t id;
@@ -62,33 +83,52 @@ struct Domain {
     Mode mode;
     bool (*read)(Entries& out);
     size_t (*repair)(const Entries& theirs, int origin);   // Union and FromHost
-    const char* part;                                       // the part whose queue repair feeds (log lines)
+    size_t (*pull)(const Entries& host);                   // Pull: the authority's entries to the part; how many it took
+    const char* part;                                       // the part whose queue the repair or the pull feeds (log lines)
 };
 constexpr Domain kDomains[] = {
-    {1, "quests", Mode::Watch, &quest_states, nullptr, nullptr},
-    {2, "abilities", Mode::Watch, &abilities, nullptr, nullptr},
-    {3, "dex", Mode::Union, &dex, &discovery::repair_dex, "discovery"},
-    {4, "habitats", Mode::Union, &habitats, &discovery::repair_habitats, "discovery"},
-    {5, "recipes", Mode::Union, &recipes, &recipes::repair, "recipes"},
-    {6, "unlocks", Mode::Union, &unlocks, &unlocks::repair, "unlocks"},
-    {7, "scenes", Mode::Union, &scenes, &events::repair_scenes, "events"},
-    {8, "area levels", Mode::Watch, &area_levels, nullptr, nullptr},
-    {9, "gates", Mode::Watch, &gates, nullptr, nullptr},
-    {10, "trainer level", Mode::Watch, &trainer_level, nullptr, nullptr},
-    {11, "open areas", Mode::Watch, &open_areas, nullptr, nullptr},
-    {12, "story flags", Mode::Watch, &story_flags, nullptr, nullptr},
-    {13, "homes", Mode::Watch, &homes, nullptr, nullptr},
-    {14, "tutorials", Mode::Union, &tutorials, &tutorials::repair, "tutorials"},
-    {15, "areas", Mode::FromHost, &areas, &unlocks::repair, "unlocks"},
+    {1, "quests", Mode::Pull, &quest_states, nullptr, &story::pull, "story"},
+    {2, "abilities", Mode::Pull, &abilities, nullptr, &pull_abilities, "group record"},
+    {3, "dex", Mode::Union, &dex, &discovery::repair_dex, nullptr, "discovery"},
+    {4, "habitats", Mode::Union, &habitats, &discovery::repair_habitats, nullptr, "discovery"},
+    {5, "recipes", Mode::Union, &recipes, &recipes::repair, nullptr, "recipes"},
+    {6, "unlocks", Mode::Union, &unlocks, &unlocks::repair, nullptr, "unlocks"},
+    {7, "scenes", Mode::Union, &scenes, &events::repair_scenes, nullptr, "events"},
+    {8, "area levels", Mode::Pull, &area_levels, nullptr, &pull_levels, "group record"},
+    {9, "gates", Mode::Watch, &gates, nullptr, nullptr, nullptr},
+    {10, "trainer level", Mode::Pull, &trainer_level, nullptr, &pull_trainer, "group record"},
+    {11, "open areas", Mode::Watch, &open_areas, nullptr, nullptr, nullptr},
+    {12, "story flags", Mode::Pull, &story_flags, nullptr, &pull_flags, "group record"},
+    {13, "homes", Mode::Watch, &homes, nullptr, nullptr, nullptr},
+    {14, "tutorials", Mode::Union, &tutorials, &tutorials::repair, nullptr, "tutorials"},
+    {15, "areas", Mode::FromHost, &areas, &unlocks::repair, nullptr, "unlocks"},
 };
 constexpr size_t kCount = sizeof kDomains / sizeof kDomains[0];
 constexpr bool domains_ok() {
-    for (const Domain& d : kDomains)
-        if ((d.mode != Mode::Watch) != (d.repair != nullptr && d.part != nullptr)) return false;
+    for (const Domain& d : kDomains) {
+        const bool repairs = d.mode == Mode::Union || d.mode == Mode::FromHost, pulls = d.mode == Mode::Pull;
+        if (repairs != (d.repair != nullptr) || pulls != (d.pull != nullptr) || (repairs || pulls) != (d.part != nullptr)) return false;
+    }
     return true;
 }
-static_assert(domains_ok(), "kDomains: a union or host domain has a repair and its part, a watch domain neither");
-constexpr bool kept(const Domain& d) { return d.mode != Mode::Watch; }
+static_assert(domains_ok(), "kDomains: a union or host domain has a repair, a pull domain a pull, each its part; a watch domain none");
+// Every digest domain the generated field table names (pkp_coop_schema.h; the field audit hashes those rows) is a domain here, so a
+// field the table classes shared under a domain this list lacks stops the build (census A-150). Domain 11, the open areas, has no row.
+constexpr bool schema_domains_ok() {
+    for (const schema::Row& r : schema::kRows) {
+        bool known = r.domain == 0;
+        for (const Domain& d : kDomains) known = known || d.id == r.domain;
+        if (!known) return false;
+    }
+    return true;
+}
+static_assert(schema_domains_ok(), "pkp_coop_schema.inc names a digest domain that kDomains does not have");
+constexpr bool kept(const Domain& d) { return d.mode == Mode::Union || d.mode == Mode::FromHost; }
+
+// A domain's ask claim (key: its id), taken when it starts to differ: renewed (unknown) at each look, given up after kAskMax of them
+// with the same hashes (no ask until a hash changes or an area entry); ended when the domain is equal again.
+void give_up_ask(uint64_t key, int, const char* why);
+constexpr lease::Kind kAsk{lease::KindId::DigestAsk, "digest ask", kAskEvery, false, nullptr, &give_up_ask, kAskMax, true};
 
 struct Mine {
     bool read = false;
@@ -100,6 +140,12 @@ std::array<double, kCount> never() {
     a.fill(-1e9);
     return a;
 }
+
+struct Pair {   // the authority's hash of a domain and this member's, as one digest had them
+    bool set = false;
+    uint32_t host = 0, here = 0;
+    bool is(uint32_t h, uint32_t m) const { return set && host == h && here == m; }
+};
 
 struct State {
     double sent_at = -1e9;
@@ -117,6 +163,14 @@ struct State {
     bool trip_kept = false;                       // the keep was taken at this trip window's filing (cleared once it closed)
     uint32_t compared_epoch = 0;                  // member: the area entry whose first synced digest was compared
     bool first_since_join = true;                 // member: no repair from a compare yet in this session (log: at=join)
+    std::array<Pair, kCount> last{};              // member: the hashes of the domain's last digest
+    std::array<Pair, kCount> gave_up{};           // member: the hashes its asks were given up at (no ask until one changes)
+    std::array<Pair, kCount> pulled{};            // member: the hashes its last pull was made at (no pull again until one changes)
+    std::array<bool, kCount> pull_due{};          // member: the domain's next StateFull goes to its part (Pull)
+    std::array<const char*, kCount> pull_why{};   // and what made it due (log lines)
+    bool unsynced = false;                        // member: digests skipped since entry::synced() went false (one line per stretch)
+    unsigned unsynced_skips = 0;
+    double unsynced_since = 0;
 };
 State& st() {
     static State s;
@@ -201,6 +255,38 @@ size_t repair(const Domain& d, const Entries& theirs, int origin, const char* at
     return queued;
 }
 
+// A member: asks the authority for domain i's entries, under the domain's ask claim (taken when there is none).
+void ask(State& s, size_t i, double t) {
+    const Domain& d = kDomains[i];
+    if (!lease::held(kAsk, d.id)) lease::take(kAsk, d.id, link::self());
+    s.asked_at[i] = t;
+    link::to_authority(wire::Type::StateAsk, wire::Writer(link::self()).u8(d.id).take());
+}
+
+// A member: domain i is equal again (or the session or the area changed): its claim ends, its pull and give-up are forgotten.
+void settle(State& s, size_t i, const char* why) {
+    if (const lease::Id id = lease::find(kAsk, kDomains[i].id)) lease::end(id, why);
+    s.pull_due[i] = false;
+    s.pull_why[i] = nullptr;
+    s.gave_up[i] = {};
+    s.pulled[i] = {};
+}
+
+void give_up_ask(uint64_t key, int, const char* why) {
+    State& s = st();
+    const Domain* d = domain_of(static_cast<uint8_t>(key));
+    if (!d) return;
+    const size_t i = index_of(d);
+    s.gave_up[i] = s.last[i];
+    const bool due = s.pull_due[i];
+    s.pull_due[i] = false;
+    journal::Rec(journal::Area::Sync, "digest")
+        .note("%s", d->name)
+        .in("host hash %08x, here %08x, %u digests in a row", s.last[i].host, s.last[i].here, s.differs[i])
+        .out("asks given up (%s): none until a hash changes or an area entry%s", why, due ? "; its pull was not answered" : "")
+        .warn();
+}
+
 // Writes a line for each domain whose own entries changed since the last one (every process).
 void log_own(State& s, const Mine* m) {
     for (size_t i = 0; i < kCount; ++i) {
@@ -226,7 +312,7 @@ const char* describe(uint8_t id) {
 const char* mode_of(uint8_t id) {
     const Domain* d = domain_of(id);
     if (!d) return "none";
-    return d->mode == Mode::Union ? "union" : d->mode == Mode::FromHost ? "from host" : "watch";
+    return d->mode == Mode::Union ? "union" : d->mode == Mode::FromHost ? "from host" : d->mode == Mode::Pull ? "pull" : "watch";
 }
 
 bool own_extras(uint8_t id) {
@@ -268,8 +354,22 @@ void tick(::Ctx*, bool) {
 void on_digest_message(::Ctx*, int, uint8_t, wire::Reader& r) {
     State& s = st();
     const uint8_t n = r.u8();
-    if (!r.ok() || !entry::synced()) return;   // the state here is not the group's yet: a later digest compares
+    if (!r.ok()) return;
     const double t = qpc::seconds();
+    if (!entry::synced()) {   // the state here is not the group's yet: a later digest compares
+        if (!s.unsynced) {
+            s.unsynced = true;
+            s.unsynced_since = t;
+            s.unsynced_skips = 0;
+            journal::Rec(journal::Area::Sync, "digest").out("not compared: this process is not synced (its area entry's pull is not answered yet)");
+        }
+        ++s.unsynced_skips;
+        return;
+    }
+    if (s.unsynced) {
+        s.unsynced = false;
+        journal::Rec(journal::Area::Sync, "digest").out("compared again: %u digests skipped in %.0f s not synced", s.unsynced_skips, t - s.unsynced_since);
+    }
     const bool fresh = s.compared_epoch != entry::epoch();   // the first digest since the authority answered this entry's pull
     s.compared_epoch = entry::epoch();
     for (uint8_t k = 0; k < n && r.ok(); ++k) {
@@ -282,12 +382,14 @@ void on_digest_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         const Mine m = mine(*d);
         if (!m.read) continue;
         s.own_now[i] = s.own[i].set && s.own[i].host == hash && s.own[i].here == m.hash;
+        s.last[i] = {true, hash, m.hash};
         if (m.hash == hash || s.own_now[i]) {
             if (s.differs[i] >= 2)
                 journal::Rec(journal::Area::Sync, "digest").note("%s", d->name).in("host %u set, hash %08x", count, hash)
                     .out("here %u set, hash %08x", m.count, m.hash).expect("the host's").ok(true)
                     .note(s.own_now[i] ? "equal again but for this member's own entries" : "equal again");
             s.differs[i] = 0;
+            settle(s, i, "equal again");
             continue;
         }
         if (s.differs[i] < 0xff) ++s.differs[i];
@@ -296,9 +398,24 @@ void on_digest_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         journal::Rec rec(journal::Area::Sync, "digest");
         rec.note("%s", d->name).in("host %u set, hash %08x", count, hash).out("here %u set, hash %08x", m.count, m.hash)
             .expect("the host's").ok(false).note(fresh ? "first digest after the pull" : "%u digests in a row", s.differs[i]);
-        if (t - s.asked_at[i] >= kAskEvery) {
-            s.asked_at[i] = t;
-            link::to_authority(wire::Type::StateAsk, wire::Writer(link::self()).u8(id).take());
+        if (s.gave_up[i].set && !s.gave_up[i].is(hash, m.hash)) s.gave_up[i] = {};   // a hash changed: asked again
+        if (s.gave_up[i].set) {
+            rec.note("asks given up for these hashes (until one changes or an area entry)");
+            continue;
+        }
+        bool due_now = false;
+        if (d->mode == Mode::Pull && s.differs[i] >= kPullAfter && !s.pull_due[i]) {
+            if (s.pulled[i].is(hash, m.hash)) {
+                rec.note("pulled once at these hashes: not again until one changes");
+            } else {
+                s.pull_due[i] = due_now = true;
+                s.pull_why[i] = nullptr;
+                rec.note("the host's entries are pulled from its next answer (%s)", d->part);
+            }
+        }
+        if (d->mode == Mode::Watch && s.differs[i] == kPullAfter) rec.note("no part takes the host's value here: logged only");
+        if (due_now || t - s.asked_at[i] >= kAskEvery) {
+            ask(s, i, t);
             rec.note("asked the host for its entries");
         }
     }
@@ -375,10 +492,29 @@ void on_full_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     for (size_t i = 0; i < diffs.size() && i < kDiffLines; ++i)
         items.push_back(journal::fmt("%u host=%u here=%u", diffs[i].id, diffs[i].host, diffs[i].here));
     if (!items.empty()) journal::list(journal::Area::Sync, journal::fmt("digest diff %s (id host here)", d->name).c_str(), items);
-    if (d->mode != Mode::Watch) {
+    if (kept(*d)) {
         const Entries lack = minus(host, here);
         if (!lack.empty()) repair(*d, lack, from, s.first_since_join ? "join" : "compare");
         s.first_since_join = false;
+    }
+    const size_t i = index_of(d);
+    if (d->mode == Mode::Pull && s.pull_due[i]) {
+        const char* why = s.pull_why[i];
+        s.pull_due[i] = false;
+        s.pull_why[i] = nullptr;
+        s.pulled[i] = {true, hash_of(host), hash_of(here)};   // the digest's own hashes of these entries
+        if (diffs.empty()) {
+            journal::Rec(journal::Area::Sync, "digest").note("%s pull", d->name).out("nothing to pull: the host's entries equal these now");
+        } else {
+            const size_t took = d->pull(host);
+            NXLOG_I(kTag, "Co-op digest: %s differs %u times: pulled %zu entries (%s%s; handed to the %s, %zu taken)", d->name,
+                    s.differs[i], diffs.size(), why ? "asked by " : "the authority is the truth", why ? why : "", d->part, took);
+            journal::Rec(journal::Area::Sync, "digest")
+                .note("%s differs %u times: pulled %zu entries", d->name, s.differs[i], diffs.size())
+                .in("host %zu set, here %zu set, %s", host.size(), here.size(), why ? why : "digests")
+                .out("handed to the %s: %zu taken", d->part, took)
+                .ok(took != 0);
+        }
     }
     const size_t m = std::min(diffs.size(), kReportMax);
     wire::Writer w(link::self());
@@ -406,7 +542,11 @@ void on_report_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
         .expect("none").ok(n == 0);
     if (!items.empty()) journal::list(journal::Area::Sync, journal::fmt("digest report %s n%d (id host member)", d->name, from).c_str(), items);
     if (d->mode != Mode::Union || theirs.empty()) return;
-    if (!entry::synced()) return;   // inside this process's own trip window the save is being reloaded: the next compare brings it again
+    if (!entry::synced()) {   // inside this process's own trip window the save is being reloaded: the next compare brings it again
+        journal::Rec(journal::Area::Sync, "digest report").note("%s of n%d", d->name, from)
+            .out("%zu entries only the member has not taken: this process is in its trip window", theirs.size());
+        return;
+    }
     sort_ids(theirs);
     repair(*d, theirs, from, "compare");
 }
@@ -425,6 +565,11 @@ void on_trip_filed() {
 void on_area_entry() {
     State& s = st();
     if (!link::in_session()) return;
+    for (size_t i = 0; i < kCount; ++i)   // a new area's save: given-up asks and made pulls are re-armed
+        if (s.gave_up[i].set || s.pulled[i].set) {
+            s.gave_up[i] = {};
+            s.pulled[i] = {};
+        }
     for (size_t i = 0; i < kCount; ++i) {
         const Domain& d = kDomains[i];
         if (!kept(d) || s.keep[i].empty()) continue;
@@ -452,6 +597,39 @@ void on_session_change() {
     s.trip_kept = false;
     s.compared_epoch = 0;
     s.first_since_join = true;
+    s.last.fill({});
+    s.gave_up.fill({});
+    s.pulled.fill({});
+    s.pull_due.fill(false);
+    s.pull_why.fill(nullptr);
+    s.unsynced = false;   // the claims end with the session (lease)
+}
+
+bool request_pull(uint8_t id, const char* why) {
+    State& s = st();
+    const Domain* d = domain_of(id);
+    if (!d || d->mode == Mode::Watch) return false;
+    if (!link::in_session() || link::is_authority()) return true;
+    const size_t i = index_of(d);
+    journal::Rec rec(journal::Area::Sync, "digest");
+    rec.note("%s", d->name).in("asked by %s", why);
+    if (s.gave_up[i].set) {
+        rec.out("not asked: its asks were given up for these hashes");
+        return true;
+    }
+    bool due_now = false;
+    if (d->mode == Mode::Pull && !s.pull_due[i] && !s.pulled[i].is(s.last[i].host, s.last[i].here)) {
+        s.pull_due[i] = due_now = true;
+        s.pull_why[i] = why;
+    }
+    const double t = qpc::seconds();
+    if (due_now || t - s.asked_at[i] >= kAskEvery) {
+        ask(s, i, t);
+        rec.out("asked the host for its entries (%s)", d->mode == Mode::Pull ? "pulled from its answer" : "repaired from its answer");
+    } else {
+        rec.out("asked %.0f s ago: its answer %s", t - s.asked_at[i], s.pull_due[i] ? "is pulled" : "repairs it");
+    }
+    return true;
 }
 
 void reset() { st() = State{}; }

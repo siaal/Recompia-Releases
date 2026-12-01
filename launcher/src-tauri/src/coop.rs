@@ -246,6 +246,21 @@ pub fn remove_member(root: &Path, id: &str, member: &str) -> Result<Profile, Str
     Ok(p)
 }
 
+/// Moves an online save to relay `relay`, on this PC's copy (#1071). Any member may: the creator's next invite carries it to the others
+/// (accept updates a save it has), and a member can follow without waiting for one. The room code stays: rooms are per relay.
+pub fn set_relay(root: &Path, id: &str, relay: &str) -> Result<Profile, String> {
+    let mut p = get(root, id)?;
+    if p.split {
+        return Err("A split screen save is played on this PC only: it has no relay.".into());   // the page offers no relay for one
+    }
+    if !relay_ok(relay) {
+        return Err("The relay needs an address like 192.0.2.10 or 192.0.2.10:47610.".into());
+    }
+    p.relay = relay.trim().to_string();
+    write(root, &p)?;
+    Ok(p)
+}
+
 // ---- invite and join -----------------------------------------------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
@@ -462,6 +477,13 @@ mod tests {
         let q = accept(&b, &newer, "").unwrap();
         assert_eq!((q.members.len(), q.me.as_str()), (3, misty.as_str()));
         assert!(add_member(&b, &q.id, "Dawn").is_err(), "only the creator adds players");
+        // a new relay (#1071): the creator's next invite moves the member's copy; a member may move theirs first
+        let p = set_relay(&a, &p.id, "198.51.100.7:47611").unwrap();
+        assert_eq!(accept(&b, &invite(&a, &p.id).unwrap(), "").unwrap().relay, "198.51.100.7:47611");
+        assert_eq!(set_relay(&b, &p.id, "203.0.113.8").unwrap().room_code, p.room_code, "the room stays");
+        assert!(set_relay(&b, &p.id, "relay.example.org").is_err());
+        let split = create_split(&a, "Local", &["Alpha".into(), "Beta".into()]).unwrap();
+        assert!(set_relay(&a, &split.id, "192.0.2.10").is_err(), "a split save has no relay");
         assert!(accept(&a, &newer, "").is_err(), "the creator does not join their own save");
         let p = remove_member(&a, &p.id, &misty).unwrap();
         assert!(accept(&b, &invite(&a, &p.id).unwrap(), "").is_err(), "removed from the save");

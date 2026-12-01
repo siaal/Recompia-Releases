@@ -61,7 +61,8 @@ export async function render(el, ctx) {
 
   const dlssModule = createDlss(h);
   const controls = createControls(h, dlssModule);
-  const modules = [controls, dlssModule, createProfileActions(h), createSaveActions(h), createSteamActions(h),
+  const steam = createSteamActions(h);
+  const modules = [controls, dlssModule, createProfileActions(h, steam), createSaveActions(h), steam,
     createRepairActions(h), createUpdateActions(h), createGameActions(h), createOnlineActions(h), createThemeActions(h)];
   const ACTIONS = Object.assign({}, ...modules.map((m) => m.actions));
 

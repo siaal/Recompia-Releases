@@ -40,12 +40,20 @@ bool is_choice(const Spec& sp, std::string_view v) {
     return false;
 }
 
-// In force at once, then saved to the game ini, relative to the game folder (the working folder of an installed game, pkp_main.cpp). A
-// run started with --ini or NXRT_INI reads another file: the value is then saved to the game ini all the same (when it exists).
+// A player key with a player's file loaded ([play] player_ini, nxrt/config.h): in force in the layer at once and saved to that file.
+// Otherwise in force at once, then saved to the game ini, relative to the game folder (the working folder of an installed game,
+// pkp_main.cpp). A run started with --ini or NXRT_INI reads another file: the value is then saved to the game ini all the same (when it
+// exists).
 bool store(const Spec& sp, const std::string& text) {
+    std::string err;
+    if (sp.scope == Scope::Player && !config_layer_path().empty()) {
+        if (config_layer_store(kSection, sp.name, text.c_str(), &err)) return true;
+        NXLOG_W(kTag, "settings: [pkp] %s = %s is in force but not saved to the player's %s: %s", sp.name, text.c_str(),
+                config_layer_path().c_str(), err.c_str());
+        return false;
+    }
     config_set(kSection, sp.name, text.c_str());
     const char* ini = game::info().game_ini;
-    std::string err;
     if (!*ini) err = "the game names no ini file";
     else if (ini_file_set_value(ini, kSection, sp.name, text, &err)) return true;
     NXLOG_W(kTag, "settings: [pkp] %s = %s is in force but not saved: %s", sp.name, text.c_str(), err.c_str());

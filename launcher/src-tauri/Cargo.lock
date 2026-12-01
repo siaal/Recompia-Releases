@@ -2707,6 +2707,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "dirs",
  "flate2",
  "gilrs",
  "libc",

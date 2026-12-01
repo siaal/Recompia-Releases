@@ -8,6 +8,10 @@ namespace nxrt {
 
 struct InitOptions {
     const char* ini_path = nullptr;     // nullptr: NXRT_INI env, else "nxrt.ini" in the current directory (missing file is fine)
+    // A key of that ini, as {section, key}, that names a file layered over it (config_load_layer, nxrt/config.h); read right after the
+    // ini, before anything else reads the configuration. Null section: no layer. An empty or missing value: no layer.
+    const char* layer_section = nullptr;
+    const char* layer_key = nullptr;
     const char* log_path = nullptr;     // nullptr: [log] path / NXRT_LOG, else "nxrt.log"
     bool crash_handler = true;          // install the HOST EXCEPTION reporter
     bool watchdog = true;               // start the freeze watchdog ([diag] watchdog_seconds, default 10, < 0 disables)

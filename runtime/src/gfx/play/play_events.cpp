@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play mode: input event routing (handle_event), pad polling and rumble.
 #include "play_state.h"
+
+#include <cmath>
+#include "../../os/os_android_vibrator.h"
 #include "nxrt/key_state.h"
 #include "nxrt/perf_report.h"
 
@@ -31,6 +34,8 @@ void vib_sink(uint32_t slot, int hand, const hid::VibrationValue& v, void*) {
     G& st = g();
     st.vib[hand][0].store(v.amp_low);
     st.vib[hand][1].store(v.amp_high);
+    st.vib[hand][2].store(v.freq_low);
+    st.vib[hand][3].store(v.freq_high);
 }
 
 // The pointer is over a slider's track in the game's menu (its menu hooks are active this frame): the wheel steps the value.
@@ -190,6 +195,40 @@ void handle_event(const input::Event& e, uint64_t now) {
 // Shortest gap between two rumble writes to the pads (30 per second).
 constexpr uint64_t kRumbleMinGapNs = 1000000000ull / 30;
 
+// The game's rumble on the device's own motor (os_android_vibrator.h) while no pad with motors is read. The two hands merge band by band
+// (the stronger hand's amplitude and frequency), then into one strength and pitch (map_rumble_one_motor). Each call restarts the motor,
+// so it is told only when the strength moves by more than kMotorStep or (on a motor that plays pitch) the pitch by more than 10 %, at
+// most 30 times a second, and again every kMotorRefreshNs while it plays (each play lasts kMotorPlayMs, so a stall in the frame loop
+// ends it).
+constexpr float kMotorStep = 0.04f;
+constexpr uint64_t kMotorRefreshNs = 200 * kMs;
+constexpr uint32_t kMotorPlayMs = 300;
+
+void device_motor(uint64_t now, bool pad_motors) {
+    G& st = g();
+    float hz = 0.f, s = 0.f;
+    if (!pad_motors) {
+        hid::VibrationValue v;
+        v.amp_low = v.amp_high = 0.f;
+        for (int h = 0; h < 2; ++h) {
+            const float al = st.vib[h][0].load(), ah = st.vib[h][1].load();
+            if (al > v.amp_low) { v.amp_low = al; v.freq_low = st.vib[h][2].load(); }
+            if (ah > v.amp_high) { v.amp_high = ah; v.freq_high = st.vib[h][3].load(); }
+        }
+        s = map_rumble_one_motor(v, st.settings.pad, &hz);
+        if (!os::vibrator::pitch()) hz = 0.f;   // a pitch change alone would restart a motor that cannot play it
+    }
+    if (s == 0.f && st.motor_strength == 0.f) return;
+    const bool stop = s == 0.f;
+    const bool moved = std::fabs(s - st.motor_strength) > kMotorStep || std::fabs(hz - st.motor_hz) > 0.1f * st.motor_hz;
+    const bool due = now - st.motor_sent_ns >= kRumbleMinGapNs && (moved || now - st.motor_sent_ns >= kMotorRefreshNs);
+    if (!stop && !due) return;
+    os::vibrator::play(s, hz, kMotorPlayMs);
+    st.motor_strength = s;
+    st.motor_hz = hz;
+    st.motor_sent_ns = now;
+}
+
 // Reads every pad this window plays (own_pads: all the open ones, or in split screen its one), merges them (buttons OR, the stick with the
 // larger deflection wins) and publishes the result to the source.
 void poll_pads(uint64_t now) {
@@ -212,6 +251,7 @@ void poll_pads(uint64_t now) {
     const bool rumble_slot = now - st.last_rumble_ns >= kRumbleMinGapNs;
     const bool rumble_changed = rumble_slot && (lo != st.rumble_lo || hi != st.rumble_hi);
     const bool rumble_refresh = (lo || hi) && now - st.last_rumble_ns > 100 * kMs;
+    bool pad_motors = false;   // a pad that is read has motors; otherwise the device's own motor plays the rumble (touch controls)
     const uint32_t quit_combo = st.settings.quit.pad;
     bool quit_held = false, overlay_held = false;
     // [overlay] pad: the same combination as the quit one would open two things at once, so it is ignored (warned about once per pair)
@@ -257,6 +297,7 @@ void poll_pads(uint64_t now) {
                 have_six = true;
             }
         }
+        if (infos[i].rumble) pad_motors = true;
         if (rumble_changed || rumble_refresh) platform::gamepad_rumble(infos[i].id, lo, hi, 250);
     }
     if (rumble_changed || rumble_refresh) {
@@ -264,6 +305,7 @@ void poll_pads(uint64_t now) {
         st.rumble_hi = hi;
         st.last_rumble_ns = now;
     }
+    device_motor(now, pad_motors);
     // The quit prompt opens on the rising edge of the combination. It opens before the overlay sees this poll, so the combination's buttons
     // are held back from now on (set_keyboard_pad below), and after the prompt closes until they are released. A button of it pressed alone a
     // poll earlier did reach the game.

@@ -9,10 +9,18 @@
 // Per family, on each process (game thread unless said):
 //   Off     no row answers: the game's own answer (own records offline and on the authority, the copy of the host's on a member)
 //   Asking  a member in the session's channel with its visitor bit (GM+0x90 bit 2) set, so the host's world is loading or loaded:
-//           it sends StageAsk every kAskEvery seconds until a StageTable arrives (an older authority never answers: rows stay off)
+//           it sends StageAsk every kAskEvery seconds until a StageTable arrives: a bounded ask (pkp_coop_lease_ask.h, stage.ask),
+//           given up after kAskTries with a refusal line (census C-11): its rows stay off until the mode starts again. An authority
+//           whose mode is not on answers "not now" with its reason (a StageTable of 0 records, C-14), so the member's log says why.
 //   On      the rows answer Cloud. The authority got there by copying its own fields into the Cloud set once its area was settled
 //           (nothing in the join snapshot carries these records: 0x570bfc / 0x571f40 / 0x572200 read no talk offset), a member by
 //           writing the authority's StageTable over its Cloud set (its own Cloud fields kept, written back when the mode ends)
+//   Check   while On, a member asks again every kCheckEvery seconds and compares the answer's tally column (the byte the game's
+//           replication carries, so the one that must stay equal; the other fields are per process or carried rounded) with its
+//           own Cloud set's: kRetakeAfter answers in a row that differ (one can be a mark still on its way) and the member takes the
+//           authority's tally byte of every record (not while it talks: its own armed byte is on its way; the other fields stay
+//           per process; its own Cloud fields, `before`, are kept for the mode's end). One re-take per
+//           pair of columns: one that did not settle it is not made again until either column changes.
 //   The mode ends at the end of this process's channel session, at reset, and at Cloud Island (stage 0x11, which co-op never enters:
 //   pkp_coop_doors.cpp): the authority copies the Cloud fields into its own set (the Cloud set keeps the group's), a member writes
 //   back what its Cloud set held before the seed.
@@ -30,6 +38,7 @@
 // line and a member line of the same table compare; the tally (records with the family's tally byte set) compares after the seed too,
 // as the game replicates that byte (talk: +0x10).
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_lease_ask.h"
 #include "core/pkp_coop_saveset.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
@@ -53,9 +62,12 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 constexpr double kAskEvery = 5.0;       // a member asks again until the authority answers (it answers only while its mode is on)
-constexpr unsigned kAskLogEvery = 12;   // a member that still asks logs it once a minute
+constexpr uint8_t kAskTries = 36;       // and gives up after this many (3 min: past the authority's longest trip window, 120 s)
+constexpr uint16_t kNotOn = 1, kNotLoading = 2;   // a "not now" StageTable's reason (its field-bytes word)
 constexpr double kCountEvery = 60.0;    // the answer counts in the log
 constexpr double kLoadLate = 30.0;      // a set-aside load whose fix-up has not run this long after, once settled, is logged
+constexpr double kCheckEvery = 60.0;    // a member whose mode is on asks again for the authority's fields, to compare
+constexpr unsigned kRetakeAfter = 2;    // answers in a row whose tally column differs: the fields are taken again
 constexpr uint32_t kLoadStageData = 0;  // 0x5a8748's w2: the stage data load
 constexpr uint8_t kEntryVisited = 1;    // GM+0x24 at a load job: a visited area (its STGDAT is read)
 
@@ -128,11 +140,16 @@ struct Fam {
     std::atomic<uint32_t> answers{0};       // Cloud answers since the last count line
     std::atomic<uint32_t> passes_off{0};    // rows reached with the mode off (or a load in flight), since the last count line
     uint64_t answered = 0;                  // game thread: Cloud answers since the mode turned on
-    double asked_at = 0.0;                  // game thread: a member's last StageAsk
-    unsigned asks = 0;
+    unsigned asks = 0;                      // game thread: a member's StageAsks while asking
+    bool ask_given_up = false;              // game thread, a member: the ask went unanswered; not asked again until the mode ends
+    uint16_t not_now = 0;                   // game thread, a member: the authority's last "not now" reason (0: none)
     bool late_logged = false;               // game thread: the missing fix-up of this load was logged
     std::vector<uint8_t> aside;             // under State::copy: the group's fields at the load job
     std::vector<uint8_t> before;            // under State::copy, a member: its Cloud fields before the seed
+    double checked_at = 0.0;                // game thread, a member: its last check ask while on
+    unsigned checks = 0, differs = 0;       // game thread, a member: check answers, and how many in a row differed
+    bool retook = false;                    // game thread, a member: a re-take was made at these two columns
+    unsigned long long retook_host = 0, retook_here = 0;
 };
 struct State {
     std::array<Fam, kFamilyCount> fam;
@@ -148,6 +165,10 @@ State& st() {
     return s;
 }
 
+const char* not_now_name(uint16_t why) {
+    return why == kNotOn ? "its mode is not on" : why == kNotLoading ? "an area load is in flight there" : "?";
+}
+
 const Desc& desc(Family f) { return kFamilies[static_cast<size_t>(f)]; }
 Fam& fam(Family f) { return st().fam[static_cast<size_t>(f)]; }
 const Desc* by_wire(uint8_t wire) {
@@ -155,6 +176,30 @@ const Desc* by_wire(uint8_t wire) {
         if (d.wire == wire) return &d;
     return nullptr;
 }
+
+// A member's StageAsk while its family asks (key: the family's wire id).
+void send_ask(const Desc& d) {
+    ++fam(d.id).asks;
+    if (!link::to_authority(wire::Type::StageAsk, wire::Writer(link::self()).u8(d.wire).take()))
+        NXLOG_W(kTag, "Co-op stage: %s: StageAsk %u not queued (the channel did not take it)", d.name, fam(d.id).asks);
+}
+bool ask_answered(uint64_t key) {
+    const Desc* d = by_wire(static_cast<uint8_t>(key));
+    return !d || fam(d->id).mode.load(std::memory_order_acquire) != Mode::Asking;
+}
+void ask_again(uint64_t key) {
+    if (const Desc* d = by_wire(static_cast<uint8_t>(key))) send_ask(*d);
+}
+void ask_given_up(uint64_t key, const char*) {
+    const Desc* d = by_wire(static_cast<uint8_t>(key));
+    if (!d) return;
+    Fam& f = fam(d->id);
+    f.ask_given_up = true;
+    NXLOG_W(kTag, "Co-op stage: %s: no StageTable after %u asks (the authority's last word: %s); this member's rows stay off until "
+            "the mode starts again", d->name, f.asks, f.not_now ? not_now_name(f.not_now) : "none");
+}
+constexpr lease::ask::Family kAsk{lease::KindId::StageAsk, "stage.ask", kAskEvery, kAskTries, &ask_answered, &ask_again, &ask_given_up,
+                                  {"stage.ask_unanswered", journal::Area::Sync, 60.0}};
 
 uint64_t save_root() { return guest::rd<uint64_t>(base() + layout::kSaveRoot); }
 uint64_t set_at(const Desc& d, uint64_t set) {
@@ -257,7 +302,13 @@ void end(Family id, const char* why) {
             static_cast<unsigned long long>(f.answered + f.answers.exchange(0, std::memory_order_relaxed)));
     f.answered = 0;
     f.asks = 0;
+    f.ask_given_up = false;
+    f.not_now = 0;
+    lease::ask::done<kAsk>(d.wire, "the mode ended");
     f.late_logged = false;
+    f.checked_at = 0.0;
+    f.checks = f.differs = 0;
+    f.retook = false;
     bool any = false;
     for (const Fam& o : s.fam) any = any || o.mode.load(std::memory_order_acquire) != Mode::Off;
     if (!any) {
@@ -287,13 +338,10 @@ void seed_authority(Family id) {
 void ask(Family id) {
     const Desc& d = desc(id);
     Fam& f = fam(id);
-    const double now = qpc::seconds();
-    if (f.asks && now - f.asked_at < kAskEvery) return;
-    const bool queued = link::to_authority(wire::Type::StageAsk, wire::Writer(link::self()).u8(d.wire).take());
-    f.asked_at = now;
-    if (f.asks++ % kAskLogEvery == 0)
-        NXLOG_I(kTag, "Co-op stage: %s: asked the authority (node %d) for its Cloud fields (ask %u%s)", d.name, link::authority(),
-                f.asks, queued ? "" : ", not queued");
+    if (f.ask_given_up || lease::ask::asking<kAsk>(d.wire)) return;
+    send_ask(d);
+    lease::ask::start<kAsk>(d.wire);
+    NXLOG_I(kTag, "Co-op stage: %s: asked the authority (node %d) for its Cloud fields", d.name, link::authority());
 }
 
 // A row's call is `bl 0x77ecb0` (checked the first time the row is reached).
@@ -331,6 +379,57 @@ void count_line(double now, bool in) {
                     f.loading.load(std::memory_order_acquire) ? ", an area load in flight" : "");
         if (settled_on(mode, f)) log_live(kFamilies[i], "now");
     }
+}
+
+// A member whose mode is on: the authority's answer to its check ask against its own Cloud set (game thread).
+void check_table(const Desc& d, Fam& f, int from, const std::vector<uint8_t>& fields, const Sum& g) {
+    std::vector<uint8_t> live;
+    {
+        std::lock_guard<std::mutex> lock(st().copy);
+        if (!pack(d, d.cloud, &live)) return;
+    }
+    const Sum h = sum_of(d, live);
+    ++f.checks;
+    if (h.column == g.column) {
+        if (f.differs)
+            NXLOG_I(kTag, "Co-op stage: %s: the Cloud set's tally column equals the authority's again (column %016llx, %u set) after %u "
+                    "differing checks", d.name, g.column, g.tally, f.differs);
+        f.differs = 0;
+        f.retook = false;
+        return;
+    }
+    ++f.differs;
+    unsigned records = 0;
+    for (uint32_t i = 0; i < d.count; ++i)
+        records += fields[i * d.bytes + (d.tally - d.at)] != live[i * d.bytes + (d.tally - d.at)];
+    NXLOG_W(kTag, "Co-op stage: %s: check %u: the Cloud set's tally column differs from node %d's (here %016llx, %u set; the "
+            "authority's %016llx, %u set; %u records differ; %u checks in a row)", d.name, f.checks, from, h.column, h.tally, g.column,
+            g.tally, records, f.differs);
+    if (f.differs < kRetakeAfter) return;
+    if (f.retook && f.retook_host == g.column && f.retook_here == h.column) {
+        NXLOG_I(kTag, "Co-op stage: %s: taken again once at these columns already: not again until one changes", d.name);
+        return;
+    }
+    if (talk::talking()) {   // this member's own armed byte reaches the host only at its talk's end: the next check decides
+        NXLOG_I(kTag, "Co-op stage: %s: not taken again now: this member is talking (the next check decides)", d.name);
+        return;
+    }
+    {   // the tally byte alone: the other fields are per process (TALK-PILOT-DESIGN 1a), the seed's copy of them stays
+        std::lock_guard<std::mutex> lock(st().copy);
+        const uint64_t at = set_at(d, d.cloud);
+        if (!at) {
+            NXLOG_W(kTag, "Co-op stage: %s: node %d's tally column not taken: no save data (the next check asks again)", d.name, from);
+            return;
+        }
+        for (uint32_t i = 0; i < d.count; ++i)
+            guest::wr<uint8_t>(at + i * d.size + d.tally, fields[i * d.bytes + (d.tally - d.at)]);
+    }
+    f.retook = true;
+    f.retook_host = g.column;
+    f.retook_here = h.column;
+    NXLOG_W(kTag, "Co-op stage: %s: the authority's tally column (+0x%llx) taken after %u differing checks: %u records written, %u "
+            "set now (column %016llx; here it was %016llx, %u set); this member's own fields stay kept for the mode's end", d.name,
+            static_cast<unsigned long long>(d.tally), f.differs, records, g.tally, g.column, h.column, h.tally);
 }
 
 // The set-aside fields back into the Cloud set after an area load: at the fix-up, or kLoadLate after a load whose fix-up never ran
@@ -479,10 +578,13 @@ void on_ask_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
         NXLOG_W(kTag, "Co-op stage: node %d asks for family %u, which this build's table does not have", from, w);
         return;
     }
-    if (!on(d->id)) {
-        NXLOG_I(kTag, "Co-op stage: %s: node %d asks: not answered, the mode here is %s%s (it asks again)", d->name, from,
-                mode_name(fam(d->id).mode.load(std::memory_order_acquire)),
-                fam(d->id).loading.load(std::memory_order_acquire) ? " with an area load in flight" : "");
+    if (!on(d->id)) {   // "not now" with the reason (census C-14): a StageTable of 0 records
+        const bool loading = fam(d->id).loading.load(std::memory_order_acquire);
+        const Mode mode = fam(d->id).mode.load(std::memory_order_acquire);
+        const uint16_t why = mode == Mode::On && loading ? kNotLoading : kNotOn;
+        link::to_node(from, wire::Type::StageTable, wire::Writer(link::self()).u8(d->wire).u16(0).u16(why).take());
+        NXLOG_I(kTag, "Co-op stage: %s: node %d asks: not now, the mode here is %s%s (told; it asks again)", d->name, from,
+                mode_name(mode), loading ? " with an area load in flight" : "");
         return;
     }
     std::vector<uint8_t> fields;
@@ -508,6 +610,14 @@ void on_table_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     const uint32_t n = r.u16(), m = r.u16();
     if (!r.ok() || link::is_authority()) return;
     const Desc* d = by_wire(w);
+    if (d && n == 0) {   // the authority's "not now" (m: why); logged when the reason changes
+        Fam& f = fam(d->id);
+        if (f.not_now != m)
+            NXLOG_I(kTag, "Co-op stage: %s: node %d says not now: %s (ask %u; this member asks again)", d->name, from,
+                    not_now_name(static_cast<uint16_t>(m)), f.asks);
+        f.not_now = static_cast<uint16_t>(m);
+        return;
+    }
     if (!d || n != d->count || m != d->bytes) {
         NXLOG_W(kTag, "Co-op stage: node %d's StageTable (family %u, %u records x %u bytes) does not match this build's table%s", from,
                 w, n, m, d ? "" : " (no such family)");
@@ -522,6 +632,10 @@ void on_table_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     Fam& f = fam(d->id);
     const Mode mode = f.mode.load(std::memory_order_acquire);
     const Sum g = sum_of(*d, fields);
+    if (mode == Mode::On) {
+        check_table(*d, f, from, fields, g);
+        return;
+    }
     if (mode != Mode::Asking) {
         NXLOG_I(kTag, "Co-op stage: %s: node %d's Cloud fields (sum %016llx) not taken: the mode here is %s", d->name, from, g.hash,
                 mode_name(mode));
@@ -537,6 +651,7 @@ void on_table_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
         f.before = before;
         f.mode.store(Mode::On, std::memory_order_release);
     }
+    lease::ask::done<kAsk>(d->wire, "a StageTable came");
     const Sum b = sum_of(*d, before);
     NXLOG_I(kTag, "Co-op stage: %s on (a member): node %d's Cloud fields taken after %u asks: %zu bytes, sum %016llx, %u with +0x%llx "
             "set (column %016llx; this member's Cloud set held sum %016llx, %u set: written back when the mode ends)", d->name, from,
@@ -571,6 +686,14 @@ void tick(bool in_game) {
             }
         }
         if (mode == Mode::Asking) ask(d.id);
+        if (mode == Mode::On && !s.authority.load(std::memory_order_acquire) && now - f.checked_at >= kCheckEvery) {
+            if (!f.checked_at) {
+                f.checked_at = now;   // the first check a kCheckEvery after the seed: its replication has had time
+            } else {
+                f.checked_at = now;
+                link::to_authority(wire::Type::StageAsk, wire::Writer(link::self()).u8(d.wire).take());
+            }
+        }
         if (f.loading.load(std::memory_order_acquire) && !f.late_logged &&
             now - f.loading_since.load(std::memory_order_relaxed) > kLoadLate && session::area_settled(in_game)) {
             f.late_logged = true;
@@ -581,6 +704,15 @@ void tick(bool in_game) {
     count_line(now, in);
 }
 
+void verify_sites() {
+    size_t bad = 0, resets = 0;
+    for (size_t i = 0; i < kRowCount; ++i) {
+        if (kRows[i].reset) ++resets;
+        if (!check(kRows[i])) ++bad;   // check() logs each row that has no `bl 0x77ecb0` behind it
+    }
+    NXLOG_I(kTag, "Co-op stage: %zu rows (%zu resets) checked at start, %zu left off", kRowCount, resets, bad);
+}
+
 void reset() {
     State& s = st();
     for (const Desc& d : kFamilies) end(d.id, "co-op reset");
@@ -588,7 +720,6 @@ void reset() {
         f.answers.store(0, std::memory_order_relaxed);
         f.passes_off.store(0, std::memory_order_relaxed);
         f.answered = 0;
-        f.asked_at = 0.0;
         f.asks = 0;
         f.late_logged = false;
     }

@@ -3,14 +3,334 @@
   "format": 1,
   "name": "Recompia",
   "repo": "Dittobyte/Recompia",
-  "start": {
-    "program": ["Recompia.exe", "Recompia.AppImage", "Recompia", "PokopiaLauncher.exe", "PokopiaLauncher.AppImage", "PokopiaLauncher"]
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own dump of the game for Nintendo Switch 2, version 2.0.1a (update 655360), as one decrypted .nup file.",
+      "formats": [{ "type": "file", "extensions": ["nup"] }],
+      "check": { "nup_build_id": "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e" }
+    },
+    {
+      "id": "dlc1",
+      "label": "Optional: the decrypted add-on (DLC) .nsp.",
+      "role": "dlc",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["nsp"] }]
+    }
+  ],
+  "prepare": {
+    "program": ["Recompia.exe", "Recompia.AppImage", "Recompia"],
+    "args": ["--set-up", "--dump={input:game}", "--dlc={input:dlc1}"],
+    "label": "Builds the game and its shaders from your dump",
+    "done": ["{install}/build/done.json", "{install}/shader_cache/spirv/results.tsv"],
+    "keeps_copy": true
   },
+  "start": { "program": ["Recompia.exe", "Recompia.AppImage", "Recompia", "PokopiaLauncher.exe", "PokopiaLauncher.AppImage", "PokopiaLauncher"] },
   "saves": ["{install}/save"],
   "folders": {
+    "game": [{ "path": "{install}/nup_dump" }, { "path": "{install}" }],
     "saves": [{ "path": "{install}/save" }],
     "logs": [{ "path": "{install}" }]
   },
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{install}/controls.ini", "if": "{install}/controls.ini" }] },
+    { "id": "game", "format": "ini", "file": [{ "path": "{install}/pkp.ini", "if": "{install}/pkp.ini" }] }
+  ],
+  "groups": [{ "id": "Display" }, { "id": "Graphics" }, { "id": "Audio" }, { "id": "Controls" }, { "id": "Gameplay" }],
+  "settings": [
+    {
+      "id": "window_mode",
+      "label": "Window",
+      "group": "Display",
+      "choices": [
+        { "label": "Windowed", "set": { "display/window_mode": "windowed" } },
+        { "label": "Borderless", "set": { "display/window_mode": "borderless" } },
+        { "label": "Fullscreen", "set": { "display/window_mode": "exclusive" } }
+      ],
+      "defaults": { "display/window_mode": "windowed" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "group": "Display",
+      "choices": [
+        { "label": "Automatic", "set": { "display/aspect": "auto" } },
+        { "label": "16:9", "set": { "display/aspect": "16:9" } },
+        { "label": "16:10", "set": { "display/aspect": "16:10" } },
+        { "label": "21:9", "set": { "display/aspect": "21:9" } },
+        { "label": "32:9", "set": { "display/aspect": "32:9" } }
+      ],
+      "defaults": { "display/aspect": "auto" }
+    },
+    {
+      "id": "keep_aspect",
+      "label": "Letterbox instead of stretching",
+      "group": "Display",
+      "choices": [{ "label": "Off", "set": { "display/keep_aspect": "0" } }, { "label": "On", "set": { "display/keep_aspect": "1" } }],
+      "defaults": { "display/keep_aspect": "1" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Display",
+      "choices": [{ "label": "Off", "set": { "display/vsync": "0" } }, { "label": "On", "set": { "display/vsync": "1" } }],
+      "defaults": { "display/vsync": "0" }
+    },
+    {
+      "id": "fps_show",
+      "label": "Frame rate counter",
+      "group": "Display",
+      "choices": [{ "label": "Off", "set": { "fps/show": "0" } }, { "label": "On", "set": { "fps/show": "1" } }],
+      "defaults": { "fps/show": "0" }
+    },
+    {
+      "id": "upscale_mode",
+      "label": "Upscaler",
+      "group": "Graphics",
+      "help": "FSR 3 and DLSS / DLAA run where the PC has them, else as Off. DLSS needs its file, downloaded in the Recompia launcher (Settings > Graphics).",
+      "choices": [
+        { "label": "Off", "set": { "upscale/mode": "off" } },
+        { "label": "Nearest (sharp pixels)", "set": { "upscale/mode": "nearest" } },
+        { "label": "FSR 1", "set": { "upscale/mode": "fsr1" } },
+        { "label": "FSR 3", "set": { "upscale/mode": "fsr3" } },
+        { "label": "DLSS", "set": { "upscale/mode": "dlss" } },
+        { "label": "DLAA", "set": { "upscale/mode": "dlaa" } },
+        { "label": "SGSR 2 (temporal)", "set": { "upscale/mode": "sgsr2" } }
+      ],
+      "defaults": { "upscale/mode": "off" }
+    },
+    {
+      "id": "upscale_quality",
+      "label": "Upscaling quality",
+      "group": "Graphics",
+      "help": "For FSR 3 and DLSS.",
+      "choices": [
+        { "label": "Native", "set": { "upscale/quality": "native" } },
+        { "label": "Quality", "set": { "upscale/quality": "quality" } },
+        { "label": "Balanced", "set": { "upscale/quality": "balanced" } },
+        { "label": "Performance", "set": { "upscale/quality": "performance" } },
+        { "label": "Ultra performance", "set": { "upscale/quality": "ultra_performance" } }
+      ],
+      "defaults": { "upscale/quality": "quality" }
+    },
+    {
+      "id": "uniform_snapshot",
+      "label": "Shader constants in video memory",
+      "group": "Graphics",
+      "advanced": true,
+      "choices": [
+        { "label": "Automatic", "set": { "display/uniform_snapshot": "auto" } },
+        { "label": "On", "set": { "display/uniform_snapshot": "on" } },
+        { "label": "Off", "set": { "display/uniform_snapshot": "off" } }
+      ],
+      "defaults": { "display/uniform_snapshot": "auto" }
+    },
+    {
+      "id": "mute_unfocused",
+      "label": "Mute when not focused",
+      "group": "Audio",
+      "choices": [{ "label": "Off", "set": { "audio/mute_unfocused": "0" } }, { "label": "On", "set": { "audio/mute_unfocused": "1" } }],
+      "defaults": { "audio/mute_unfocused": "0" }
+    },
+    {
+      "id": "invert_x",
+      "label": "Invert horizontal",
+      "group": "Controls",
+      "choices": [{ "label": "Off", "set": { "mouse/invert_x": "0" } }, { "label": "On", "set": { "mouse/invert_x": "1" } }],
+      "defaults": { "mouse/invert_x": "0" }
+    },
+    {
+      "id": "invert_y",
+      "label": "Invert vertical",
+      "group": "Controls",
+      "choices": [{ "label": "Off", "set": { "mouse/invert_y": "0" } }, { "label": "On", "set": { "mouse/invert_y": "1" } }],
+      "defaults": { "mouse/invert_y": "0" }
+    },
+    {
+      "id": "prompt_style",
+      "label": "Button icons",
+      "group": "Controls",
+      "choices": [
+        { "label": "Automatic", "set": { "prompts/style": "auto" } },
+        { "label": "Switch", "set": { "prompts/style": "switch" } },
+        { "label": "Xbox", "set": { "prompts/style": "xbox" } },
+        { "label": "PlayStation", "set": { "prompts/style": "playstation" } },
+        { "label": "Steam Controller", "set": { "prompts/style": "steam" } },
+        { "label": "Steam Deck", "set": { "prompts/style": "steamdeck" } },
+        { "label": "Nintendo Switch", "set": { "prompts/style": "switch1" } },
+        { "label": "Nintendo Switch 2", "set": { "prompts/style": "switch2" } },
+        { "label": "Wii U", "set": { "prompts/style": "wiiu" } },
+        { "label": "Steam Frame", "set": { "prompts/style": "steamframe" } },
+        { "label": "Valve Index", "set": { "prompts/style": "index" } },
+        { "label": "Touch", "set": { "prompts/style": "touch" } },
+        { "label": "Keyboard and mouse", "set": { "prompts/style": "keyboard" } }
+      ],
+      "defaults": { "prompts/style": "auto" }
+    },
+    {
+      "id": "jump_momentum",
+      "label": "Running jump keeps speed",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/jump_momentum": "0" } }, { "label": "On", "set": { "pkp/jump_momentum": "1" } }],
+      "defaults": { "pkp/jump_momentum": "1" }
+    },
+    {
+      "id": "camera_aim",
+      "label": "Camera aim",
+      "group": "Gameplay",
+      "in": "game",
+      "help": "Abilities and tools aim where the camera looks instead of where your character faces.",
+      "choices": [{ "label": "Off", "set": { "pkp/camera_aim": "0" } }, { "label": "On", "set": { "pkp/camera_aim": "1" } }],
+      "defaults": { "pkp/camera_aim": "1" }
+    },
+    {
+      "id": "camera_aim_reach",
+      "label": "Extra reach in blocks",
+      "group": "Gameplay",
+      "in": "game",
+      "when": { "pkp/camera_aim": "1" },
+      "choices": [
+        { "label": "Off", "set": { "pkp/camera_aim_reach": "0" } },
+        { "label": "1", "set": { "pkp/camera_aim_reach": "1" } },
+        { "label": "2", "set": { "pkp/camera_aim_reach": "2" } },
+        { "label": "3", "set": { "pkp/camera_aim_reach": "3" } },
+        { "label": "4", "set": { "pkp/camera_aim_reach": "4" } }
+      ],
+      "defaults": { "pkp/camera_aim_reach": "0" }
+    },
+    {
+      "id": "inventory_sort",
+      "label": "Sort button in the bag and containers",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/inventory_sort": "0" } }, { "label": "On", "set": { "pkp/inventory_sort": "1" } }],
+      "defaults": { "pkp/inventory_sort": "1" }
+    },
+    {
+      "id": "inventory_autosort",
+      "label": "Sort each time the bag opens",
+      "group": "Gameplay",
+      "in": "game",
+      "when": { "pkp/inventory_sort": "1" },
+      "choices": [{ "label": "Off", "set": { "pkp/inventory_autosort": "0" } }, { "label": "On", "set": { "pkp/inventory_autosort": "1" } }],
+      "defaults": { "pkp/inventory_autosort": "0" }
+    },
+    {
+      "id": "box_tabs",
+      "label": "Storage box tabs",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/box_tabs": "0" } }, { "label": "On", "set": { "pkp/box_tabs": "1" } }],
+      "defaults": { "pkp/box_tabs": "0" }
+    },
+    {
+      "id": "box_tab_pages",
+      "label": "Pages per storage box",
+      "group": "Gameplay",
+      "in": "game",
+      "when": { "pkp/box_tabs": "1" },
+      "choices": [
+        { "label": "2", "set": { "pkp/box_tab_pages": "2" } },
+        { "label": "3", "set": { "pkp/box_tab_pages": "3" } },
+        { "label": "4", "set": { "pkp/box_tab_pages": "4" } },
+        { "label": "5", "set": { "pkp/box_tab_pages": "5" } },
+        { "label": "6", "set": { "pkp/box_tab_pages": "6" } },
+        { "label": "7", "set": { "pkp/box_tab_pages": "7" } },
+        { "label": "8", "set": { "pkp/box_tab_pages": "8" } },
+        { "label": "9", "set": { "pkp/box_tab_pages": "9" } },
+        { "label": "10", "set": { "pkp/box_tab_pages": "10" } },
+        { "label": "11", "set": { "pkp/box_tab_pages": "11" } },
+        { "label": "12", "set": { "pkp/box_tab_pages": "12" } }
+      ],
+      "defaults": { "pkp/box_tab_pages": "4" }
+    },
+    {
+      "id": "big_box_tabs",
+      "label": "Tabs per big storage box",
+      "group": "Gameplay",
+      "in": "game",
+      "when": { "pkp/box_tabs": "1" },
+      "choices": [
+        { "label": "1", "set": { "pkp/big_box_tabs": "1" } },
+        { "label": "2", "set": { "pkp/big_box_tabs": "2" } },
+        { "label": "3", "set": { "pkp/big_box_tabs": "3" } },
+        { "label": "4", "set": { "pkp/big_box_tabs": "4" } },
+        { "label": "5", "set": { "pkp/big_box_tabs": "5" } },
+        { "label": "6", "set": { "pkp/big_box_tabs": "6" } }
+      ],
+      "defaults": { "pkp/big_box_tabs": "4" }
+    },
+    {
+      "id": "craft_search",
+      "label": "Search in the crafting screen",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/craft_search": "0" } }, { "label": "On", "set": { "pkp/craft_search": "1" } }],
+      "defaults": { "pkp/craft_search": "0" }
+    },
+    {
+      "id": "save_now",
+      "label": "Save button in the pause menu",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/save_now": "0" } }, { "label": "On", "set": { "pkp/save_now": "1" } }],
+      "defaults": { "pkp/save_now": "1" }
+    },
+    {
+      "id": "item_editor",
+      "label": "Item editor (experimental)",
+      "group": "Gameplay",
+      "in": "game",
+      "help": "Adds an Items tab to the game's Settings screen. Off during Link Play. Back up your save first.",
+      "choices": [{ "label": "Off", "set": { "pkp/item_editor": "0" } }, { "label": "On", "set": { "pkp/item_editor": "1" } }],
+      "defaults": { "pkp/item_editor": "0" }
+    },
+    {
+      "id": "pokemon_cap_50",
+      "label": "More creatures in town",
+      "group": "Gameplay",
+      "in": "game",
+      "choices": [{ "label": "Off", "set": { "pkp/pokemon_cap_50": "0" } }, { "label": "On", "set": { "pkp/pokemon_cap_50": "1" } }],
+      "defaults": { "pkp/pokemon_cap_50": "1" }
+    },
+    {
+      "id": "pokemon_cap_limit",
+      "label": "Creatures in town",
+      "group": "Gameplay",
+      "in": "game",
+      "when": { "pkp/pokemon_cap_50": "1" },
+      "choices": [
+        { "label": "25", "set": { "pkp/pokemon_cap_limit": "25" } },
+        { "label": "26", "set": { "pkp/pokemon_cap_limit": "26" } },
+        { "label": "27", "set": { "pkp/pokemon_cap_limit": "27" } },
+        { "label": "28", "set": { "pkp/pokemon_cap_limit": "28" } },
+        { "label": "29", "set": { "pkp/pokemon_cap_limit": "29" } },
+        { "label": "30", "set": { "pkp/pokemon_cap_limit": "30" } },
+        { "label": "31", "set": { "pkp/pokemon_cap_limit": "31" } },
+        { "label": "32", "set": { "pkp/pokemon_cap_limit": "32" } },
+        { "label": "33", "set": { "pkp/pokemon_cap_limit": "33" } },
+        { "label": "34", "set": { "pkp/pokemon_cap_limit": "34" } },
+        { "label": "35", "set": { "pkp/pokemon_cap_limit": "35" } },
+        { "label": "36", "set": { "pkp/pokemon_cap_limit": "36" } },
+        { "label": "37", "set": { "pkp/pokemon_cap_limit": "37" } },
+        { "label": "38", "set": { "pkp/pokemon_cap_limit": "38" } },
+        { "label": "39", "set": { "pkp/pokemon_cap_limit": "39" } },
+        { "label": "40", "set": { "pkp/pokemon_cap_limit": "40" } },
+        { "label": "41", "set": { "pkp/pokemon_cap_limit": "41" } },
+        { "label": "42", "set": { "pkp/pokemon_cap_limit": "42" } },
+        { "label": "43", "set": { "pkp/pokemon_cap_limit": "43" } },
+        { "label": "44", "set": { "pkp/pokemon_cap_limit": "44" } },
+        { "label": "45", "set": { "pkp/pokemon_cap_limit": "45" } },
+        { "label": "46", "set": { "pkp/pokemon_cap_limit": "46" } },
+        { "label": "47", "set": { "pkp/pokemon_cap_limit": "47" } },
+        { "label": "48", "set": { "pkp/pokemon_cap_limit": "48" } },
+        { "label": "49", "set": { "pkp/pokemon_cap_limit": "49" } },
+        { "label": "50", "set": { "pkp/pokemon_cap_limit": "50" } }
+      ],
+      "defaults": { "pkp/pokemon_cap_limit": "31" }
+    }
+  ],
   "system": {
     "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
     "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } },

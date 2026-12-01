@@ -267,7 +267,7 @@ object Coop {
         val nick = buildString { for (c in me.name) { if (toString().toByteArray().size + c.toString().toByteArray().size > MAX_NICK_BYTES) break; append(c) } }
         return linkedMapOf(
             "NXRT_PKP_COOP" to "1", "NXRT_PKP_COOP_ROLE" to if (host) "host" else "visit", "NXRT_PKP_COOP_GROUP" to p.id,
-            "NXRT_PKP_COOP_MEMBER" to me.id, "NXRT_PKP_COOP_MEMBERS" to p.invite.members.size.toString(),
+            "NXRT_PKP_COOP_MEMBER" to me.id,
             "NXRT_FS_SAVE_DIR" to folder(p.id).absolutePath, "NXRT_ACCOUNT_UID" to p.invite.accountUid, "NXRT_ACCOUNT_NICKNAME" to nick,
             "NXRT_NET_PROTOCOL" to "native", "NXRT_NET_UID" to me.id, "NXRT_PKP_LINK_INTERACT_EVERYWHERE" to "0",
             "NXRT_NET_MODE" to "auto", "NXRT_NET_INTERNET" to "true", "NXRT_NET_RELAY" to p.invite.relay, "NXRT_NET_PRIVATE_ROOM" to p.invite.roomCode,

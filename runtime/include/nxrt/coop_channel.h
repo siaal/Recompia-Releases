@@ -43,9 +43,19 @@
 //               drained before its member's first message, a leave after its last.
 //   Failure     A member silent for kPeerTimeoutMs (keepalives every 500 ms), a BYE, a new connection id on its address or a
 //               malformed frame from it is reported as a leave; what it had in flight is dropped both ways. A member we drop is sent a
-//               BYE, and its connection id is refused (answered with BYE) until it comes back with a new one. A process that loses a
-//               member while it stays in the session takes a new connection id itself (the member refuses its old one too) and meets
-//               every member again under it: a gap longer than kPeerTimeoutMs is a leave and a join, not a split. When this process leaves
+//               BYE, and its connection id is refused (answered with BYE) for the rest of the session, as is every earlier id dropped
+//               at that node, so frames of an old id never displace a newer one (0.20.1: two ids taking turns dropped and met a
+//               member ~90 times in 13 s and left it deaf to the authority). A stream whose ends no longer match (one started over,
+//               net/coop_stream.h Desync) drops the member the same way, and this process takes a new id.
+//               A member whose keepalives arrive but who acknowledges nothing we sent for kTxStallMs (15 s, net/coop_stream.h Stall,
+//               frames in flight) is dropped as timed out, with the bytes in flight logged. A process that loses a
+//               joined member while it stays in the session takes a new connection id itself and meets every member again under it: a
+//               gap longer than kPeerTimeoutMs is a leave and a join, not a split. A BYE sent to our own id (the member dropped us)
+//               makes us forget that member, not refuse it, and take a new id: the member keeps its own id and expects us back under
+//               a new one, so refusing it answered its next frame with a BYE that made it do the same, without end (0.20.0, four
+//               players: two processes traded BYEs every 0.65 s for minutes and every other member was dropped and met again each
+//               time). A BYE of a member closing its channel (to the whole subnet) is a leave and nothing more; a BYE to an id we no
+//               longer use is old and ignored. When this process leaves
 //               the session (its virtual address goes away or the backend's socket dies) every member leaves, and the channel joins
 //               the next session on its own while it stays open. Messages to a member that has not joined (or left) are refused.
 //   Loopback    A message to our own node (the authority sending to the authority) goes through the same queue and drain() as every

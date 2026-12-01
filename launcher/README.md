@@ -105,9 +105,25 @@ launcher's own.
 
 `release\Play.bat` starts the game the same way without the launcher (after setup).
 
-A Steam or Sunshine shortcut starts the launcher itself, with no launch options: the window checks for updates, then Play starts the game.
-There is no mode that starts the game without the window, so updates are never skipped. An old shortcut that still passes `--play`
-(with or without `--game <folder>`) opens the window like a normal start.
+Steam shortcuts added by the launcher still open its window. Use the launcher with no options when you want it to check for
+updates before you play.
+
+### Command line
+
+Every option, in one table with examples: [docs/command-line.md](../docs/command-line.md) (`Recompia --help` prints the short
+version; the launcher links the page in Settings > About). In short:
+
+```text
+Recompia --play [--game <dir>] [--profile <name>]
+Recompia --set-up [--game <dir>] [--dump=<.nup/.nx file or dump folder>] [--dlc=<.nsp file>]
+Recompia --host [relay options]
+```
+
+They run without the launcher window and without launcher update checks: for terminals, scripts and your own shortcuts
+(`--play --profile Jake`: one shortcut per player).
+
+RecompLauncher runs `--set-up` as its setup step (`game-build/release_b/recomplauncher.json`); its Play opens the window. An install
+it keeps has its own `launcher.json` in `RECOMPLAUNCHER_DATA`, copied once from the shared one.
 
 ## Release model (b): pkp.exe built on the player's PC
 

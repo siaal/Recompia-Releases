@@ -50,7 +50,10 @@
 // bit); its next press enters all the same (0x7b0c50 -> 0x7b0d80).
 // Each process reads its lists each frame and sends what grew, and every list every kAllEvery seconds and when it joins and at a member's
 // pull, through the authority.
+#include "core/pkp_coop_actor.h"
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_schema.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
@@ -115,6 +118,43 @@ constexpr List kLists[] = {
      "look", "looks", S::CoopSharedLook, S::CoopLooksOne, S::CoopLooksMany},
 };
 constexpr size_t kListCount = sizeof kLists / sizeof kLists[0];
+// The first four lists (moves, emotes, areas, buildings) are rows of the generated table (pkp_coop_schema.h); the gates, hairstyles
+// and looks are not, so they are not checked. Each list's id ranges (the ids first..last, less the skipped ones) must be rows with the
+// list's stride and bit, and every row of the table in the unlock domains (6, and 15 for the areas) must lie in one of those ranges:
+// a new history array added to the table without a list here stops the build (census C-119).
+constexpr size_t kTableLists = 4;
+struct IdRange {
+    uint64_t own;
+    uint32_t count;
+};
+constexpr size_t ranges_of(const List& l, IdRange (&out)[2]) {
+    size_t n = 0;
+    const bool skips = l.skip_first <= l.skip_last;
+    const uint32_t end = skips ? l.skip_first : l.last + 1u;   // the first range: first .. end - 1
+    if (end > l.first) out[n++] = IdRange{l.field + uint64_t{l.first} * l.stride, static_cast<uint32_t>(end - l.first)};
+    if (skips && l.skip_last < l.last) out[n++] = IdRange{l.field + uint64_t{l.skip_last + 1u} * l.stride, static_cast<uint32_t>(l.last - l.skip_last)};
+    return n;
+}
+constexpr bool schema_ok() {
+    for (size_t i = 0; i < kTableLists; ++i) {
+        IdRange r[2] = {};
+        const size_t n = ranges_of(kLists[i], r);
+        for (size_t k = 0; k < n; ++k)
+            if (!schema::has_run(r[k].own, r[k].count, kLists[i].stride, kLists[i].bit)) return false;
+    }
+    for (const schema::Row& row : schema::kRows) {
+        if (row.domain != 6 && row.domain != 15) continue;
+        bool listed = false;
+        for (size_t i = 0; i < kTableLists; ++i) {
+            IdRange r[2] = {};
+            const size_t n = ranges_of(kLists[i], r);
+            for (size_t k = 0; k < n; ++k) listed = listed || (row.own == r[k].own && row.count == r[k].count);
+        }
+        if (!listed) return false;
+    }
+    return true;
+}
+static_assert(schema_ok(), "an unlock list is not the generated table's (pkp_coop_schema.inc), or a table row of the unlock domains has no list");
 constexpr const List& kGateList = kLists[4];
 static_assert(kGateList.set == Set::AreaGate);
 constexpr const List& kBuildingList = kLists[3];
@@ -163,8 +203,7 @@ bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::i
 
 // This player is in the group's world (the host, or a member once the visitor bit is set), can walk and talks to no one.
 bool safe_now(bool in_game) {
-    const bool in_world = role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor);
-    return in_world && session::can_walk(in_game) && !talk::talking();
+    return link::in_group_world() && session::can_walk(in_game) && !talk::talking();
 }
 
 // Sends, per list, the ids set since the last read (all: every id set). false: a send failed, and the same ids go at the next read.
@@ -218,6 +257,16 @@ void batch_line() {
 }
 
 // Sets one entry through the game's own setter (loud: with the game's event). false: it was set meanwhile, or no player.
+// The authority, a member's entry set here: a move (leaves 0x898 / 0x8ac read R + 0x6d82f0 + n * 8) or a learned item (leaf
+// 0x7e9 reads the item history R + 0x6d6179 + item) is credited to that member, so the polled records that wait on it run for it
+// (RE-Q1-Q25 Q1; the reward's follow-up of a move a member learned, as content 688 record 1 tests skill 10).
+void credit_set(const List& l, uint32_t id, uint8_t origin) {
+    if (!link::is_authority()) return;
+    const actor::Cause who{origin, actor::Why::Shared, id, 0};
+    if (l.set == Set::Move) actor::credit(actor::Domain::Skill, id, who);
+    else if (l.set == Set::ItemBit) actor::credit(actor::Domain::Item, l.field - layout::kSaveItemHistory + id, who);
+}
+
 bool set_entry(::Ctx* c, uint64_t root, const List& l, uint32_t id, bool loud) {
     if (has(root, l, id)) return false;   // the game's own path set it meanwhile (the move learn has no test of its own)
     switch (l.set) {
@@ -289,6 +338,7 @@ void apply(::Ctx* c, uint64_t root) {
             NXLOG_I(kTag, "Co-op unlocks: %s %u from node %u set here%s%s", l.one, id, ls.origin[id], loud_id ? " (the game's event)" : "",
                     set_now ? "" : ", the game did not set it");
             if (!set_now || own) continue;
+            credit_set(l, id, ls.origin[id]);
             if (loud_id) {
 
                 loud_done = true;

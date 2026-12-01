@@ -112,6 +112,13 @@ fn classify(a: &Adapter) -> Class {
     if text.contains("zerotier") {
         return Class::Overlay("internet via ZeroTier");
     }
+    // before the VPN test below: their adapters say "VPN" ("Radmin VPN Ethernet Adapter"), yet they are how such groups reach each other (#1071)
+    if text.contains("radmin") {
+        return Class::Overlay("internet via Radmin VPN");
+    }
+    if text.contains("hamachi") {
+        return Class::Overlay("internet via Hamachi");
+    }
     if has_any(&text, &["rndis", "remote ndis", "apple mobile device", "iphone", "android", "tether"]) {
         return Class::Skip("USB-tethered phone");
     }
@@ -182,6 +189,16 @@ pub fn rank(adapters: &[Adapter]) -> LanReport {
 /// Reads this PC's adapters (Windows: IP Helper; Linux: getifaddrs) and ranks them.
 pub fn report() -> LanReport {
     rank(&sys::adapters())
+}
+
+/// `ip` is this PC's: loopback, or an address on one of its adapters that is up (any kind: a relay listens on all of them).
+pub fn owns(adapters: &[Adapter], ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || adapters.iter().any(|a| a.up && a.ip == ip)
+}
+
+/// [`owns`] over this PC's adapters now.
+pub fn on_this_pc(ip: Ipv4Addr) -> bool {
+    owns(&sys::adapters(), ip)
 }
 
 /// Log block for `--host`.
@@ -346,6 +363,8 @@ mod sys {
             (IF_TUNNEL, "Tailscale")
         } else if name.starts_with("zt") {
             (6, "ZeroTier")
+        } else if name.starts_with("ham") {
+            (6, "Hamachi")
         } else if driver == "rndis_host" || driver == "ipheth" {
             (6, "USB-tethered phone (rndis)")
         } else if ty == 512 {
@@ -399,5 +418,39 @@ mod sys {
             libc::freeifaddrs(list);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(desc: &str, ip: [u8; 4]) -> Adapter {
+        Adapter { friendly_name: String::new(), description: desc.into(), if_type: 6, up: true, ip: Ipv4Addr::from(ip), has_gateway: false, metric: 0, public: None }
+    }
+
+    #[test]
+    fn virtual_lans_are_offered_and_other_vpns_are_not() {
+        let rep = rank(&[
+            adapter("Radmin VPN Ethernet Adapter", [192, 0, 2, 3]),
+            adapter("LogMeIn Hamachi Virtual Ethernet Adapter", [192, 0, 2, 4]),
+            adapter("Tailscale Tunnel", [192, 0, 2, 7]),
+            adapter("WireGuard Tunnel", [198, 51, 100, 2]),
+        ]);
+        let labels: Vec<&str> = rep.overlay.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["internet via Radmin VPN", "internet via Hamachi", "internet via Tailscale"]);
+        assert_eq!(rep.skipped.len(), 1);
+        assert_eq!(rep.skipped[0].reason, "VPN or tunnel adapter");
+    }
+
+    #[test]
+    fn this_pc_owns_its_adapters_and_loopback() {
+        let mut down = adapter("Ethernet", [203, 0, 113, 9]);
+        down.up = false;
+        let list = [adapter("Radmin VPN Ethernet Adapter", [192, 0, 2, 3]), down];
+        assert!(owns(&list, Ipv4Addr::new(192, 0, 2, 3)));
+        assert!(owns(&list, Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!owns(&list, Ipv4Addr::new(203, 0, 113, 9)), "an adapter that is down");
+        assert!(!owns(&list, Ipv4Addr::new(192, 0, 2, 4)), "another PC on the same network");
     }
 }

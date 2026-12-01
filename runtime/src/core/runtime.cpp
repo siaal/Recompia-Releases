@@ -10,6 +10,7 @@
 #include "nxrt/dispatch.h"
 #include "nxrt/eh.h"
 #include "nxrt/ftrace.h"
+#include "nxrt/game.h"
 #include "nxrt/gauge.h"
 #include "nxrt/hooks.h"
 #include "nxrt/ipc.h"
@@ -40,12 +41,24 @@ bool init(const InitOptions& opt) {
     if (g_up) return true;
     const char* ini = opt.ini_path ? opt.ini_path : std::getenv("NXRT_INI");
     config_load_file(ini && *ini ? ini : "nxrt.ini");
+    std::string layer;   // logged below, once the log is open
+    bool layer_found = false;
+    if (opt.layer_section && opt.layer_key) {
+        layer = config_get_str(opt.layer_section, opt.layer_key, "");
+        if (!layer.empty()) layer_found = config_load_layer(layer.c_str());
+        config_set_layer_owner(game::info().player_key);   // the player's keys come from the layer alone
+    }
     if (opt.cache_env) config_cache_env(true);
     hle_trace_init();
     LogOptions lo;
     lo.path = opt.log_path;
     log_init(lo);
     NXLOG_I("runtime", "nxrt starting (ABI %s)", abi_source());
+    if (!layer.empty())
+        NXLOG_I("runtime", "config layer [%s] %s = %s: %s; %s", opt.layer_section, opt.layer_key, layer.c_str(),
+                layer_found ? "loaded, its keys win over the ini's" : "no such file yet (empty; the first saved value creates it)",
+                game::info().player_key ? "the game's player keys are read from it alone (their ini values are not used)"
+                                        : "the game names no player keys");
     if (opt.load_symbols) {
         size_t n = symbols_load_map();
         NXLOG_I("runtime", "host symbols: %zu from the linker map%s%s", n, n ? " " : " (no map next to the exe or in its PDB's folder: host frames show module+offset only)", n ? symbols_map_path().c_str() : "");

@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -33,7 +35,6 @@ constexpr const char* kWindowModeKeys[kWindowModeCount] = {"windowed", "borderle
 constexpr int kSizePresets[][2] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
 constexpr int kSizePresetCount = static_cast<int>(sizeof kSizePresets / sizeof kSizePresets[0]);
 constexpr int kFpsChoices[] = {-1, 0, 30, 40, 45, 60, 72, 90, 120, 144, 165, 240, 360};   // -1 = the refresh rate
-constexpr int kFpsPhoneChoices[] = {-1, 0, 20, 24, 30, 40, 60, 120};                  // a phone (snapped to whole refreshes): lower caps for a hot one
 
 // ---- Display ------------------------------------------------------------------------------------------------------------------------
 
@@ -367,16 +368,21 @@ void framerate_group(UiHost& host, const LiveStatus& live, Page& p) {
     if (ImGui::Checkbox("Vsync", &d.vsync)) mark(p);
     tip("Off: no forced vsync, lowest latency, works well with G-Sync / FreeSync together with a frame limit. On: the display paces the game.");
 
-    char cap[32];
+    // A phone lists the limits its panel shows evenly; a saved limit outside them stays, marked (the ini is never rewritten)
+    std::vector<int> list(std::begin(kFpsChoices), std::end(kFpsChoices));
+    int uneven = 0;
+    if (nxrt::host_is_phone()) {
+        list = nxrt::phone_frame_limits(platform::display_refresh_rates(), platform::display_adaptive_refresh(), d.fps_cap, &uneven);
+        list.insert(list.begin(), {-1, 0});
+    }
+    char cap[64];
     fps_label(d.fps_cap, cap, sizeof cap);
+    if (uneven) std::snprintf(cap + std::strlen(cap), sizeof cap - std::strlen(cap), "%s", nxrt::kUnevenLabel);
     if (ImGui::BeginCombo("Frame limit", cap)) {
-        const bool phone = nxrt::host_is_phone();
-        const int* list = phone ? kFpsPhoneChoices : kFpsChoices;
-        const size_t n = phone ? std::size(kFpsPhoneChoices) : std::size(kFpsChoices);
-        for (size_t i = 0; i < n; ++i) {
-            const int fps = list[i];
-            char name[32];
+        for (const int fps : list) {
+            char name[64];
             fps_label(fps, name, sizeof name);
+            if (uneven && fps == uneven) std::snprintf(name + std::strlen(name), sizeof name - std::strlen(name), "%s", nxrt::kUnevenLabel);
             if (ImGui::Selectable(name, fps == d.fps_cap) && fps != d.fps_cap) {
                 d.fps_cap = fps;
                 quality_preset_edited(d, QualityField::FrameLimit);
@@ -404,7 +410,7 @@ void framerate_group(UiHost& host, const LiveStatus& live, Page& p) {
         if (snap && !d.vsync) ImGui::TextColored(kOrange, "Turn vsync on for this to work.");
     }
     if (live.snap_k >= 2 && d.fps_cap > 0) {
-        ImGui::TextDisabled("%d (runs at %g on this %g Hz screen%s)", d.fps_cap, live.snap_cap, static_cast<double>(live.refresh_hz),
+        ImGui::TextDisabled("%d (runs at %g on this %g Hz screen%s)", d.fps_cap, live.snap_cap, live.snap_cap * live.snap_k,   // the mode it snapped to
                             d.fps_cap == 40 ? "; set 80 Hz in Steam's Performance menu for 40" : "; pick a refresh rate that is a multiple of it");
     }
     ImGui::BeginDisabled(live.refresh_hz <= 0.0f);

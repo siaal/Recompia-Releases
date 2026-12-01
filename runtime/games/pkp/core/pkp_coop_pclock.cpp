@@ -55,7 +55,7 @@ constexpr uint64_t kWaitB = 0xa87f88;         // () -> bit 0: likewise
 constexpr uint64_t kPlayedFlags = 0x4a2cec;   // save root + : the played-scene bits (pkp_coop_events.cpp)
 constexpr uint32_t kShopIntro = 77;           // scene 77 (event 98): the Shop's intro, content 50 record 8
 constexpr double kAfterNotice = 5.0;
-constexpr double kShut = 30.0;
+constexpr double kShut = 12.0;   // the ability reaches a member within seconds (abilities ask again every 5 s)
 constexpr double kEvery = 0.25;
 constexpr double kCancelAfter = 6.0;   // a pending PC press whose level still reads 0: the press is cancelled (unverified: chosen to leave the game's own fill time)
 
@@ -162,6 +162,10 @@ void tick(::Ctx* c, bool in_game) {
         s.noticed[i] = s.shut[i] = 0.0;
     }
 }
+
+// A lock time or a waiting press is the session's it was seen in (census B-L05: a shut time kept from the last session would
+// call this session's lock stuck at its first look).
+void on_session_change() { st() = State{}; }
 
 void reset() { st() = State{}; }
 

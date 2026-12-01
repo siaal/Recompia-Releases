@@ -18,10 +18,11 @@ module_emit.py (funcs.h, module_<name>.cpp), outfiles.py, cover.py (coverage). T
 """
 import bisect
 import collections
-import multiprocessing
+import concurrent.futures
 import os
 import pickle
 import shutil
+import sys
 import time
 
 from .image import Image
@@ -95,8 +96,47 @@ _worker_env = None
 _worker_version = None
 
 
+STALL_SAY_S = 60           # a pass with no finished task says which tasks it waits for, once a minute
+STALL_FAIL_S = 20 * 60     # and gives up after this long: a pass task takes seconds on a PC, a minute or two on a phone
+
+
+class LiftStalled(RuntimeError):
+    pass
+
+
+def _task_name(task):
+    """A pool task for a log line: its text shard, or the first entry and size of its chunk of functions."""
+    what = task[1]
+    if isinstance(what, int):
+        return 'shard %d' % what
+    first = what[0][0] if isinstance(what[0], tuple) else what[0]
+    return '%x+%d' % (first, len(what))
+
+
+def _results(pool, fn, items, log):
+    """fn over items on the pool, results as they come. A worker that dies raises BrokenProcessPool (multiprocessing.Pool
+    never noticed one and waited forever). A worker that is alive but never finishes is said in the log every STALL_SAY_S
+    ('stall: ' lines, which the player build forwards to setup.log) and ends the lift after STALL_FAIL_S (LiftStalled)."""
+    futures = {pool.submit(fn, it): it for it in items}
+    pending, quiet = set(futures), 0
+    while pending:
+        done, pending = concurrent.futures.wait(pending, timeout=STALL_SAY_S, return_when=concurrent.futures.FIRST_COMPLETED)
+        if done:
+            quiet = 0
+            for f in done:
+                yield f.result()
+            continue
+        quiet += STALL_SAY_S
+        names = sorted(_task_name(futures[f]) + ('*' if f.running() else '') for f in pending)   # *: handed to a worker
+        log('stall: %s for %d s with no task finished; %d left: %s%s' % (
+            fn.__name__, quiet, len(names), ' '.join(names[:16]), ' ...' if len(names) > 16 else ''))
+        sys.stdout.flush()      # log is print by default and stdout is a pipe: the line must go out while the pass waits
+        if quiet >= STALL_FAIL_S:
+            raise LiftStalled('%s: no task finished for %d s (%d left: %s)' % (fn.__name__, quiet, len(names), ' '.join(names[:16])))
+
+
 def _worker_init(version_path):
-    """A worker's first spec (multiprocessing's initializer); later ones come with the tasks (driver._worker_spec)."""
+    """A worker's first spec (the pool's initializer); later ones come with the tasks (driver._worker_spec)."""
     _worker_spec(version_path)
 
 
@@ -333,15 +373,18 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print, progre
     def stream(fn, items):
         """fn's results as they come, one task at a time: a slow function (a big one, with hundreds of calls) then holds
         up its own shard only, not the end of the pass."""
-        return pool.imap_unordered(fn, items, chunksize=1) if pool else map(fn, items)
+        return _results(pool, fn, items, log) if pool else map(fn, items)
 
     handed = hand_out(spec)
     known = set(starts)
     pending = list(starts)
     all_funcs, total, bad = [], 0, 0
-    pool = multiprocessing.Pool(jobs, _worker_init, (handed,)) if jobs > 1 else None
+    # Windows' process pools take at most 61 workers (WaitForMultipleObjects)
+    workers = min(jobs, 61) if os.name == 'nt' else jobs
+    pool = concurrent.futures.ProcessPoolExecutor(workers, initializer=_worker_init, initargs=(handed,)) if jobs > 1 else None
     if pool is None:
         _worker_init(handed)
+    stalled = False
     try:
         # discovery: lifting finds branch targets that are not listed functions (tail calls, fall-through ends).
         # A found entry has no exact end (no FDE covers it): it ends at the next known entry and falls through into it. Each round can
@@ -433,10 +476,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print, progre
             changed += write_if_changed(os.path.join(outdir, names[k]), GEN_HEADER + text + '\n')
             done += len(groups[k])
             tick('text', done, len(all_funcs), 'writing the code')
+    except LiftStalled:
+        stalled = True
+        raise
     finally:
         if pool:
-            pool.close()
-            pool.join()
+            if stalled:     # shutdown() waits for the stuck worker. ponytail: private _processes; 3.14 has terminate_workers()
+                for p in list(pool._processes.values()):
+                    p.terminate()
+            pool.shutdown(cancel_futures=True)
         if spec.get('lean_cache'):
             shutil.rmtree(spec['lean_cache'], ignore_errors=True)
         for n in os.listdir(outdir):

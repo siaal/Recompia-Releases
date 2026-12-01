@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 
+/// Tauri's app_local_data_dir (dirs::data_local_dir joined with the bundle identifier), known without an AppHandle so the
+/// window and the command line modes find the same themes.
+pub fn local_data_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join(crate::config::APP_IDENTIFIER))
+}
+
 /// The launcher's folder, where `tools/` is. An AppImage runs from a temporary mount: there it is the folder of the
 /// .AppImage file itself ($APPIMAGE, set by the AppImage runtime). Linux: an AppImage unpacked into a plain folder and started from
 /// its AppRun has no $APPIMAGE (RecompLauncher installs every game so, its docs/DEVELOPERS.md "AppImages"); the program is then
@@ -54,8 +60,8 @@ pub fn default_game_dir() -> PathBuf {
 }
 
 pub fn game_dir_of(cfg: &Config) -> PathBuf {
-    // An install RecompLauncher keeps is its own game folder (managed.rs). launcher.json is shared by every install on the machine,
-    // and an Install folder chosen in another one must not send this one's Set up and Play there.
+    // An install RecompLauncher keeps is its own game folder (managed.rs). Its own folder is used even if launcher.json
+    // was seeded with an Install folder chosen elsewhere.
     if crate::managed::by_recomplauncher() {
         return default_game_dir();
     }
@@ -67,6 +73,37 @@ pub fn game_dir_of(cfg: &Config) -> PathBuf {
     } else {
         PathBuf::from(chosen)
     }
+}
+
+/// NXRT_FS_SAVE_DIR, which overrides [fs] save_dir in the runtime and so here too; empty when unset. The tests never see it: they
+/// work in folders of their own, and following the variable would point them at the real save of the PC they run on.
+pub fn env_save_dir() -> String {
+    if cfg!(test) {
+        return String::new();
+    }
+    std::env::var("NXRT_FS_SAVE_DIR").unwrap_or_default()
+}
+
+/// The runtime's [fs] save_dir: relative to the game folder; empty is the launcher's default `save`.
+pub fn save_dir_of(game_dir: &Path, ini_value: &str) -> PathBuf {
+    let v = ini_value.trim();
+    if v.is_empty() {
+        return game_dir.join("save");
+    }
+    let p = Path::new(v);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        game_dir.join(p)
+    }
+}
+
+/// The folder the runtime keeps its saves in for `game_dir`: NXRT_FS_SAVE_DIR, else pkp.ini [fs] save_dir, else `save` (the runtime's
+/// own rule; saveimport::locate and the profile store ask here).
+pub fn save_dir(game_dir: &Path) -> PathBuf {
+    let env = env_save_dir();
+    let ini = if env.trim().is_empty() { crate::settings::read_pkp(game_dir).get("fs.save_dir").cloned().unwrap_or_default() } else { env };
+    save_dir_of(game_dir, &ini)
 }
 
 /// The launcher file itself: the AppImage, not the program inside its mount.

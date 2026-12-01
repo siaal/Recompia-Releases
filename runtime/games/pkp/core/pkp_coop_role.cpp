@@ -15,16 +15,20 @@
 //   answer takes writes it, or calls out, before any other read), so nothing else in the function sees the changed byte.
 // Each hook returns 0: the game's own code runs on with the answer. Only these sites change, so the cost is nil anywhere else.
 //
-// Each row is checked the first time it is reached: a getter row's instruction before it must be `bl` to its getter, a session-bit
-// row's must be the `ldrb wN, [.., #0x90]` and the row itself `tbz / tbnz wN, #bit` (the word the site check reads is only the row's
-// own). A row that fails is left off for the run and logged once. The first override of each row in a session is logged (tag + site),
-// so testers' logs show which gates fired; the marks clear when the session closes.
+// Each row is checked at arming (verify_sites; the answer is kept for the run): a getter row's instruction before it must be `bl` to
+// its getter, a session-bit row's must be the `ldrb wN, [.., #0x90]` and the row itself `tbz / tbnz wN, #bit` (the word the site
+// check reads is only the row's own). A row that fails is left off for the run and logged once. The first override of each row in a
+// session is logged (tag + site), so testers' logs show which gates fired; the marks clear when the session closes.
 // A row can have callers that must keep the game's answer (PKP_ROLE_KEEP: a caller that writes the member's own save from it). At
 // such a row the function's frame record (x29 + 8, its caller's x30) is read: a listed caller, or a frame that cannot be read,
 // keeps the game's answer. Each listed caller's `bl` is checked with the row; one that fails leaves the row off.
 // A row can wait for its copy (PKP_ROLE_READY): the host's answer reads what only the authority's records fill (the open areas, the
-// shop rows), so until that copy is in this member's save the game's own answer stands: a vanilla visitor's, not an empty host's.
+// shop rows, the story tables, the town flags), so until that copy is in this member's save the game's own answer stands: a vanilla
+// visitor's, not an empty host's.
+// A row still waiting for its copy kReadyLog after it was first reached in a session gets one W line naming the copy (census C-04;
+// the copy's own owner asks for it: the shop rows' whole send, the records' pull), and an I line when the copy came.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_site_check.h"
@@ -35,12 +39,14 @@
 #include <cstdint>
 
 #include "nxrt/log.h"
+#include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::answers {
 
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kFrameUnreadable{"role.frame_unreadable", journal::Area::Role, 30.0};
 
 enum class Kind : uint8_t { IsVisitor, IsHost, SessionBit };
 
@@ -81,8 +87,10 @@ constexpr Keep kKeeps[] = {
 };
 constexpr size_t kKeepCount = sizeof kKeeps / sizeof kKeeps[0] - 1;
 
-// The copies a row can wait for.
-enum class Ready : uint8_t { OpenAreas, ShopRows };
+// The copies a row can wait for: the open-areas record 9, the authority's shop rows in this copy of the shop, the effect-command
+// record 1 (the stage data R+0x972ba0: its story-scene and forced-specialty tables), each in this save; the group record's town
+// flags (R+0x4a27cc).
+enum class Ready : uint8_t { OpenAreas, ShopRows, EffectCommands, TownFlags };
 struct Wait {
     uint64_t site;
     Ready what;
@@ -158,8 +166,12 @@ static_assert(is_session_load(0x39424108u, 8) && is_session_load(0x39424008u, 8)
 static_assert(is_bit_test(0x37100288u, 8, 2) && is_bit_test(0x36100288u, 8, 2) && !is_bit_test(0x37100288u, 8, 1) &&
               !is_bit_test(0xb7100288u, 8, 2), "is_bit_test: tbz / tbnz w8, #2 only");
 
+constexpr double kReadyLog = 60.0;   // a row waiting this long for its copy gets a line
+
 struct State {
     site_rows::Marks<kRowCount + 1> marks;   // each row's check (once per run), this session's first override written
+    std::array<double, kRowCount + 1> wait_since{};   // this session: when the row was first reached without its copy (0: not)
+    std::array<bool, kRowCount + 1> wait_told{};      // its kReadyLog line was written
     bool was_open = false;                   // game thread (tick)
 };
 State& st() {
@@ -171,9 +183,42 @@ State& st() {
 bool ready(const Row& r) {
     for (size_t k = 0; k < kWaitCount; ++k) {
         if (kWaits[k].site != r.site) continue;
-        return kWaits[k].what == Ready::OpenAreas ? records::applied(9) : shoprows::applied();
+        switch (kWaits[k].what) {
+        case Ready::OpenAreas: return records::applied(9);
+        case Ready::ShopRows: return shoprows::applied();
+        case Ready::EffectCommands: return records::applied(1);
+        case Ready::TownFlags: return group::have(group::Domain::TownFlags);
+        }
+        return false;
     }
     return true;
+}
+
+const char* copy_name(const Row& r) {
+    for (size_t k = 0; k < kWaitCount; ++k)
+        if (kWaits[k].site == r.site) return kWaits[k].what == Ready::OpenAreas ? "the open areas record (9)" : "the shop rows";
+    return "its copy";
+}
+
+// The row is ready; its wait (if any) logged.
+bool ready_logged(State& s, size_t i, const Row& r) {
+    const bool is = ready(r);
+    const double now = qpc::seconds();
+    if (!is) {
+        if (s.wait_since[i] == 0) s.wait_since[i] = now;
+        if (!s.wait_told[i] && now - s.wait_since[i] >= kReadyLog) {
+            s.wait_told[i] = true;
+            NXLOG_W(kTag, "Co-op role: %s at main+0x%llx still waits for %s after %.0f s: the game's visitor answer stands", r.tag,
+                    static_cast<unsigned long long>(r.site), copy_name(r), now - s.wait_since[i]);
+        }
+    } else if (s.wait_since[i] != 0) {
+        if (s.wait_told[i])
+            NXLOG_I(kTag, "Co-op role: %s at main+0x%llx has %s after %.0f s", r.tag, static_cast<unsigned long long>(r.site),
+                    copy_name(r), now - s.wait_since[i]);
+        s.wait_since[i] = 0;
+        s.wait_told[i] = false;
+    }
+    return is;
 }
 
 bool check_keeps(const Row& r) {
@@ -194,7 +239,11 @@ bool check_keeps(const Row& r) {
 bool kept(const Row& r, const ::Ctx* c) {
     if (!has_keeps(r.site)) return false;
     const uint64_t rec = c->x[29] + kFrameCaller;
-    if (!guest::ok(rec, 8)) return true;
+    if (!guest::ok(rec, 8)) {
+        refuse::say(kFrameUnreadable, -1, "%s at main+0x%llx: the caller's frame record 0x%llx is not readable, the game's answer is kept", r.tag,
+                    static_cast<unsigned long long>(r.site), static_cast<unsigned long long>(rec));
+        return true;
+    }
     const uint64_t from = guest::rd<uint64_t>(rec) - base();
     for (size_t k = 0; k < kKeepCount; ++k)
         if (kKeeps[k].site == r.site && kKeeps[k].from == from) return true;
@@ -226,7 +275,7 @@ int on_answer(::Ctx* c, uint64_t site) {
     if (!r) return 0;
     State& s = st();
     const size_t i = static_cast<size_t>(r - kRows.data());
-    if (!s.marks.good(i, [r] { return check(*r); }) || kept(*r, c) || !ready(*r)) return 0;
+    if (!s.marks.good(i, [r] { return check(*r); }) || kept(*r, c) || !ready_logged(s, i, *r)) return 0;
     uint64_t& reg = r->kind == Kind::SessionBit ? c->x[r->reg] : c->x[0];
     const uint64_t was = reg;
     if (r->kind == Kind::SessionBit) {
@@ -244,16 +293,39 @@ int on_answer(::Ctx* c, uint64_t site) {
     return 0;
 }
 
+void verify_sites() {
+    State& s = st();
+    size_t bad = 0, bits = 0;
+    for (size_t i = 0; i < kRowCount; ++i) {
+        const Row* r = &kRows[i];
+        if (r->kind == Kind::SessionBit) ++bits;
+        if (!s.marks.good(i, [r] { return check(*r); })) ++bad;   // check() warns for each row left off; its answer is kept
+    }
+    NXLOG_I(kTag, "Co-op role: %zu rows (%zu session-bit, %zu waiting for a copy, %zu kept callers) checked at start, %zu left off",
+            kRowCount, bits, kWaitCount, kKeepCount, bad);
+}
+
+bool answers_host(uint64_t site) {
+    const Row* r = site_rows::find(kRows.data(), kRowCount, site);
+    return r && st().marks.good(static_cast<size_t>(r - kRows.data()), [r] { return check(*r); });
+}
+
 void tick() {
     State& s = st();
     const bool open = link::in_session();
-    if (s.was_open && !open) s.marks.new_session();
+    if (s.was_open && !open) {
+        s.marks.new_session();
+        s.wait_since = {};
+        s.wait_told = {};
+    }
     s.was_open = open;
 }
 
 void reset() {
     State& s = st();
     s.marks.reset();
+    s.wait_since = {};
+    s.wait_told = {};
     s.was_open = false;
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Steam's binary key-value format, the one shortcuts.vdf is written in (steam.rs edits our entries in it).
+//! Steam's binary key-value format, the one shortcuts.vdf is written in (steam_entry.rs edits our entries in it).
 //!
 //! A map is a run of entries ended by 0x08. An entry is a type byte (0 map, 1 string, 2 u32 little endian), the key and a 0 byte, then the
 //! value (a map's value is the map itself; a string ends with a 0 byte). The file is the root map, which holds one entry: "shortcuts".

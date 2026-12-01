@@ -3,6 +3,7 @@
 // pkp_coop_bags.cpp): a file per member key, <save dir>/bags/<member key>.bin, "CBAG", u8 format, u64 sequence, 130 x 16 bytes
 // (the first 8 of each 0), written whole (temp file + rename) at most every kWriteEvery while it changed, and at session end.
 #include "core/pkp_coop_bags_internal.h"
+#include "core/pkp_coop_refuse.h"
 #include "core/pkp_save_files.h"
 
 #include <cstring>
@@ -22,6 +23,7 @@ namespace {
 constexpr const char* kTag = "pkp";
 
 constexpr double kWriteEvery = 2.0;   // seconds between two writes of one record's file
+constexpr refuse::Reason kWriteFailed{"bags.write_failed", journal::Area::Item, 60.0};   // a failing disk is retried every kWriteEvery
 
 constexpr char kFileMagic[4] = {'C', 'B', 'A', 'G'};
 constexpr uint8_t kFormat = 1;
@@ -55,7 +57,8 @@ void write_file(const Key& k, Kept& kept, double now) {
     std::string err;
     kept.written_at = now;
     if (!write_file_atomic(save_files::u8(file_of(k)), b, &err)) {
-        NXLOG_W(kTag, "Co-op bags: the record of %s is not written: %s", hex(k).c_str(), err.c_str());
+        refuse::say(kWriteFailed, -1, "the record of %s is not written (tried again every %.0f s): %s", hex(k).c_str(), kWriteEvery,
+                    err.c_str());
         return;
     }
     kept.dirty = false;

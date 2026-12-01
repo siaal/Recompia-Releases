@@ -108,8 +108,8 @@ std::string env_name(const std::string& section, const std::string& key) {
 
 std::string markdown(const std::vector<Row>& rows, Store store) {
     const bool own_env = store == Store::GameIni;
-    std::string o = std::string("| Section | Key | Default | Values | ") + (own_env ? "Environment variable" : "Overridden by") +
-                    " | Meaning |\n|---|---|---|---|---|---|\n";
+    std::string o = std::string("| Section | Key | Scope | Default | Values | ") + (own_env ? "Environment variable" : "Overridden by") +
+                    " | Meaning |\n|---|---|---|---|---|---|---|\n";
     for (const Row& r : rows) {
         if (r.retired) continue;
         std::string key = code(r.key);
@@ -126,7 +126,7 @@ std::string markdown(const std::vector<Row>& rows, Store store) {
         if (r.read_only) meaning += " Read only: never written.";
         if (!r.fallback.empty()) meaning += " A file with " + code(r.fallback) + " and without this key gives it the value of " + code(r.fallback) + ".";
         const std::string def = r.optional ? "unset" : r.def.empty() ? std::string() : cell(code(r.def));
-        o += "| " + code(r.section) + " | " + cell(key) + " | " + def + " | " + cell(values_text(r)) +
+        o += "| " + code(r.section) + " | " + cell(key) + " | " + cell(r.scope) + " | " + def + " | " + cell(values_text(r)) +
              " | " + cell(over) + " | " + cell(meaning) + " |\n";
     }
     bool any = false;
@@ -149,8 +149,14 @@ std::string markdown(const std::vector<Row>& rows, Store store) {
     return o;
 }
 
-std::string schema_json(const std::string& file, const std::vector<Row>& rows, Store store) {
-    std::string o = "{\n  \"file\": " + json_text(file) + ",\n  \"sections\": [";
+std::string schema_json(const std::string& file, const std::vector<Row>& rows, Store store, const std::vector<SectionScope>& sections) {
+    std::string o = "{\n  \"file\": " + json_text(file) + ",\n";
+    if (!sections.empty()) {
+        o += "  \"section_scopes\": {";
+        for (size_t i = 0; i < sections.size(); ++i) o += (i ? ", " : "") + json_text(sections[i].section) + ": " + json_text(sections[i].scope);
+        o += "},\n";
+    }
+    o += "  \"sections\": [";
     bool first_sec = true;
     for (const std::string& sec : sections_in_order(rows)) {
         bool first_key = true;
@@ -186,6 +192,7 @@ std::string schema_json(const std::string& file, const std::vector<Row>& rows, S
             if (!r.parent.empty()) k += ", \"parent\": " + json_text(r.parent);
             if (r.opt_in) k += ", \"opt_in\": true";
             if (r.hidden) k += ", \"hidden\": true";
+            if (!r.scope.empty()) k += ", \"scope\": " + json_text(r.scope);
             k += ", \"doc\": " + json_text(r.doc) + "}";
             keys += (first_key ? "\n" : ",\n") + k;
             first_key = false;

@@ -38,7 +38,9 @@
 //   again every kAgain while the record does not show it, let go when the hold ends (the authority's story wrote the bit since). A
 //   clear (value 2) is asked as a set is: the talk is the member's, and no other writer of the group would make it.
 // Before the record's bits first arrive (the frames between a member's world load and the first GroupState) a member's writers
-// write its own save's bits as the game does; the arrival then replaces them, and nothing written in that window is asked.
+// write its own save's bits as the game does; the arrival then replaces them. A talk's write (0x12c35c) in that window is noted, and
+// once the record is here each one the record does not show is held and asked as a later one is (census A-015: it was lost). The
+// story's writes in that window are not asked (the authority's story makes them for the group).
 // After the record wrote a member's bits (Field::applied), this part makes at its next tick what the writers make beside the byte:
 // the map refresh when id 0x95 or 0x96 changed (at an area entry too), and, for a live write, a line in the message log for the ids
 // that turned on and were not this member's own held write ("<the authority's player> unlocked ..."; the authority's story or another
@@ -49,6 +51,7 @@
 // The ability check 0x113f10 makes a visitor read some abilities from the host's join-time record instead of these bits; on a co-op
 // member it reads its own (on_check), so the group's abilities count there as they do offline.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -56,7 +59,6 @@
 
 #include <bitset>
 #include <cstring>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -75,9 +77,12 @@ constexpr uint64_t kScriptId = 4, kScriptValue = 8;
 constexpr uint32_t kSet = 1, kClear = 2;
 constexpr uint64_t kStepRecord = 8, kStepId = 4, kStepValue = 6;   // step action 2: record *(x1 + 8): +4 id, +6 s16 0 clears
 constexpr uint64_t kCheckFn = 0x113f10;                   // (id, 0xff) -> bit 0: the ability check
-constexpr uint32_t kTierIds[] = {0x66, 0x67, 0x68};       // step action 8: tier n + 1 when id kTierIds[n] is on (the highest wins)
-constexpr uint64_t kTierTable = 0x280805c;                // main +: u8 per tier 0..3, the id step action 8 sets
-constexpr uint32_t kMapA = 0x95, kMapB = 0x96;           // the ids whose writers refresh the map
+constexpr uint64_t kTierTable = 0x280805c;                // main +: u8 per tier 0..3 (bytes 66 67 68 69), the id step action 8 sets
+constexpr uint32_t kTierAsked = 3;                        // step action 8 asks about table[0..2]: tier n + 1 when table[n] is on (the highest wins)
+// The ability writers' map refresh test is one compare in all seven copies (RE-Q20): `(id + 107) & 0xff <= 1`, true for 0x95 and
+// 0x96 only, no table behind it. The words at 0x12c3d0 (in 0x12c35c) are checked at start-up (log only).
+constexpr uint64_t kMapCompare = 0x12c3d0;
+constexpr uint32_t kMapCompareWords[4] = {0x68ae0111, 0x081d0012, 0x1f050071, 0x49020054};   // add w8,w19,#0x6b; and w8,w8,#0xff; cmp w8,#1; b.ls
 constexpr uint64_t kMapFlagObj = 0x3561960, kMapFlag = 0x16b4;     // *(main + kMapFlagObj) + kMapFlag = 1
 constexpr uint64_t kMapOwner = 0x1200, kMapRefresh = 0x1042fa8;    // 0x1042fa8(*(*(main + layout::kUiOwner) + kMapOwner))
 constexpr double kAgain = 5.0;   // a member: an asked write the record does not show is asked again
@@ -96,6 +101,8 @@ struct State {
     std::bitset<kIdMax + 1> waiting;   // ids asked of the authority that the record does not show yet
     uint8_t asked[kIdMax + 1] = {};    // per id: the value asked (kSet / kClear)
     double asked_at = -1e9;
+    std::bitset<kIdMax + 1> early;     // ids this member's talk wrote before the record's bits first arrived: asked once they are here
+    uint8_t early_value[kIdMax + 1] = {};
     std::bitset<kIdMax + 1> stepped;   // ids this member's own line step wrote, held while its line is asked
     uint8_t step_value[kIdMax + 1] = {};
     double stepped_at[kIdMax + 1] = {};
@@ -114,6 +121,25 @@ State& st() {
 
 size_t byte_of(uint32_t id) { return id >> 3; }
 uint8_t bit_of(uint32_t id) { return static_cast<uint8_t>(1u << (id & 7)); }
+bool map_refresh_id(uint32_t id) { return ((id + 107) & 0xff) <= 1; }   // the game's own compare (RE-Q20)
+
+// Log only: the compare is read from the game's code once, so a build whose refresh test changed is said at once.
+void check_map_compare() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    uint32_t w[4] = {};
+    bool same = guest::ok(base() + kMapCompare, sizeof w);
+    for (unsigned i = 0; same && i < 4; ++i) {
+        w[i] = guest::rd<uint32_t>(base() + kMapCompare + 4 * i);
+        same = w[i] == kMapCompareWords[i];
+    }
+    if (same) NXLOG_I(kTag, "Co-op abilities: the map-refresh compare at main+0x%llx is the one this was derived from",
+                      static_cast<unsigned long long>(kMapCompare));
+    else NXLOG_W(kTag, "Co-op abilities: ability map-refresh compare changed: the refresh id set must be re-derived "
+                       "(main+0x%llx: %08x %08x %08x %08x)", static_cast<unsigned long long>(kMapCompare), w[0], w[1], w[2], w[3]);
+}
+
 bool valid(uint32_t id) { return id >= 1 && id <= kIdMax; }
 
 uint64_t bits_at() {
@@ -174,7 +200,7 @@ void step_hold(uint32_t id, uint8_t v, const char* by) {
 }  // namespace
 
 int on_script(::Ctx* c) {
-    if (!quests::member_rules() || !group::have(kField)) return 0;   // the authority, a game outside a session, no record yet
+    if (!quests::member_rules()) return 0;   // the authority, a game outside a session
     const uint64_t words = c->x[0];
     if (!guest::ok(words, kScriptValue + 4)) return 0;
     const uint32_t id = guest::rd<uint32_t>(words + kScriptId) & 0xff;
@@ -182,6 +208,13 @@ int on_script(::Ctx* c) {
     if (!valid(id) || (value != kSet && value != kClear)) return 0;   // the command's own guards: it writes nothing
     State& s = st();
     const uint8_t v = static_cast<uint8_t>(value);
+    if (!group::have(kField)) {   // no record yet: asked once it is here
+        s.early.set(id);
+        s.early_value[id] = v;
+        NXLOG_I(kTag, "Co-op abilities: ability %u %s by this player's talk before the group's record arrived; asked once it is here", id,
+                v == kSet ? "set" : "cleared");
+        return 0;
+    }
     hold(id, v);
     if (record_shows(id, v) || (s.waiting.test(id) && s.asked[id] == v)) return 0;
     s.waiting.set(id);
@@ -208,8 +241,8 @@ int on_line_step(::Ctx* c) {
 int on_tier_step(::Ctx* c) {
     if (!quests::member_rules() || !group::have(kField)) return 0;
     uint32_t tier = 0;
-    for (uint32_t n = 0; n < std::size(kTierIds); ++n)
-        if (guest::call(c, base() + kCheckFn, kTierIds[n], 0xff) & 1) tier = n + 1;
+    for (uint32_t n = 0; n < kTierAsked; ++n)
+        if (guest::call(c, base() + kCheckFn, guest::rd<uint8_t>(base() + kTierTable + n), 0xff) & 1) tier = n + 1;
     const uint32_t id = guest::rd<uint8_t>(base() + kTierTable + tier);
     if (valid(id)) step_hold(id, kSet, "step action 8");
     return 0;
@@ -224,7 +257,7 @@ int on_check(::Ctx* c) {
     // so an ability the group got after the join stayed off there (a teammate's PC menu lacked the Environment Level panel, ability
     // 133). A co-op member's own bits are the group's (the record): bit 2 cleared, the check takes the own-bits branch, as offline. w8
     // is reloaded at 0x114048, nothing else reads it. Every other case never reaches this site.
-    if (role() != CoopRole::Visit || !link::in_session() || !(c->x[8] & layout::kSessionVisitor)) return 0;
+    if (link::standing() != link::Standing::Member || !(c->x[8] & layout::kSessionVisitor)) return 0;
     c->x[8] &= ~static_cast<uint64_t>(layout::kSessionVisitor);
     State& s = st();
     if (!s.logged_check) {
@@ -281,7 +314,7 @@ void on_applied(const uint8_t* before, const uint8_t* after, size_t n, bool live
         for (unsigned k = 0; k < 8; ++k) {
             if (!(changed >> k & 1)) continue;
             const uint32_t id = static_cast<uint32_t>(b * 8 + k);
-            if (id == kMapA || id == kMapB) s.refresh = true;
+            if (map_refresh_id(id)) s.refresh = true;
             if (live && !s.baseline && (after[b] >> k & 1) && !group::held(kField, b, static_cast<uint8_t>(1u << k)))
                 s.turned_on.push_back(static_cast<uint16_t>(id));
         }
@@ -290,7 +323,28 @@ void on_applied(const uint8_t* before, const uint8_t* after, size_t n, bool live
 
 void tick(::Ctx* c) {
     State& s = st();
+    check_map_compare();
     s.baseline = !group::have(kField);   // after the group record's tick: a write in the frame the bits arrive is still the join's
+    if (!quests::member_rules()) s.early.reset();
+    if (!s.baseline && s.early.any()) {   // the talk's writes made before the record: each one asked now, as a later one is
+        for (uint32_t id = 1; id <= kIdMax; ++id) {
+            if (!s.early.test(id)) continue;
+            const uint8_t v = s.early_value[id];
+            journal::Rec r(journal::Area::Sync, "ability ask");
+            r.in("id=%u %s by this player's talk before the group's record arrived", id, v == kSet ? "set" : "cleared");
+            if (record_shows(id, v)) {
+                r.out("the group's record shows it already").ok(true);
+                continue;
+            }
+            hold(id, v);
+            s.waiting.set(id);
+            s.asked[id] = v;
+            s.asked_at = qpc::seconds();
+            ask(id, v);
+            r.out("held over the group's record, asked of the authority").note("its end: an \"ability shown\" line");
+        }
+        s.early.reset();
+    }
     if (s.refresh) {
         s.refresh = false;
         refresh_map(c);

@@ -89,12 +89,7 @@ object SettingsModel {
                 note = R.string.ui_set_render_note),
             // [display] dynamic_resolution: off by default (it overrides the player's resolution); capped by the row above
             Toggle("dynamic_resolution", c, "display", "dynamic_resolution", R.string.ui_set_dynres, false, note = R.string.ui_set_dynres_note),
-            Choice("fps_limit", c, "display", "fps_limit", R.string.ui_set_fps_limit, controls.def("display", "fps_limit"), listOf(
-                // 25 and 20 (phones): any number is valid for the runtime; the game keeps real speed down to 20 fps (its own
-                // multiplier, dt * 60 clamped to [1, 3]; the timestep module is not hooked into this game: no [time] keys needed)
-                // the runtime's phone choices (kFpsPhoneChoices); a phone snaps the cap to whole refreshes of its screen
-                Option("auto", R.string.ui_set_match_display), Option("20", text = "20"), Option("24", text = "24"), Option("30", text = "30"),
-                Option("40", text = "40"), Option("60", text = "60"), Option("120", text = "120"), Option("0", R.string.ui_set_unlimited)),
+            Choice("fps_limit", c, "display", "fps_limit", R.string.ui_set_fps_limit, controls.def("display", "fps_limit"), fpsOptions(ctx),
                 note = R.string.ui_set_fps_limit_note),
             // [gfx] shadow_map_scale (runtime 0.25..1, default 1 = the game's 2048 map, read once at the first shadow map)
             Choice("shadow_map_scale", File.PKP, "gfx", "shadow_map_scale", R.string.ui_set_shadow, "1", listOf(
@@ -137,6 +132,10 @@ object SettingsModel {
         val game = Group(R.string.ui_set_game, listOf(
             Choice("language", c, "tweaks", "language", R.string.ui_set_language, controls.def("tweaks", "language"),
                 listOf(Option("auto", R.string.ui_set_automatic)) + LANGUAGES.map { Option(it.first, text = it.second) }),
+            // the game's rumble, on a pad with motors or else the phone's own vibrator; the in-game row is Controls > Rumble Strength
+            Choice("rumble_scale", c, "pad", "rumble_scale", R.string.ui_set_vibration, controls.def("pad", "rumble_scale"),
+                (0..200 step 10).map { val n = it.toBigDecimal().movePointLeft(2).stripTrailingZeros().toPlainString()
+                    if (it == 0) Option("0", R.string.ui_off) else Option(n, text = "$it%") }, slider = true),
         ))
         val rows = pkp.keys.filter { it.getString("_section") == "pkp" && it.optString("group") == "gameplay" && !it.optBoolean("hidden") }
         val gameplay = Group(R.string.ui_set_gameplay, rows.map { k ->
@@ -161,6 +160,51 @@ object SettingsModel {
     }
 
     fun truthy(v: String?) = v?.trim()?.lowercase() in setOf("1", "true", "yes", "on")
+
+    // The runtime's rule (frame_limiter.h shows_evenly, kRefreshTolerance, kMinFrameLimit, even_frame_limits), kept identical with the
+    // same test vectors (selfCheck here, static_assert there): fps is shown evenly at a rate when it is rate / k for a whole k, within
+    // 0.5 %; the lists start at 20 fps, where the game still keeps real speed
+    private const val REFRESH_TOLERANCE = 0.005
+    private const val MIN_FRAME_LIMIT = 20
+    private fun showsEvenly(rate: Double, fps: Double): Boolean {
+        val k = (rate / fps + 0.5).toLong()
+        return k >= 1 && kotlin.math.abs(rate / k - fps) <= fps * REFRESH_TOLERANCE
+    }
+    /** Every whole fps from 20 that one of these refresh rates (ascending) shows evenly (60 / 120 Hz: 20 24 30 40 60 120); on an adaptive
+     *  refresh display ([arr]) every 5 fps from 20 to 60, then its modes above 60. */
+    fun evenFrameLimits(modes: List<Float>, arr: Boolean = false): List<Int> {
+        val rates = modes.sorted().fold(listOf<Float>()) { l, r -> if (l.any { kotlin.math.abs(it - r) < 0.5f }) l else l + r }   // as the runtime
+        val top = rates.lastOrNull() ?: return emptyList()
+        if (arr) return (MIN_FRAME_LIMIT..60 step 5).toList() + rates.filter { it > 60.5f }.map { (it + 0.5f).toInt() }
+        return (MIN_FRAME_LIMIT..top.toInt() + 1).filter { f -> rates.any { showsEvenly(it.toDouble(), f.toDouble()) } }
+    }
+
+    /** fps_limit options: Match display, the panel's even limits (its current rate's when its modes are unknown), Unlimited; a saved
+     *  limit outside them stays as the current choice, marked uneven (the ini is never rewritten). */
+    private fun fpsOptions(ctx: Context): List<Option> {
+        val display = ctx.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val arr = DeviceFacts.adaptiveRefresh(display)
+        val even = evenFrameLimits(DeviceFacts.refreshRates(ctx, display).ifEmpty { listOfNotNull(display?.refreshRate) }, arr)
+        val saved = Ini.load(fileOf(File.CONTROLS)).get("display", "fps_limit")?.trim()?.toIntOrNull()?.takeIf { it > 0 && it !in even }
+        val limits = (even + listOfNotNull(saved)).sorted().map {   // nothing is uneven on an adaptive refresh display
+            if (it == saved && !arr) Option("$it", text = ctx.getString(R.string.ui_set_fps_uneven, it)) else Option("$it", text = "$it")
+        }
+        return listOf(Option("auto", R.string.ui_set_match_display)) + limits + Option("0", R.string.ui_set_unlimited)
+    }
+
+    fun selfCheck() {
+        // the test vectors of frame_limiter.cpp's static_asserts, kept identical
+        check(evenFrameLimits(listOf(60f)) == listOf(20, 30, 60))
+        check(evenFrameLimits(listOf(59.94f)) == listOf(20, 30, 60))
+        check(evenFrameLimits(listOf(60f, 90f)) == listOf(20, 30, 45, 60, 90))
+        check(evenFrameLimits(listOf(60f, 120f)) == listOf(20, 24, 30, 40, 60, 120))
+        check(evenFrameLimits(listOf(60f, 90f, 120f)) == listOf(20, 24, 30, 40, 45, 60, 90, 120))
+        check(evenFrameLimits(emptyList()).isEmpty())
+        check(evenFrameLimits(listOf(60f, 120f), arr = true) == listOf(20, 25, 30, 35, 40, 45, 50, 55, 60, 120))
+        // a foldable's real mode set (its 10 Hz mode is below every limit)
+        check(evenFrameLimits(listOf(10f, 24.000002f, 30.000002f, 48.000004f, 60.000004f, 80f, 96.00001f, 120.00001f)) ==
+            listOf(20, 24, 30, 32, 40, 48, 60, 80, 96, 120))
+    }
 
     private fun fileOf(f: File) = if (f == File.PKP) Paths.pkpIni else Paths.controlsIni
 

@@ -13,6 +13,8 @@
 //   there and the player can walk, or after kWait seconds as the game would have raised it. It is dropped when the stage or the
 //   scheduler changed meanwhile, or after kDrop seconds without a safe moment. Every other case runs the game's own code.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 
@@ -27,6 +29,7 @@ namespace nxrt::games::pkp::coop::placement {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kQueueFull{"placement.queue_full", journal::Area::Interact, 10.0};
 constexpr uint64_t kPlacedNotice = 0x13596c;      // (scheduler, object, x, y, z, dir) -> 1 when a record ran
 constexpr uint64_t kPlaceReturn = 0x593d5c;       // 0x593120's `bl 0x13596c` returns here
 constexpr uint64_t kObjectAt = 0x14ebb8;          // (world, x, y, z) -> the placed-object record anchored at that cell, or 0
@@ -34,7 +37,7 @@ constexpr uint64_t kObjectWord = 0x4;             // placed-object record: u32, 
 constexpr uint64_t kFirstOf = 0x28cc60;           // (actor manager, data id) -> the first live actor of that data id, or 0
 constexpr uint32_t kTangrowth = 0x2c;             // data id 44, for the log
 constexpr uint32_t kObjectMax = 0xfff;
-constexpr double kWait = 10.0;
+constexpr double kWait = 5.0;
 constexpr double kDrop = 60.0;
 constexpr size_t kQueue = 8;
 
@@ -65,9 +68,7 @@ uint8_t stage() {
     return guest::ok(game, layout::kStateStage + 1) ? guest::rd<uint8_t>(game + layout::kStateStage) : 0;
 }
 
-bool member_here() {
-    return role() != CoopRole::Host && link::in_session() && !link::is_authority() && (session_bits() & layout::kSessionVisitor);
-}
+bool member_here() { return link::standing() == link::Standing::Member; }
 
 // The placed-object record at that cell in this process's grid, when it is that object (0: not there yet).
 uint64_t object_at(::Ctx* c, const Pending& p) {
@@ -114,7 +115,11 @@ int on_placed_notice(::Ctx* c) {
     if (!c->x[0] || static_cast<uint16_t>(object - 1) >= kObjectMax || dir >= 4) return 0;   // the game's own test refuses these
     const Pending p{c->x[0], stage(), object, static_cast<int16_t>(c->x[2]), static_cast<int16_t>(c->x[3]), static_cast<int16_t>(c->x[4]), dir,
                     qpc::seconds()};
-    if (object_at(c, p) || s.waiting.size() >= kQueue) return 0;   // already in this world (or too many waiting): as the game does
+    if (object_at(c, p)) return 0;   // already in this world: as the game does
+    if (s.waiting.size() >= kQueue) {   // too many waiting: as the game does
+        refuse::say(kQueueFull, -1, "object %u at (%d, %d, %d) is not waited for: %zu placements wait already, the game's own path runs", object, p.x, p.y, p.z, s.waiting.size());
+        return 0;
+    }
     s.waiting.push_back(p);
     NXLOG_I(kTag, "Co-op placement: object %u at (%d, %d, %d) is not in this world yet (the host places it); its notice waits", object,
             p.x, p.y, p.z);

@@ -47,7 +47,7 @@ mod tests {
         let d = tmp("lines");
         // the first profile has no uid (the runtime's built-in user), the second its own
         fs::write(
-            d.join(profiles::FILE),
+            d.join(crate::profile_store::FILE),
             r#"{"active":"p2","profiles":[{"id":"default","name":"A","uid":"","nickname":"A","net_uid":""},{"id":"p2","name":"B","uid":"00112233445566778899aabbccddeeff","nickname":"B","net_uid":""},{"id":"p3","name":"C","uid":"0f0e0d0c0b0a09080706050403020100","nickname":"C","net_uid":""}]}"#,
         )
         .unwrap();

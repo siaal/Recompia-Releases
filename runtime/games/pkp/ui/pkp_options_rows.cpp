@@ -17,6 +17,7 @@
 
 #include "nxrt/audio_sink.h"
 #include "nxrt/extras.h"
+#include "nxrt/frame_limiter.h"
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/host_device.h"
 #include "nxrt/input.h"
@@ -46,31 +47,33 @@ int index_of(const double* values, int n, double v, int otherwise) {
 constexpr int kFpsValues[] = {-1, 30, 40, 45, 60, 90, 120, 144, 165, 240, 0};
 constexpr int kFpsCount = static_cast<int>(std::size(kFpsValues));
 constexpr const char* kFpsNames[kFpsCount + 1] = {"Match Display", "30", "40", "45", "60", "90", "120", "144", "165", "240", "Unlimited", "Custom"};
-// A phone's frame limits come from its panel: Match Display, every exact divisor of the refresh rate down to 18 fps (120 Hz: 120 60 40
-// 30 24 20), Unlimited. Each is stored as the whole number the limiter snaps to that divisor (fps_snap, frame_limiter snap_frame_cap: 90 / 4
-// = 22.5 is stored as 23) and labelled with its real value, rounded down. A panel of unknown rate offers the 60 Hz list.
-float fps_panel_hz() { const float hz = platform::display_refresh_hz(); return hz > 0.0f ? hz : 60.0f; }
-int fps_divisors() { int n = 0; while (fps_panel_hz() / static_cast<float>(n + 1) >= 18.0f && n < 12) ++n; return n; }
-int fps_value(int pos) {   // pos 0: Match Display, 1..n: hz / pos, n + 1: Unlimited
-    const int n = fps_divisors();
-    return pos <= 0 ? -1 : pos > n ? 0 : static_cast<int>(std::ceil(fps_panel_hz() / static_cast<float>(pos) - 1e-3f));
+// A phone's frame limits: Match Display, the limits its refresh modes show evenly, highest first (frame_limiter phone_frame_limits, the
+// same list as the F1 page and the app's Settings; a saved limit outside them stays, marked), Unlimited.
+std::vector<int> fps_limits(int* uneven) {
+    std::vector<int> l = nxrt::phone_frame_limits(platform::display_refresh_rates(), platform::display_adaptive_refresh(), play::current_settings().display.fps_cap, uneven);
+    std::reverse(l.begin(), l.end());
+    return l;
+}
+int fps_value(int pos) {   // pos 0: Match Display, 1..n: the limits, n + 1: Unlimited
+    int u = 0;
+    const std::vector<int> l = fps_limits(&u);
+    return pos <= 0 ? -1 : pos > static_cast<int>(l.size()) ? 0 : l[static_cast<size_t>(pos - 1)];
 }
 const char* fps_text(int pos, char* out, size_t n) {
-    const int d = fps_divisors();
+    int u = 0;
+    const std::vector<int> l = fps_limits(&u);
     if (pos <= 0) return "Match Display";
-    if (pos > d) return "Unlimited";
-    std::snprintf(out, n, "%d", static_cast<int>(fps_panel_hz() / static_cast<float>(pos)));
+    if (pos > static_cast<int>(l.size())) return "Unlimited";
+    const int v = l[static_cast<size_t>(pos - 1)];
+    std::snprintf(out, n, "%d%s", v, v == u ? nxrt::kUnevenLabel : "");
     return out;
 }
-int fps_max() { return fps_divisors() + 1; }
-// Any stored cap selects the entry the limiter runs it at (the snap's divisor k = ceil(hz / (cap * 1.005)), frame_limiter
-// snap_frame_cap): a 25 from an older list or another app shows as 24 on a 120 Hz panel, not as Match Display.
+int fps_max() { int u = 0; return static_cast<int>(fps_limits(&u).size()) + 1; }
 int fps_get(const S& s) {
-    const int cap = s.display.fps_cap, n = fps_divisors();
-    if (cap < 0) return 0;
-    if (cap == 0) return n + 1;
-    const int k = static_cast<int>(std::ceil(fps_panel_hz() / (static_cast<float>(cap) * 1.005f)));
-    return std::clamp(k, 1, n);
+    int u = 0;
+    const std::vector<int> l = fps_limits(&u);
+    const auto it = std::find(l.begin(), l.end(), s.display.fps_cap);
+    return s.display.fps_cap < 0 ? 0 : it == l.end() ? static_cast<int>(l.size()) + 1 : static_cast<int>(it - l.begin()) + 1;
 }
 void fps_set(S& s, int v) { s.display.fps_cap = fps_value(v); play::quality_preset_edited(s.display, play::QualityField::FrameLimit); }
 bool not_phone() { return !nxrt::host_is_phone(); }

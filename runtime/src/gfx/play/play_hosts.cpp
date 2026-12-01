@@ -124,7 +124,7 @@ public:
             if (disp.vsync && disp.fps_cap > 0) {
                 double sc = 0;
                 const char* why = "";
-                s.snap_k = frame_snap_k(disp, disp.fps_cap, s.refresh_hz, &sc, &why);
+                s.snap_k = frame_snap_k(disp, disp.fps_cap, platform::refresh_rate_for(disp.fps_cap), &sc, &why);   // as apply_frame_cap
                 s.snap_cap = sc;
             }
             platform::pixel_size(&s.width, &s.height);
@@ -134,7 +134,7 @@ public:
         s.input_calls = st.pi_calls.load();
         return s;
     }
-    std::string settings_path() const override { return g().path; }
+    std::string settings_path() const override { return g().files.shared; }
     void begin_capture() override { capture_begin(); }
     bool capturing() const override { return capture_active(); }
     bool capture_result(InputId* out) override { return capture_take(out); }

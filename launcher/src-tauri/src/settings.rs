@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reads and edits the runtime's ini files next to pkp.exe. The key schema lives in the frontend;
-//! this side only moves `section.key` values in and out, with the careful editor in ini.rs.
+//! this side only moves `section.key` values in and out, with the careful editor in ini.rs. A key the active player owns is read
+//! from and written to that player's own file when pkp.ini names one (player_settings.rs routes it by the runtime's schemas).
 
 use crate::fsutil::{self, AtomicFail};
 use crate::ini::Ini;
+use crate::player_settings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -50,19 +52,18 @@ pub fn file_for(dir: &Path, which: &str) -> Result<PathBuf, String> {
 
 /// pkp.ini as `section.key` -> value. A key that appears twice keeps its last value, which is what the runtime does (diag/config.cpp
 /// parse_ini overwrites), so every launcher reading of pkp.ini that must agree with the game goes through here.
+/// The active player's player.ini is read over it, as the game does.
 pub fn read_pkp(dir: &Path) -> HashMap<String, String> {
-    map_of(&load(&dir.join(PKP_INI)))
+    map_of(&player_settings::effective_pkp(dir))
 }
 
 pub fn read(dir: &Path) -> SettingsDump {
-    let pkp = load(&dir.join(PKP_INI));
-    let controls = load(&dir.join(CONTROLS_INI));
     SettingsDump {
         game_dir: crate::dump::fwd(dir),
-        pkp_exists: pkp.is_some(),
-        controls_exists: controls.is_some(),
-        pkp: map_of(&pkp),
-        controls: map_of(&controls),
+        pkp_exists: dir.join(PKP_INI).is_file(),
+        controls_exists: dir.join(CONTROLS_INI).is_file(),
+        pkp: read_pkp(dir),
+        controls: map_of(&player_settings::effective_controls(dir)),
     }
 }
 
@@ -75,10 +76,20 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Applies edits grouped per file. controls.ini is never created: the game writes it with its factory
-/// bindings on first run, and a file with only a few keys would lose them.
+/// bindings on first run, and a file with only a few keys would lose them. The active player's keys go to their own file
+/// (player_settings::route), which is made when missing (a controls file from the shared file's player sections).
 pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
+    let files = player_settings::files(dir);
     for which in ["pkp", "controls"] {
-        let mine: Vec<&Edit> = edits.iter().filter(|e| e.file == which).collect();
+        let (theirs, mine): (Vec<&Edit>, Vec<&Edit>) = edits
+            .iter()
+            .filter(|e| e.file == which)
+            .partition(|e| player_settings::route(&files, which, &e.section, &e.key).is_some());
+        if let Some(first) = theirs.first() {
+            let path = player_settings::route(&files, which, &first.section, &first.key).unwrap_or_default();
+            let kv: Vec<(&str, &str, &str)> = theirs.iter().map(|e| (e.section.as_str(), e.key.as_str(), e.value.as_str())).collect();
+            player_settings::apply_to(dir, which, &path, &kv)?;
+        }
         if mine.is_empty() {
             continue;
         }

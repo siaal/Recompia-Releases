@@ -1,5 +1,6 @@
 // Tests for what the co-op Home says (src/coop-model.js). Run: node scripts/test-coop-model.mjs   (exit 1 on a failure)
-import { askOnce, choosePad, chooseScreen, hosting, isSplit, mismatchText, needsPlayers, others, roleLine, runningLine, windowPads, windowScreens } from '../src/coop-model.js';
+import { PUBLIC_RELAY } from '../src/linkplay-model.js';
+import { askOnce, choosePad, chooseScreen, hosting, isSplit, mismatchText, needsPlayers, others, ownRelay, relayGuess, relayProblem, roleLine, runningLine, windowPads, windowScreens } from '../src/coop-model.js';
 
 let bad = 0;
 const check = (ok, what) => { if (!ok) { console.log(`FAIL ${what}`); bad++; } };
@@ -55,6 +56,18 @@ check(mismatchText({ mismatch: 'mods' }).title.includes('mods') && mismatchText(
   const run = async (k) => ask(k).then((v) => v, (e) => e);
   for (const k of ['ok', 'ok', 'down', 'down', 'gone', 'gone']) await run(k);
   check(calls === 4, `asked once for ok and gone, twice for down (${calls} calls)`);
+}
+
+// a save's own relay (#1071): which saves have one, the address offered, and what a typed one may not be
+{
+  const online = (relay, split = false) => ({ profile: { relay, split } });
+  check(!ownRelay(online(PUBLIC_RELAY)) && ownRelay(online('192.0.2.10:47610')) && !ownRelay(online('', true)), 'own relay: not public, not split');
+  const report = { lan: [{ ip: '198.51.100.5' }], overlay: [{ ip: '192.0.2.26' }] };
+  check(relayGuess(report, '203.0.113.1:47610') === '203.0.113.1:47610', 'guess: the address typed last');
+  check(relayGuess(report) === '192.0.2.26:47610', 'guess: a virtual LAN before the LAN');
+  check(relayGuess({ lan: [{ ip: '198.51.100.5' }], overlay: [] }) === '198.51.100.5:47610' && relayGuess(null) === '', 'guess: the LAN, or nothing');
+  check(relayProblem('192.0.2.10') === '' && relayProblem('192.0.2.10:47611') === '' && relayProblem('') === '', 'problem: none');
+  check(relayProblem('127.0.0.1:47610').startsWith('Your friends cannot reach') && relayProblem('relay.example.org') !== '', 'problem: loopback and names');
 }
 
 console.log(bad ? `${bad} failed` : 'coop model tests passed');

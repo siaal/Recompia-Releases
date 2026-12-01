@@ -25,7 +25,7 @@
 //                              handle there that is free would only add (an overcount leaves the count where it is, never raises it
 //                              too far).
 // Rules (a false completion is worse than a request that waits): the authority of our co-op session alone, in stage 2 with the
-// world loaded and the player able to walk, while request 128 is taken (3) and its row is type 0x2c; two full scans at least
+// world loaded and the player able to walk, while a unique request whose row is type 0x2c (today 128) is taken (3); two full scans at least
 // kConfirmAfter apart that agree on the sludge left and on the count, the count unchanged during each; the count is only ever
 // raised. The members get the raised count as story record 8 (pkp_coop_records.cpp). Single player, a Link Play session that is not
 // ours and every member: nothing runs.
@@ -44,9 +44,8 @@ namespace nxrt::games::pkp::coop::mud {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint32_t kRequest = 128;
 constexpr uint8_t kTaken = 3;
-constexpr uint8_t kMudStage = 2;
+constexpr uint8_t kMudStage = 2;   // the writers' own literal (`GM+0x18 == 2`): the count only grows in stage 2
 constexpr uint8_t kCleanType = 0x2c;
 constexpr uint64_t kRowTarget = 0x5c, kRowType = 0x5d;   // row + : u8 the count asked for, u8 the request type
 constexpr uint8_t kCountMax = 99;                        // the writers' cap
@@ -63,6 +62,8 @@ constexpr uint32_t kPartsPerFrame = 16384;
 constexpr double kConfirmAfter = 30.0;                   // the second scan starts this long after the first ended, and a scan
                                                          // that could not be read is tried again after this long
 
+// The ids are the game's own inline literals (0x6520e0, 0x652880), not a table: there is none to derive them from (RE-Q22), so these
+// stay copies; a game update is checked against them.
 bool mud_block(uint16_t id) { return id == 17 || id == 72 || id == 73 || id == 292 || id == 381; }
 bool mud_part(uint32_t v) { return v == 55 || v == 56 || v == 1232 || v == 1233 || v == 2775 || v == 2776; }
 
@@ -110,11 +111,18 @@ uint8_t stage() {
     return guest::ok(gm, layout::kStateStage + 1) ? guest::rd<uint8_t>(gm + layout::kStateStage) : 0;
 }
 
-// The request's target, or -1 when its row is not the cleaning type (another table than this was made for).
+// The cleaning request in play: the Taken unique request whose row is of the cleaning type (+0x5d == 0x2c) with the smallest target
+// (today only request 128; RE-Q22: the type, never the id), its row's target; -1 when no such row is taken.
 int target(::Ctx* c) {
-    const uint64_t row = requests::request_row(c, kRequest);
-    if (!row || !guest::ok(row + kRowTarget, 2) || guest::rd<uint8_t>(row + kRowType) != kCleanType) return -1;
-    return guest::rd<uint8_t>(row + kRowTarget);
+    int best = -1;
+    for (uint32_t id = 1; id <= layout::kUniqueRequestCount; ++id) {
+        if (requests::request_state(id) != kTaken) continue;
+        const uint64_t row = requests::request_row(c, id);
+        if (!row || !guest::ok(row + kRowTarget, 2) || guest::rd<uint8_t>(row + kRowType) != kCleanType) continue;
+        const int t = guest::rd<uint8_t>(row + kRowTarget);
+        if (best < 0 || t < best) best = t;
+    }
+    return best;
 }
 
 // A pass from the world as it is now; false (p.failed says why) when the world is not loaded in a form the scan can read.
@@ -224,8 +232,7 @@ void tick(::Ctx* c, bool in_game) {
     if (!c) return;
     // The request's own facts: outside them the next stage load (or session) is a new start.
     const int count = clean_count();
-    if (!link::in_session() || !link::is_authority() || stage() != kMudStage || requests::request_state(kRequest) != kTaken ||
-        count < 0) {
+    if (!link::in_session() || !link::is_authority() || stage() != kMudStage || target(c) < 0 || count < 0) {
         s = State{};
         return;
     }

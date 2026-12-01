@@ -3,19 +3,23 @@
 // has done something) closes for every player once any player has done it, and a tip one player has seen is seen by all.
 //
 // The game, 2.0.1 (modding-docs coop-v2/TUTORIAL-RE.md). R = save root, `*(main+0x3561930)`; W = R + 0x972ba0, the stage's effect
-// command record (STGDAT, the record pkp_coop_records.cpp copies from the authority, W + 8 on):
+// command record (STGDAT, the record pkp_coop_records.cpp copies from the authority, W + 8 on, all but the waiting tip's id below,
+// which stays this process's own: a member's own record shows its tips since slice R14, and the authority's copy reverted them):
 //   R + 0x6d7df5 + id * 2   m_tutorialHistory, tip / tutorial id 1..0x1f3 (CMNDAT): bit 0 the tip was shown (0xa8cc30 and 0xa8a8c0 set
 //                           it through 0x5d1620(R + 0x108, id, 1) when their last argument is 1, and the callers that show a tip only
 //                           once test it first). The game's setters only set it; quest effect 0x30 may clear it and runs on every
 //                           process.
 //   W + 0x18e               u16, the id of the tip that waits (0 none): the contents action 0x836 (0x12b94c) closes the stored tip, then
 //                           stores the new id (0x5fa240) and shows it without a time (0xa8cc30(0, id, 0, 1)), or only closes and clears
-//                           it (0x5fa260) in its second mode. The per-frame tip tick 0x10d16c shows the stored tip again while it is
-//                           stored. A tip shown without a time stays until it is closed by id (0xa8cd70(0, id) -> 0xf6adb0), and
+//                           it (0x5fa260) in its second mode. The tip tick 0x10d16c (every 12th call, counter main+0x34efd58) reads a
+//                           pending id P (u16 main+0x34efd5c) and, when P is 1..500, GM+0x8c bit 0 is set and 0x538750 is false,
+//                           shows P (0xa8cc30(0, P, 0, 1)) if it equals the stored id (0x5fa258); it zeroes P every time. So it
+//                           re-shows a pending id once, never the stored id on its own (P's writer is not read).
+//                           A tip shown without a time stays until it is closed by id (0xa8cd70(0, id) -> 0xf6adb0), and
 //                           nothing closes it when the id in W changes.
 // Where the action that closes it runs depends on the contents record that waits for it (a notice posted on the process of the player
 // who did the action), so the others' tip stayed open until each did it. Each process watches W + 0x18e: when the stored id of a
-// tip leaves it (a script closed or replaced it here, or the authority's record copy cleared it), the tip is closed here too, and
+// tip leaves it (a script closed or replaced it here; no record copy writes it), the tip is closed here too, and
 // the group is told (TipClosed): every process closes that tip's widget and clears the id if it still holds it. The history's bit 0
 // is shared as a union (TutorialKnown) the way the unlock lists are, set through the game's own setter (quiet: it shows nothing).
 // A baseline is taken in the first frame of each stage, so a stage load's own reset of W is not taken for a close.
@@ -35,6 +39,8 @@
 // writes a j.tip line with the caller (lr), the running event, the stage and the session bits, once per kTipLogGap per caller and
 // id (the tip tick asks every frame), so the next log names the caller.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -50,13 +56,15 @@ namespace nxrt::games::pkp::coop::tutorials {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kQueueFull{"tutorials.queue_full", journal::Area::Tip, 30.0};
+constexpr refuse::Reason kIgnored{"tutorials.ignored", journal::Area::Tip, 30.0};
 
 constexpr uint64_t kHistory = 0x6d7df5;       // R + this + id * 2: bit 0 shown
-constexpr uint32_t kIdMax = 0x1f3;            // ids 1..0x1f3
+constexpr uint32_t kIdMax = layout::kTipMax;   // ids 1..0x1f3
 constexpr uint64_t kSaveCommon = 0x108;       // R + this: the history setter's first argument
 constexpr uint64_t kHistorySet = 0x5d1620;    // (R + 0x108, id, on): bit 0 and the entries linked to it
-constexpr uint64_t kEffectRecord = 0x972ba0;  // W
-constexpr uint64_t kTipId = kEffectRecord + 0x18e;   // u16: the tip that waits
+constexpr uint64_t kEffectRecord = layout::kSaveEffectRecord;      // W
+constexpr uint64_t kTipId = kEffectRecord + layout::kEffectTipId;  // u16: the tip that waits
 constexpr uint64_t kTipClose = 0xa8cd70;      // (disabled flag 0, id): closes the tip with that id (shown or queued)
 constexpr uint64_t kTipClear = 0x5fa260;      // (W): the stored id = 0
 
@@ -144,7 +152,7 @@ void log_spectator(::Ctx* c, uint32_t id, uint64_t via, bool dropped) {
     if (dropped) rec.out("dropped").expect("player 1's area, no Spectator Mode in co-op");
     else rec.out("game (no co-op session)");
 }
-bool in_world() { return role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor); }
+bool in_world() { return link::in_group_world(); }
 bool safe_now(bool in_game) { return in_world() && session::can_walk(in_game) && !talk::talking(); }
 
 // The ids of the history that became set since the last read (all: every set id), as one TutorialKnown.
@@ -210,6 +218,7 @@ void watch_tip(::Ctx* c, uint64_t root, bool in_game) {
     if (!valid(gone)) return;
     guest::call(c, base() + kTipClose, 0, gone);
     if (s.out.size() < kQueue) s.out.push_back(gone);
+    else refuse::say(kQueueFull, -1, "tip %u closed here is not sent: %zu closes wait for the channel already (it stays open for the others)", gone, s.out.size());
     NXLOG_I(kTag, "Co-op tutorials: the waiting tip %u closed here (stored id now %u), sent to the group", gone, cur);
 }
 
@@ -252,7 +261,10 @@ int on_tip_show(::Ctx* c, uint64_t site) {
 void on_known_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint16_t n = r.u16();
-    if (!r.ok() || !shared_here()) return;
+    if (!r.ok() || !shared_here()) {
+        refuse::say(kIgnored, origin, "TutorialKnown from node %u ignored: %s", origin, !r.ok() ? "short body" : "not shared here");
+        return;
+    }
     const uint64_t root = save_root();
     if (!root) return;
     for (uint16_t i = 0; i < n; ++i) {
@@ -268,8 +280,12 @@ void on_known_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
 void on_closed_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint16_t id = r.u16();
-    if (!r.ok() || !shared_here() || !valid(id)) return;
+    if (!r.ok() || !shared_here() || !valid(id)) {
+        refuse::say(kIgnored, origin, "TipClosed %u from node %u ignored: %s", id, origin, !r.ok() ? "short body" : !shared_here() ? "not shared here" : "not a tip id");
+        return;
+    }
     if (s.in.size() < kQueue) s.in.push_back({id, origin});
+    else refuse::say(kQueueFull, origin, "TipClosed %u from node %u is not applied: %zu closes wait already", id, origin, s.in.size());
 }
 
 void tick(::Ctx* c, bool in_game) {

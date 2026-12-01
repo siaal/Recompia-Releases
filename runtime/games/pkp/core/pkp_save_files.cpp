@@ -42,7 +42,9 @@ stdfs::path account_dir() { return save_dir() / "account" / account_key(); }
 
 bool commit_pending() {
     std::error_code ec;
-    return stdfs::exists(stdfs::path(account_dir().wstring() + L".commit"), ec);
+    stdfs::path p = account_dir();
+    p += ".commit";   // not wstring(): libstdc++ converts it with the "C" locale and throws on a non-ASCII save path
+    return stdfs::exists(p, ec);
 }
 
 bool copy_account(const char* folder, size_t keep, stdfs::path* where, std::string* error) {
@@ -72,7 +74,8 @@ bool copy_account(const char* folder, size_t keep, stdfs::path* where, std::stri
         *error = ec.message();
         return false;
     }
-    const stdfs::path meta(root.wstring() + L".meta");
+    stdfs::path meta = root;
+    meta += ".meta";
     std::error_code e2;
     if (stdfs::is_regular_file(meta, e2)) stdfs::copy_file(meta, dir / meta.filename(), stdfs::copy_options::overwrite_existing, e2);
 

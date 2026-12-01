@@ -6,8 +6,11 @@
 // member that leaves the session in the middle of a use never frees it, and nothing in the game does that for it: every other player
 // then gets "Someone else is using this right now." there until the world is loaded again. Here, once a member left, every process
 // frees each owner byte that names a member index no player character has any more, through the gimmick's own setter. The game removes
-// the leaver's character on its own (MemberDelete), not at once with the co-op channel's leave, so the sweep runs once a second for a
-// while after a leave.
+// the leaver's character on its own (MemberDelete), not at once with the co-op channel's leave, and a dropped member's character
+// stays while the group waits for it (pkp_coop_drop.cpp, up to 120 s), so a fixed window after the leave was too short (census
+// A-242). The sweep runs once a second from a leave until as many of the characters present at the leaves are gone as nodes left
+// (MemberDelete ran; a count of characters against players would be fooled by the leaver's rejoin, whose new node comes before its
+// old character goes), then once more, and at most kSweepMax; it is not run while nobody left (it walks every placed object).
 //
 // The game, 2.0.1a:
 //   [main+0x35616f0] + 0x46d0         the placed-object map (libc++ std::map, key the packed cell u64): the root; a node is +0 left,
@@ -58,11 +61,15 @@ constexpr uint64_t kSharedLeave2 = 0x74cc60;     // vt+0x228 of class 0x3262c80 
 constexpr uint64_t kUsers2 = 0x3d, kUsers13 = 0x58;   // object +: u8 per member index, set while that member uses it
 constexpr uint64_t kEndUse = 0x74d5e0;           // (part, on, idx): the per-member step of a use (0 = its end)
 
-constexpr double kSweepFor = 10.0;      // after a leave: the game's MemberDelete removes the character within this
+constexpr double kSweepMax = 180.0;     // after a leave: the game deletes a dropped member's character late (MemberDelete)
 constexpr double kSweepEvery = 1.0;
 
 struct State {
     double until = 0.0;   // sweeps run until then (0: none due)
+    double since = 0.0;   // the leave that started them
+    uint32_t at_leave = 0;   // member indices with a character at the leaves (0: not read yet)
+    int left = 0;            // nodes that left since the sweeps started
+    bool last = false;    // the leavers' characters are gone: one more sweep, then none
     double next = 0.0;
     alignas(8) uint8_t free = kFree;   // the owner the setter reads (host memory is guest memory)
 };
@@ -94,11 +101,9 @@ int free_orphans(::Ctx* c, uint64_t g, uint32_t here) {
     return freed;
 }
 
-void sweep(::Ctx* c) {
+void sweep(::Ctx* c, uint32_t here) {
     const uint64_t mgr = guest::deref(base() + kPlaced);
     if (!mgr || !guest::ok(mgr + kPlacedRoot, 8)) return;
-    const uint32_t here = players_present();
-    if (!here) return;   // no character read: the world is not up
     std::vector<uint64_t> todo;
     if (const uint64_t root = guest::rd<uint64_t>(mgr + kPlacedRoot)) todo.push_back(root);
     size_t seen = 0;
@@ -119,21 +124,43 @@ void sweep(::Ctx* c) {
 
 void on_member(int, bool joined, bool self) {
     if (joined || self) return;
-    st().until = qpc::seconds() + kSweepFor;
-    st().next = 0.0;
+    State& s = st();
+    if (!s.until) {
+        s.at_leave = 0;
+        s.left = 0;
+    }
+    s.at_leave |= players_present();
+    ++s.left;
+    s.since = qpc::seconds();
+    s.until = s.since + kSweepMax;
+    s.last = false;
+    s.next = 0.0;
 }
 
 void tick(::Ctx* c, bool in_game) {
     State& s = st();
     if (!s.until) return;
     const double now = qpc::seconds();
+    const uint32_t here = players_present();
+    if (!s.at_leave) s.at_leave = here;   // the leave came before the world was read
+    const int gone = __builtin_popcount(s.at_leave & ~here);
     if (now > s.until || !link::in_session()) {
+        if (now > s.until && gone < s.left)
+            NXLOG_W(kTag, "Co-op gimmicks: %.0f s after a leave %d of %d leavers' characters are gone (indices then %02x, now %02x); "
+                          "sweeps stop", kSweepMax, gone, s.left, s.at_leave, here);
         s.until = 0.0;
         return;
     }
-    if (!in_game || now < s.next) return;
+    if (!in_game || now < s.next || !here) return;   // no character read: the world is not up
     s.next = now + kSweepEvery;
-    sweep(c);
+    sweep(c, here);
+    if (gone < s.left) return;
+    if (s.last) {
+        NXLOG_I(kTag, "Co-op gimmicks: the leavers' characters are gone (indices then %02x, now %02x) %.0f s after the leave; sweeps "
+                      "done", s.at_leave, here, now - s.since);
+        s.until = 0.0;
+    }
+    s.last = true;
 }
 
 void reset() { st() = State{}; }

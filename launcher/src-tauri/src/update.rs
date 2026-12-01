@@ -158,6 +158,12 @@ fn locked(work: &Path) -> bool {
     OpenOptions::new().write(true).open(work.join(LOCK)).is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
+/// An update is being installed into the launcher folder `root` by a launcher that holds its lock: the one question about an update
+/// that needs no AppHandle (guard.rs idle_without_app).
+pub fn in_progress(root: &Path) -> bool {
+    locked(&root.join(UPDATE_DIR))
+}
+
 /// Start of a GUI run: finishes off the last update. Waits for the launcher that restarted us, which holds `.update/lock` and its own
 /// exe until it has exited. Runs on a thread of its own: deleting the old tools/ takes seconds, and `install` waits for it.
 /// `old` is the exact list of `.old` files an update makes: a plain `*.old` here would also delete a player's `pkp.ini.old`.

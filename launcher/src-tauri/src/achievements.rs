@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Achievements page: a mirror of the Modtopia community tracker. The list comes with the mod hub's catalog (mods_catalog.rs, one
-//! session copy, one kept copy), everyone's counts from the Community Achievements service, the player's own from the mod's `earned.tsv`,
-//! and the pictures from the hub site. The launcher only ever GETs: the mod is the one that reports (to the service, under a random
+//! session copy, one kept copy), everyone's counts from the Community Achievements service, the active player's own from the mod's
+//! `earned.tsv`, and the pictures from the hub site. The launcher only ever GETs: the mod is the one that reports (to the service, under a random
 //! number), so nothing of the player's goes out from here. The mod's state on the page is read through mods.rs (the Mods page's list).
 //!
 //! What is fetched, and from where, is fixed here: the counts only from `STATS_HOST`, pictures only from the hub site (`mods_catalog::HUB_SITE`),
@@ -29,9 +29,81 @@ const PICTURE_THREADS: usize = 4;
 /// The mod the page is about: its state comes from the Mods page's list, its page from the hub's list.
 pub const MOD_ID: &str = "community_achievements";
 
-/// Where the mod keeps what the player earned, under the game folder (its data folder: `config/<mod id>/`).
+/// The mod's files that are each player's own. From 0.4.2 the mod keeps them in `accounts/<key>/` of its data folder, the key being
+/// the save identity (the account folder the runtime plays); before, in the data folder itself. The same list as the mod's `k_own`.
+pub const PLAYER_FILES: [&str; 5] = ["earned.tsv", "tracked.tsv", "achievements.html", "achievements.json", "player.id"];
+
+/// The mod's data folder under the game folder (`config/<mod id>/`): the files every player shares, and `accounts/`.
+fn data_dir(game_dir: &Path) -> PathBuf {
+    game_dir.join("config").join(MOD_ID)
+}
+
+/// One player's folder of the mod's: `accounts/<key>/`, `key` an account folder name (saveimport::locate).
+fn player_dir(game_dir: &Path, key: &str) -> PathBuf {
+    data_dir(game_dir).join("accounts").join(key)
+}
+
+/// Some player already has a folder: the mod keeps each player's files apart (0.4.2 or newer has run).
+fn any_player_dir(game_dir: &Path) -> bool {
+    std::fs::read_dir(data_dir(game_dir).join("accounts")).is_ok_and(|rd| rd.flatten().any(|e| e.path().is_dir()))
+}
+
+/// Where the mod keeps what player `key` earned: their own file; while no player has a folder yet (the mod is still 0.4.1, or 0.4.2
+/// has not run), the data folder's one file for all.
+fn earned_path_for(game_dir: &Path, key: &str) -> PathBuf {
+    let own = player_dir(game_dir, key).join("earned.tsv");
+    if own.is_file() || any_player_dir(game_dir) {
+        own
+    } else {
+        data_dir(game_dir).join("earned.tsv")
+    }
+}
+
+/// Where the mod keeps what the active player earned (their account folder, as the runtime plays it).
 pub fn earned_path(game_dir: &Path) -> PathBuf {
-    game_dir.join("config").join("community_achievements").join("earned.tsv")
+    earned_path_for(game_dir, &identity_key(game_dir))
+}
+
+/// The save identity the runtime gives the mod: the account folder of pkp.ini's [account] uid (apply_active writes the active
+/// profile's), the runtime's built-in user when it is empty. Not saveimport::locate: without profiles that picks the newest save's
+/// folder, which an imported save under another uid can make differ from the one the game plays.
+fn identity_key(game_dir: &Path) -> String {
+    let pkp = crate::settings::read_pkp(game_dir);
+    crate::saveimport::account_key_of(pkp.get("account.uid").map(String::as_str).unwrap_or(""))
+}
+
+/// Where a player's copy is put together before it becomes their folder (the same name in the mod), beside `accounts/`, so a copy cut
+/// off half way is never a player's folder.
+const ADOPT_DIR: &str = "accounts.adopt";
+
+/// The mod's rule for the progress kept before 0.4.2 (0.4.3 copies, as this does), for the profile migration to run before the first
+/// start: when player `key` has no `earned.tsv`, the data folder has one and no player has a folder yet, the player's files are copied
+/// into `accounts/<key>/`. The data folder keeps its own, so an older mod (0.4.1, one file for all) still shows them. The copy is made in
+/// `accounts.adopt/` and renamed into place whole. Ok(true) when copied; Ok(false) when the rule says to leave them.
+pub fn copy_global_to_player(game_dir: &Path, key: &str) -> Result<bool, String> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("Not an account folder name: {key:?}"));
+    }
+    let (from, to) = (data_dir(game_dir), player_dir(game_dir, key));
+    if to.join("earned.tsv").exists() || !from.join("earned.tsv").is_file() || any_player_dir(game_dir) {
+        return Ok(false);
+    }
+    let part = from.join(ADOPT_DIR);
+    if part.exists() {
+        // an earlier copy cut off half way: only copies are in it
+        std::fs::remove_dir_all(&part).map_err(|e| format!("Could not clear {}: {e}", part.display()))?;
+    }
+    std::fs::create_dir_all(&part).map_err(|e| format!("Could not make {}: {e}", part.display()))?;
+    for name in PLAYER_FILES {
+        let file = from.join(name);
+        if file.is_file() {
+            std::fs::copy(&file, part.join(name)).map_err(|e| format!("Could not copy {} into {}: {e}", file.display(), part.display()))?;
+        }
+    }
+    let accounts = data_dir(game_dir).join("accounts");
+    std::fs::create_dir_all(&accounts).map_err(|e| format!("Could not make {}: {e}", accounts.display()))?;
+    std::fs::rename(&part, &to).map_err(|e| format!("Could not put {} in place: {e}", to.display()))?;
+    Ok(true)
 }
 
 /// Everyone's counts: players sharing, and how many of them earned each achievement.
@@ -65,7 +137,7 @@ pub fn parse_earned(text: &str) -> HashMap<String, i64> {
         .collect()
 }
 
-/// What the player earned so far (nothing when the mod has not written the file yet).
+/// What the active player earned so far (nothing when the mod has not written the file yet).
 pub fn read_earned(game_dir: &Path) -> HashMap<String, i64> {
     std::fs::read_to_string(earned_path(game_dir)).map(|t| parse_earned(&t)).unwrap_or_default()
 }
@@ -217,7 +289,7 @@ pub struct AchievementsView {
     pub list: Vec<ItemView>,
     /// None when no counts are known (the hub names no address the launcher reads, or nothing was ever fetched)
     pub stats: Option<StatsView>,
-    /// the mod's `earned.tsv`: achievement id to the unix time it was earned
+    /// the active player's `earned.tsv`: achievement id to the unix time it was earned
     pub earned: HashMap<String, i64>,
 }
 
@@ -306,6 +378,55 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "relic_1\t5\n").unwrap();
         assert_eq!(read_earned(&dir)["relic_1"], 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_game(tag: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("recompia-ach-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(data_dir(&dir)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_active_players_file_comes_first_and_the_old_one_only_before_the_split() {
+        let dir = temp_game("player");
+        let key = crate::saveimport::locate(&dir).1;
+        std::fs::write(data_dir(&dir).join("earned.tsv"), "relic_1\t5\n").unwrap();
+        assert_eq!(earned_path(&dir), data_dir(&dir).join("earned.tsv"), "a 0.4.1 install: the one file");
+        std::fs::create_dir_all(player_dir(&dir, "0011")).unwrap();
+        assert!(read_earned(&dir).is_empty(), "another player has a folder: not this player's");
+        std::fs::create_dir_all(player_dir(&dir, &key)).unwrap();
+        std::fs::write(player_dir(&dir, &key).join("earned.tsv"), "dex_5\t7\n").unwrap();
+        assert_eq!(read_earned(&dir).into_iter().collect::<Vec<_>>(), [("dex_5".to_string(), 7)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_progress_is_copied_to_the_first_player_only() {
+        let dir = temp_game("move");
+        let (data, key) = (data_dir(&dir), "000000000000000170636552484e4341");
+        assert_eq!(copy_global_to_player(&dir, key), Ok(false), "nothing to copy");
+        for name in ["earned.tsv", "player.id", "list.tsv", "shared.tsv"] {
+            std::fs::write(data.join(name), name).unwrap();
+        }
+        // a copy cut off before: its leftovers are not a player's folder and are replaced
+        std::fs::create_dir_all(data.join(ADOPT_DIR)).unwrap();
+        std::fs::write(data.join(ADOPT_DIR).join("earned.tsv"), "half").unwrap();
+        assert!(copy_global_to_player(&dir, "../x").is_err() && copy_global_to_player(&dir, "").is_err());
+        assert_eq!(copy_global_to_player(&dir, key), Ok(true));
+        let own = player_dir(&dir, key);
+        assert_eq!(std::fs::read_to_string(own.join("earned.tsv")).unwrap(), "earned.tsv");
+        assert!(own.join("player.id").is_file() && !own.join("tracked.tsv").exists());
+        assert!(!data.join(ADOPT_DIR).exists());
+        assert_eq!(std::fs::read_to_string(data.join("earned.tsv")).unwrap(), "earned.tsv", "copy, never move: an older mod reads it");
+        assert!(data.join("player.id").is_file() && data.join("list.tsv").is_file() && data.join("shared.tsv").is_file());
+        std::fs::write(data.join("earned.tsv"), "again").unwrap();
+        assert_eq!(copy_global_to_player(&dir, "0011"), Ok(false), "a player has a folder: nobody else gets a copy");
+        assert_eq!(copy_global_to_player(&dir, key), Ok(false), "the player has their own: nothing changes");
+        assert_eq!(std::fs::read_to_string(own.join("earned.tsv")).unwrap(), "earned.tsv");
+        assert!(data.join("earned.tsv").is_file() && !player_dir(&dir, "0011").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -39,6 +39,9 @@ class GameActivity : SDLActivity() {
             reportedHdrPeak(hdr)?.let { env["NXRT_ANDROID_DISPLAY_MAX_NITS"] = it.toString() }
             env["NXRT_ANDROID_DISPLAY_MIN_NITS"] = hdr.desiredMinLuminance.toString()
         }
+        // the display's refresh rates (SDL's Android back end knows only the rate at start): frame caps divide the top one, and the
+        // in-game Display tab lists the limits they show evenly (platform.cpp display_refresh_rates)
+        displayRates()?.let { env[RATES_ENV] = it }
         // the file-backed heap ([memory] section_dir) must never fill the storage: below the free space it needs, this start uses the
         // zram heap instead and says so
         if (org.recompia.pkp.ui.DeviceFacts.heapFileShort()) {
@@ -155,6 +158,21 @@ class GameActivity : SDLActivity() {
         }
     }
 
+    // "60.0,120.0", with ";arr" after them on an adaptive refresh display (platform.cpp android_rates)
+    private fun displayRates(): String? =
+        org.recompia.pkp.ui.DeviceFacts.refreshRates(this, display, log = true).takeIf { it.isNotEmpty() }?.joinToString(",")
+            ?.plus(if (org.recompia.pkp.ui.DeviceFacts.adaptiveRefresh(display)) ";arr" else "")
+
+    // Smooth display may have changed while the game was in the background. Set before SDL resumes: the runtime reads the variable again
+    // only for the new surface that follows (platform.cpp android_rates), so it is never read while being written
+    override fun onResume() {
+        val rates = displayRates()
+        if (rates != System.getenv(RATES_ENV)) runCatching {
+            if (rates != null) android.system.Os.setenv(RATES_ENV, rates, true) else android.system.Os.unsetenv(RATES_ENV)
+        }
+        super.onResume()
+    }
+
     override fun onPause() {
         super.onPause()
         // The game ended (quit from the title, the overlay's exit, SDL_main returned): back to Recompia's Home, which reads the
@@ -181,5 +199,9 @@ class GameActivity : SDLActivity() {
             // ponytail: the ":game" process dies with the activity; SDL cannot re-create itself in a used process.
             Process.killProcess(Process.myPid())
         }
+    }
+
+    private companion object {
+        const val RATES_ENV = "NXRT_ANDROID_DISPLAY_RATES"
     }
 }

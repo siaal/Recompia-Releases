@@ -47,6 +47,8 @@
 // same step gets the bits it lacks (kStep once all are set). A line that kStep does not move gets its own bits back, and is let go
 // after kStepTries tries; the record then shows the member the authority's line.
 #include "core/pkp_coop_internal.h"
+#include "core/pkp_coop_refuse.h"
+#include "core/pkp_coop_standing.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
@@ -63,9 +65,10 @@ namespace nxrt::games::pkp::coop::events {
 namespace {
 
 constexpr const char* kTag = "pkp";
+constexpr refuse::Reason kLineInvalid{"events.line_invalid", journal::Area::Quest, 30.0};
 
 constexpr uint64_t kPlayedFlags = 0x4a2cec;   // save root +: the played-scene bits
-constexpr uint32_t kSceneMax = 2998;          // scene ids 1..2998
+constexpr uint32_t kSceneMax = layout::kPlaySceneMax;   // scene ids 1..2999 (it was 2998: scene 2999 was never shared)
 constexpr size_t kPlayedBytes = kSceneMax / 8 + 1;
 constexpr uint64_t kSeenRows = 0x73b2f8;      // save root +: the conversation rows
 constexpr size_t kRowCount = 301;             // rows 0..300 (1..300 used)
@@ -85,6 +88,10 @@ constexpr double kAllEvery = 30.0;
 constexpr double kAgain = 5.0;                // a member: a line asked of the authority that the record does not show, asked again
 constexpr unsigned kAskTries = 24;            // and its hold renewed with each ask, this many times (2 min: the authority may be in
                                               // another area, where the line's bus entry is not loaded)
+constexpr double kWantEnd = 150.0;            // the authority: a member's asked line not asked again this long is let go (census
+                                              // A-190: the member lets go after kAskTries; the authority kept the want for ever);
+                                              // past the trip window, so a want held over the authority's own area load stays
+constexpr refuse::Reason kWantGivenUp{"events.line_want_given_up", journal::Area::Event, 0.0};
 constexpr group::Domain kLinesField = group::Domain::StoryLines;
 constexpr unsigned kApplyPerTick = 16;        // played scenes per frame
 constexpr unsigned kStepsPerTick = 4;         // kStep calls per frame
@@ -107,6 +114,7 @@ struct State {
     Line lines_want[kLineMax + 1];            // the furthest a member asked for (id 0: none)
     uint8_t line_origin[kLineMax + 1] = {};
     uint8_t line_tries[kLineMax + 1] = {};
+    double line_asked[kLineMax + 1] = {};     // its last ask
     std::bitset<kLineMax + 1> line_waits;     // logged once: a line a member asked for waits here (not started, not on the bus)
     // A member: its own lines asked of the authority.
     Line asked[kLineMax + 1];                 // the line last asked for (id 0: none)
@@ -171,8 +179,7 @@ bool shows(const Line& rec, const Line& asked) {
 
 bool shared_here() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
 bool safe_now(bool in_game) {
-    const bool in_world = role() == CoopRole::Host || (session_bits() & layout::kSessionVisitor);
-    return in_world && session::can_walk(in_game) && !talk::talking();
+    return link::in_group_world() && session::can_walk(in_game) && !talk::talking();
 }
 
 // EventHistory: the played bits and the conversation rows, whole (they are small), when anything grew since the last send or (all)
@@ -321,6 +328,16 @@ void apply_rows(uint64_t root) {
 // Moves the story lines that are behind another member's, through the bus's own step, up to kStepsPerTick calls.
 void apply_lines(::Ctx* c, uint64_t root) {
     State& s = st();
+    const double now = qpc::seconds();
+    for (uint32_t b = 1; b <= kLineMax; ++b) {
+        if (!s.lines_want[b].id || now - s.line_asked[b] < kWantEnd) continue;
+        refuse::say(kWantGivenUp, s.line_origin[b], "story line %u (id %u, step %d) from n%u given up: not asked again for %.0f s (the "
+                    "member let it go; %s here)", b, s.lines_want[b].id, s.lines_want[b].step, s.line_origin[b], now - s.line_asked[b],
+                    s.line_waits.test(b) ? "it waited, not on this stage's bus" : "not stepped");
+        s.lines_want[b] = Line{};
+        s.line_tries[b] = 0;
+        s.line_waits.reset(b);
+    }
     const uint64_t gm_bus = bus();
     if (!gm_bus) return;
     unsigned steps = 0;
@@ -330,6 +347,11 @@ void apply_lines(::Ctx* c, uint64_t root) {
         const Line here = line(root, b);
         const bool level = valid(here) && (here.step > want.step || (here.step == want.step && (here.bits & want.bits) == want.bits));
         if (level || (valid(here) && here.id != want.id)) {
+            // C-31 (RE-Q10-Q19-Q20 Q19): a step action 6 (the town register) ran on the process that stepped the line, and the
+            // authority's line is at or past the member's step: it stepped it itself (or loaded it from its save), so nothing runs here.
+            NXLOG_I(kTag, "Co-op events: story line %u (id %u) from node %u: step %d here %s the member's %d; no step run here (a "
+                    "town register of that step was made when this process stepped it)", b, want.id, s.line_origin[b], here.step,
+                    level ? "is at or past" : "is another line than", want.step);
             s.lines_want[b] = Line{};
             s.line_tries[b] = 0;
             s.line_waits.reset(b);
@@ -405,7 +427,11 @@ void on_history_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
 void on_lines_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint8_t n = r.u8();
-    if (!r.ok() || !shared_here() || !link::is_authority()) return;
+    if (!r.ok() || !shared_here() || !link::is_authority()) {
+        refuse::say(kLineInvalid, origin, "StoryLines from node %u ignored: %s", origin,
+                    !r.ok() ? "short body" : !shared_here() ? "not shared here" : "this process is not the authority");
+        return;
+    }
     for (uint8_t k = 0; k < n; ++k) {
         const uint8_t b = r.u8();
         Line l;
@@ -413,7 +439,10 @@ void on_lines_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
         l.step = static_cast<int16_t>(r.u16());
         l.bits = r.u16();
         if (!r.ok()) return;
-        if (b < 1 || b > kLineMax || !valid(l)) continue;
+        if (b < 1 || b > kLineMax || !valid(l)) {
+            refuse::say(kLineInvalid, origin, "a story line from node %u skipped: slot %u id %u step %d bits 0x%x", origin, b, l.id, l.step, l.bits);
+            continue;
+        }
         Line& want = s.lines_want[b];
         const bool further = !want.id || want.id != l.id || l.step > want.step;
         if (further) {
@@ -423,6 +452,7 @@ void on_lines_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
         } else if (l.step == want.step) {
             want.bits |= l.bits;
         }
+        s.line_asked[b] = qpc::seconds();
     }
 }
 

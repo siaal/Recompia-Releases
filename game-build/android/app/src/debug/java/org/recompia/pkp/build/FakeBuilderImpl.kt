@@ -25,6 +25,7 @@ object FakeBuilderImpl {
         BuildProtocol.selfCheck()
         org.recompia.pkp.ui.Ini.selfCheck()
         org.recompia.pkp.ui.PhoneDefaults.selfCheck()
+        org.recompia.pkp.ui.SettingsModel.selfCheck()
         val out = File(ctx.cacheDir, "fake-libpkpgame.so")
         val fail = File(ctx.cacheDir, "fake_fail")
         val script = """

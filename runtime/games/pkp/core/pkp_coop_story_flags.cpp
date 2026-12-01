@@ -24,6 +24,7 @@
 // A record another player's set closes does not run its other actions on this process: for the flags set with a creature's
 // release the escort's own rule decides who may release (pkp_coop_follow.cpp); for the others the set is the record's only
 // story action.
+#include "core/pkp_coop_actor.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
@@ -65,10 +66,30 @@ void ask(uint32_t bits) {
         if (bits >> n & 1) link::to_authority(wire::Type::StoryFlagSet, wire::Writer(link::self()).u8(static_cast<uint8_t>(n)).take());
 }
 
+// The authority, a set by a record that runs for a member: credited to that member (leaf 0x32 reads the flag: the polled records
+// that wait on it run for that member too, RE-Q1-Q25 Q1).
+void credit_set(::Ctx* c) {
+    actor::Cause who;
+    const uint64_t words = c->x[0];
+    if (!link::is_authority() || !guest::ok(words, kActionValue + 4)) return;
+    const uint32_t n = guest::rd<uint8_t>(words + kActionFlag);
+    if (n < 1 || n > layout::kStoryFlagMax || !actor::member_now(&who)) return;
+    if (guest::rd<uint32_t>(words + kActionValue) == 1) {
+        actor::credit(actor::Domain::StoryFlag, n, who);
+        return;
+    }
+    // C-32: a member runs no content record (pkp_coop_memberhold.cpp), so a clear that only a member's record would make is made
+    // here, by the authority's run of that record for it: the group's flag.
+    NXLOG_I(kTag, "Co-op story flags: flag %u cleared for the group by a record that runs here for %s", n, actor::name(who).c_str());
+}
+
 }  // namespace
 
 int on_flag_action(::Ctx* c) {
-    if (!quests::member_rules()) return 0;   // the authority and a game outside a session: the game's own write
+    if (!quests::member_rules()) {   // the authority and a game outside a session: the game's own write
+        credit_set(c);
+        return 0;
+    }
     State& s = st();
     const uint64_t words = c->x[0];
     if (!group::have(kField) || !guest::ok(words, kActionValue + 4)) return 0;
@@ -92,7 +113,7 @@ int on_flag_action(::Ctx* c) {
     return 1;   // the action's whole job is the write
 }
 
-void on_set_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
+void on_set_message(::Ctx*, int from, uint8_t origin, wire::Reader& r) {
     const uint32_t n = r.u8();
     if (!r.ok() || !link::is_authority() || n < 1 || n > layout::kStoryFlagMax) return;
     const uint64_t at = flags_at();
@@ -100,6 +121,7 @@ void on_set_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     const uint32_t here = guest::rd<uint32_t>(at);
     if (here >> n & 1) return;
     guest::wr<uint32_t>(at, here | 1u << n);
+    actor::credit(actor::Domain::StoryFlag, n, actor::Cause{origin, actor::Why::Shared, n, 0});
     NXLOG_I(kTag, "Co-op story flags: flag %u set for the group (node %d's record)", n, from);
 }
 

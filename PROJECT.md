@@ -359,6 +359,17 @@ treats a visitor's bag as temporary and hands it back and forth). When a bug com
 - A small, clean bend of the game's own function is still fine when it really ends the problem; the rule is against piling fixes on
   a system whose design is the cause.
 
+### 6.8 When a bug can't be settled, the fix adds log lines. More is better.
+
+Tester logs are often the only runtime evidence we get, and a log that is too thin leaves a cause open for another round.
+
+- A bug that can't be fixed yet, or needs more information, gets new log lines in the same PR. So does one fixed as well as we can
+  with its cause not fully proven. The lines should be able to settle it from the next tester log.
+- Log generously, even if it seems like overkill: the inputs, ids and counters involved, each decision and why it was made, the
+  state before and after, and every step of a process that matters. Don't hold back on new lines or new processes in the logs.
+- Rate-limit only lines that would otherwise flood the log (per frame, per packet), and keep a count of what was left out.
+- This never replaces reverse engineering (6.7, section 2). It makes sure the next log answers what RE and reading the code could not.
+
 ---
 
 ## 7. Guard rails: signs you are about to break the structure

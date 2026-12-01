@@ -95,6 +95,7 @@ rm -f "$old_root/Recompia"
 cp "$here/Recompia" "$old_root/PokopiaLauncher"
 xattr -c "$old_root/PokopiaLauncher" 2>/dev/null || true
 note "$old_root" PokopiaLauncher "$old_name"
+python3 "$repo/launcher/scripts/old-name-manifest.py" "$repo/game-build/release_b/recomplauncher.json" "$old_root/recomplauncher.json"
 cmp -s "$here/Recompia" "$old_root/PokopiaLauncher" || { echo "the old-name copy's PokopiaLauncher is not the launcher just built" >&2; exit 1; }
 zip="$here/$old_name-macos-arm64.zip"
 rm -f "$zip"

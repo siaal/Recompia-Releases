@@ -97,14 +97,18 @@ public:
         return true;
     }
     std::string present_mode() override { G& st = g(); return st.renderer ? gfx::present_mode_name(st.renderer->present_mode()) : ""; }
+    // The settings files as the game reads them: the player's own file (it holds the player's part) and then the shared one.
     std::string settings_text() override {
         G& st = g();
         std::string text;
-        if (FILE* f = std::fopen(st.path.c_str(), "rb")) {
+        for (const std::string& path : {st.files.player, st.files.shared}) {
+            FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+            if (!f) continue;
             char buf[4096];
             size_t n;
             while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
             std::fclose(f);
+            text += '\n';
         }
         return text;
     }

@@ -11,6 +11,8 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+const CANCELLED: &str = "Add-on import was cancelled.";
+
 /// NCA media unit and the size of the header block (0x400) plus four section headers (0x200 each).
 const MEDIA: u64 = 0x200;
 const NCA_HEADER: usize = 0xC00;
@@ -142,11 +144,17 @@ impl Romfs {
     }
 
     /// Writes the directory at `entry` (its files, then its subdirectories) below `to`. `budget` bounds the walk against loops.
-    fn write(&self, entry: usize, to: &Path, budget: &mut usize) -> Result<(), String> {
+    fn write(&self, entry: usize, to: &Path, budget: &mut usize, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+        if cancel() {
+            return Err(CANCELLED.into());
+        }
         fs::create_dir_all(to).map_err(|e| format!("Cannot create {}: {e}", to.display()))?;
         let dir = self.dirs.0 + entry;
         let mut file = u32_at(&self.img, dir + 12)?;
         while file != u32::MAX {
+            if cancel() {
+                return Err(CANCELLED.into());
+            }
             *budget = budget.checked_sub(1).ok_or_else(damaged)?;
             let at = self.files.0 + file as usize;
             let (off, size) = (u64_at(&self.img, at + 8)? as usize, u64_at(&self.img, at + 16)? as usize);
@@ -159,16 +167,44 @@ impl Romfs {
         while sub != u32::MAX {
             *budget = budget.checked_sub(1).ok_or_else(damaged)?;
             let name = self.name(self.dirs, sub as usize, 0x18)?;
-            self.write(sub as usize, &to.join(name), budget)?;
+            self.write(sub as usize, &to.join(name), budget, cancel)?;
             sub = u32_at(&self.img, self.dirs.0 + sub as usize + 4)?;
         }
         Ok(())
     }
 }
 
+/// Unpacks the add-on (DLC) of a decrypted .nsp into the folder `[fs] aoc_dir` names (`<game folder>/aoc` when pkp.ini names none,
+/// which is then written there) and returns the add-on ids, for the window's import and `--set-up --dlc=`. `cancel` is polled
+/// between files.
+pub fn import_dlc(game_dir: &Path, nsp: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+    // a blocked folder fails here, in words, instead of halfway through with an OS error (writecheck.rs)
+    crate::writecheck::check(game_dir).map_err(|e| e.message())?;
+    extract(nsp, &crate::settings::aoc_target(game_dir)?, cancel)
+}
+
+/// Builds an add-on's RomFS in `<base>/romfs.part` and only then replaces `<base>/romfs`, so a failure leaves the old one alone.
+fn install_romfs(base: &Path, cancel: &dyn Fn() -> bool, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    if cancel() {
+        return Err(CANCELLED.into());
+    }
+    let part = base.join("romfs.part");
+    let _ = fs::remove_dir_all(&part);
+    if let Err(e) = write(&part).and_then(|()| if cancel() { Err(CANCELLED.into()) } else { Ok(()) }) {
+        let _ = fs::remove_dir_all(&part);
+        return Err(e);
+    }
+    let fin = base.join("romfs");
+    let _ = fs::remove_dir_all(&fin);
+    fs::rename(&part, &fin).map_err(|e| format!("Cannot place {}: {e}", fin.display()))
+}
+
 /// Unpacks every add-on of `nsp` into `<aoc>/<ID>/romfs` and returns their ids (16 hex digits). An add-on already there is
 /// replaced; it is built in `romfs.part` first, so a failure leaves the old one alone.
-pub fn extract(nsp: &Path, aoc: &Path) -> Result<Vec<String>, String> {
+fn extract(nsp: &Path, aoc: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
+    if cancel() {
+        return Err(CANCELLED.into());
+    }
     let mut f = File::open(nsp).map_err(|e| format!("Cannot open {}: {e}", nsp.display()))?;
     let mut done = Vec::new();
     for nca in pfs0(&mut f)?.iter().filter(|e| e.name.ends_with(".nca") && !e.name.ends_with(".cnmt.nca")) {
@@ -185,16 +221,7 @@ pub fn extract(nsp: &Path, aoc: &Path) -> Result<Vec<String>, String> {
         let mut img = vec![0u8; a.size as usize];
         r.seek(SeekFrom::Start(a.start)).and_then(|_| r.read_exact(&mut img)).map_err(|_| damaged())?;
         let base = aoc.join(format!("{:016X}", a.id));
-        let part = base.join("romfs.part");
-        let _ = fs::remove_dir_all(&part);
-        let mut budget = 1 << 20;
-        if let Err(e) = Romfs::new(img).and_then(|rom| rom.write(0, &part, &mut budget)) {
-            let _ = fs::remove_dir_all(&part);
-            return Err(e);
-        }
-        let fin = base.join("romfs");
-        let _ = fs::remove_dir_all(&fin);
-        fs::rename(&part, &fin).map_err(|e| format!("Cannot place {}: {e}", fin.display()))?;
+        install_romfs(&base, cancel, |part| Romfs::new(img)?.write(0, part, &mut (1 << 20), cancel))?;
         done.push(format!("{:016X}", a.id));
     }
     if done.is_empty() {
@@ -299,7 +326,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("x.nsp"), bytes).unwrap();
-        (extract(&dir.join("x.nsp"), &dir.join("aoc")), dir)
+        (extract(&dir.join("x.nsp"), &dir.join("aoc"), &|| false), dir)
     }
 
     #[test]

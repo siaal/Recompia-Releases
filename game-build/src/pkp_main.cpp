@@ -421,6 +421,8 @@ int main(int argc, char** argv) {
 
     nxrt::InitOptions opt;
     opt.ini_path = ini;
+    opt.layer_section = "play";        // [play] player_ini: the active player's own keys (the launcher names it; CONFIG.md)
+    opt.layer_key = "player_ini";
     opt.log_path = logp;
     opt.cache_env = true;   // every _putenv above is done; nothing in the game process sets environment variables after this
     if (!nxrt::init(opt)) die("runtime start-up failed (address-space layout)");

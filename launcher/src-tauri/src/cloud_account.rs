@@ -10,8 +10,8 @@
 //!
 //! A server in account mode takes only connections that present this device's certificate; the gateway presents it for
 //! the game (docs/cloud-island/README.md). It runs while the switch is on, unless pkp.ini says `[net] cloud_account =
-//! off` (a server without accounts). Signed in or not: the gateway reads the device folder (`[net]
-//! cloud_account_dir`, else the default one) at every connection, so a sign-in during the game is used at once and,
+//! off` (a server without accounts). Signed in or not: the gateway reads the playing player's device folder
+//! ([`device_dir`]) at every connection, so a sign-in during the game is used at once and,
 //! while signed out, the game's connections are closed instead of reaching the server without a device. Failing to
 //! start: no gateway, and the game starts pointed at the server without it.
 //!
@@ -38,9 +38,33 @@ fn get<'a>(pkp: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
     pkp.get(k).map(|v| v.trim()).filter(|v| !v.is_empty())
 }
 
-/// The device folder pkp.ini names, else the default one.
-pub fn device_dir(pkp: &HashMap<String, String>) -> PathBuf {
-    get(pkp, "net.cloud_account_dir").map(PathBuf::from).unwrap_or_else(device::default_dir)
+/// The playing player's device folder (their Cloud Islands sign-in), for the install in `game_dir`: every reader (the gateway,
+/// sign-in, sign-out, the state, the passkey) goes through here. See [`device_dir_in`].
+pub fn device_dir(game_dir: &Path, pkp: &HashMap<String, String>) -> PathBuf {
+    device_dir_under(&device::default_dir(), game_dir, pkp)
+}
+
+/// [`device_dir`] under the data folder `base`: the profile that plays is the one the game is given (`active_profile`).
+fn device_dir_under(base: &Path, game_dir: &Path, pkp: &HashMap<String, String>) -> PathBuf {
+    let active = crate::profiles::exists(game_dir).then(|| crate::profiles::load(game_dir).active_profile().id.clone());
+    device_dir_in(base, get(pkp, "net.cloud_account_dir"), active.as_deref())
+}
+
+/// Each player has their own sign-in, kept under the OS user's data folder `base` (never in the game folder, which is copied
+/// between devices): `[net] cloud_account_dir` when pkp.ini names one (a tester's, for every player); else, without profiles
+/// (`active` None) or for the first profile, `base` itself, where the sign-in was before profiles (so it stays the first
+/// player's); else `base/profiles/<profile id>`. An id that is not one the launcher makes (a hand-edited profiles.json) gets a
+/// folder of its own spelled in hex, never `base` and never a path outside `base/profiles`.
+fn device_dir_in(base: &Path, dir_override: Option<&str>, active: Option<&str>) -> PathBuf {
+    if let Some(d) = dir_override {
+        return PathBuf::from(d);
+    }
+    match active {
+        None => base.to_path_buf(),
+        Some(id) if id == crate::profiles::DEFAULT_ID => base.to_path_buf(),
+        Some(id) if crate::profiles::is_id(id) => base.join("profiles").join(id),
+        Some(id) => base.join("profiles").join(format!("id-{}", id.bytes().map(|b| format!("{b:02x}")).collect::<String>())),
+    }
 }
 
 /// The server the game is pointed at: None while the switch is off.
@@ -56,7 +80,6 @@ pub fn portal(on: bool, pkp: &HashMap<String, String>) -> Option<String> {
 /// The gateway the switch and pkp.ini ask for: None when account mode is off.
 #[derive(Debug, PartialEq, Eq)]
 struct Wanted {
-    device_dir: Option<PathBuf>,
     tls_port: u16,
     plain_port: u16,
 }
@@ -72,7 +95,6 @@ fn wanted(on: bool, pkp: &HashMap<String, String>) -> Option<Wanted> {
     }
     let port = |k: &str, default: u16| get(pkp, k).and_then(|v| v.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(default);
     Some(Wanted {
-        device_dir: get(pkp, "net.cloud_account_dir").map(PathBuf::from),
         tls_port: port("net.cloud_account_tls_port", DEFAULT_TLS_PORT),
         plain_port: port("net.cloud_account_plain_port", DEFAULT_PLAIN_PORT),
     })
@@ -104,7 +126,7 @@ impl Watch {
         let pkp = crate::settings::read_pkp(game_dir);
         point(cmd, on, &pkp);
         let Some(want) = wanted(on, &pkp) else { return Watch { gateway: None } };
-        let device_dir = want.device_dir.unwrap_or_else(device::default_dir);
+        let device_dir = device_dir(game_dir, &pkp);
         let file = std::fs::File::create(game_dir.join(LOG_FILE)).ok().map(Mutex::new);
         let log: recompia_cloud_gateway::Log = Arc::new(move |line: &str| {
             if let Some(f) = &file {
@@ -192,9 +214,60 @@ mod tests {
 
     #[test]
     fn on_with_default_or_given_ports() {
-        assert_eq!(wanted(true, &ini(&[])), Some(Wanted { device_dir: None, tls_port: DEFAULT_TLS_PORT, plain_port: DEFAULT_PLAIN_PORT }));
+        assert_eq!(wanted(true, &ini(&[])), Some(Wanted { tls_port: DEFAULT_TLS_PORT, plain_port: DEFAULT_PLAIN_PORT }));
         let given = [("net.cloud_account", "On"), ("net.cloud_account_tls_port", "20001"), ("net.cloud_account_plain_port", "0"), ("net.cloud_account_dir", "device")];
-        assert_eq!(wanted(true, &ini(&given)), Some(Wanted { device_dir: Some(PathBuf::from("device")), tls_port: 20001, plain_port: DEFAULT_PLAIN_PORT }));
+        assert_eq!(wanted(true, &ini(&given)), Some(Wanted { tls_port: 20001, plain_port: DEFAULT_PLAIN_PORT }));
+    }
+
+    #[test]
+    fn each_player_has_their_own_device_folder() {
+        let base = Path::new("data").join("PokopiaLauncher");
+        assert_eq!(device_dir_in(&base, None, None), base, "no profiles: the folder of before");
+        assert_eq!(device_dir_in(&base, None, Some("default")), base, "the first profile keeps the sign-in of before, unmoved");
+        assert_eq!(device_dir_in(&base, None, Some("p1a2b3c4d")), base.join("profiles").join("p1a2b3c4d"));
+        assert_eq!(device_dir_in(&base, Some("tester"), Some("p1a2b3c4d")), PathBuf::from("tester"), "pkp.ini's folder, for every player");
+        assert_eq!(device_dir_in(&base, Some("tester"), None), PathBuf::from("tester"));
+        let odd = device_dir_in(&base, None, Some("../jake"));
+        assert_eq!(odd, base.join("profiles").join("id-2e2e2f6a616b65"), "a hand-made id stays inside profiles/, apart from the first player");
+    }
+
+    #[test]
+    fn the_device_folder_follows_the_active_profile_of_the_install() {
+        let game = std::env::temp_dir().join(format!("recompia-cloud-player-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(&game).unwrap();
+        let (base, none, tester) = (Path::new("base"), ini(&[]), ini(&[("net.cloud_account_dir", " tester ")]));
+        assert_eq!(device_dir_under(base, &game, &none), base, "never added a profile");
+        assert_eq!(device_dir_under(base, &game, &tester), PathBuf::from("tester"));
+        let jake = crate::profiles::add(&game, "Jake").unwrap().profiles[1].id.clone();
+        assert_eq!(device_dir_under(base, &game, &none), base, "the first profile plays");
+        crate::profiles::select(&game, &jake).unwrap();
+        assert_eq!(device_dir_under(base, &game, &none), base.join("profiles").join(&jake));
+        assert_eq!(device_dir_under(base, &game, &tester), PathBuf::from("tester"), "a tester's folder, for every player");
+        crate::profiles::select(&game, "default").unwrap();
+        assert_eq!(device_dir_under(base, &game, &none), base);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn signing_out_one_player_leaves_the_others() {
+        let base = std::env::temp_dir().join(format!("recompia-cloud-signout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (first, jake, ana) = (device_dir_in(&base, None, None), device_dir_in(&base, None, Some("p00000001")), device_dir_in(&base, None, Some("p00000002")));
+        for d in [&first, &jake, &ana] {
+            std::fs::create_dir_all(d).unwrap();
+            for f in device::FILES {
+                std::fs::write(d.join(f), "x").unwrap();
+            }
+        }
+        let all = |d: &Path| device::FILES.iter().all(|f| d.join(f).is_file());
+        let none = |d: &Path| device::FILES.iter().all(|f| !d.join(f).exists());
+        device::remove(&jake).unwrap();
+        assert!(none(&jake) && all(&first) && all(&ana), "another player's sign-out leaves the first player's and the others'");
+        device::remove(&first).unwrap();
+        assert!(none(&first) && all(&ana), "the first player's sign-out leaves profiles/");
+        assert!(ana.is_dir() && jake.is_dir());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

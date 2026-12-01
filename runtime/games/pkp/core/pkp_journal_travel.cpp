@@ -478,7 +478,7 @@ void self_disconnect(::Ctx* c) {
     Rec rec(kArea, "self-disconnect 0x5373b8");
     rec.in("nm=0x%llx reason=%u%s%s%s; %s; from=0x%llx", static_cast<unsigned long long>(c->x[0]), reason, *name ? "(" : "", name, *name ? ")" : "",
            env_text().c_str(), static_cast<unsigned long long>(lr(c)));
-    rec.out("arms the leave (NM+0xb3360 = 0); the session ends on the next tick");
+    rec.out("the game's rule arms the leave (NM+0xb3360 = 0) and the session ends on the next tick, unless co-op holds it (the \"Co-op cut-off\" line says)");
     rec.note("%s", since_text().c_str());
     rec.warn().step();
 }

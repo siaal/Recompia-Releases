@@ -46,4 +46,11 @@ void map_sensors(const float accel_sdl[3], const float gyro_sdl[3], const PadSet
 // again, times 65535 and rounded. cfg.rumble = false gives (0, 0).
 void map_rumble(float amp_low, float amp_high, const PadSettings& cfg, uint16_t* low, uint16_t* high);
 
+// The same rumble on one motor (a phone's body): both bands clamped to 0..1 and scaled as above, merged by energy (sqrt(low^2 + high^2),
+// so two bands together feel stronger than either), clamped to 1, then raised to kOneMotorCurve: a phone's one motor barely shows weak
+// values, so they are lifted (0.15 becomes 0.32) while full stays full. *freq_hz is the stronger band's
+// frequency (a blend of the two would be a pitch neither band asked for). cfg.rumble = false gives 0.
+constexpr double kOneMotorCurve = 0.6;
+float map_rumble_one_motor(const hid::VibrationValue& v, const PadSettings& cfg, float* freq_hz);
+
 }  // namespace nxrt::play

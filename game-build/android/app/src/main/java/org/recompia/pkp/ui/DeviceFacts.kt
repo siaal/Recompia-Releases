@@ -22,6 +22,37 @@ object DeviceFacts {
             b?.let { maxOf(it.width(), it.height()) } ?: 0, b?.let { minOf(it.width(), it.height()) } ?: 0)
     }
 
+    /**
+     * Refresh rates of the display's modes at its active resolution (switching resolution is not seamless), none above the player's peak
+     * (Settings.System peak_refresh_rate: 60 with Smooth display off; missing or unreadable: no limit); empty when unknown. Read only.
+     */
+    fun refreshRates(ctx: Context, display: android.view.Display?, log: Boolean = false): List<Float> {
+        val d = display ?: return emptyList()
+        val peak = runCatching { android.provider.Settings.System.getFloat(ctx.contentResolver, "peak_refresh_rate") }
+        // Samsung One UI: Settings.Secure refresh_rate_mode 0 is taken as "Standard" motion smoothness (60 Hz), 1 Adaptive
+        val mode = runCatching { android.provider.Settings.Secure.getInt(ctx.contentResolver, "refresh_rate_mode") }.getOrNull()
+        val active = d.mode
+        val cap = if (mode == 0) 60f else peak.getOrNull()?.takeIf { it > 0f } ?: Float.MAX_VALUE
+        val rates = d.supportedModes.filter {
+            it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight && it.refreshRate <= cap + 0.5f
+        }.map { it.refreshRate }.distinct().sorted()
+        if (log) android.util.Log.i(org.recompia.pkp.Paths.TAG, "display: peak_refresh_rate " +
+            (peak.getOrNull()?.toString() ?: "unread (${peak.exceptionOrNull()?.javaClass?.simpleName})") + ", refresh_rate_mode ${mode ?: "unset"}" +
+            ", modes at ${active.physicalWidth}x${active.physicalHeight}: $rates")
+        return rates
+    }
+
+    /** The display follows any frame rate evenly (Android 16 adaptive refresh). `debug.recompia.arr = 1` (adb setprop) makes any phone
+     *  report it, to check the lists and the vote without such a display. */
+    fun adaptiveRefresh(display: android.view.Display?): Boolean =
+        (android.os.Build.VERSION.SDK_INT >= 36 && display?.hasArrSupport() == true) || arrProperty
+
+    private val arrProperty: Boolean by lazy {
+        runCatching {
+            Runtime.getRuntime().exec(arrayOf("getprop", "debug.recompia.arr")).inputStream.bufferedReader().readText().trim() == "1"
+        }.getOrDefault(false)
+    }
+
     /** GL_RENDERER from a 1x1 pbuffer context ("Adreno (TM) 750", "Mali-G710"); "" when EGL fails. */
     private fun glRenderer(): String = runCatching {
         val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)

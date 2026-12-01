@@ -58,6 +58,10 @@
 .coop-split-player { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .coop-split-pad { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .coop-split-player select { width: 100%; }
+
+/* New co-op save: the save's own relay (#1071), the switch and its address under it */
+.coop-relay-own { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+.coop-relay-addr { margin-top: var(--space-2); }
 .coop-split-who { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--color-text-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .coop-split-who .icon { flex: none; width: 14px; height: 14px; }
 .coop-split-note { max-width: 70ch; color: var(--color-text-2); font-size: var(--text-xs); }

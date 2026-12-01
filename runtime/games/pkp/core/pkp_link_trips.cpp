@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer: no Dream Island trip from a story area's Link Play session (pkp_link_trips.h).
+// Game layer: no Dream Island trip from a story area's co-op or Link Play session (pkp_link_trips.h).
 //
 // The 2.0.1 main's chain: Drifloon's talk script starts poll kind 2 and waits for it; the poll's end writes each player's result (the
 // byte "this player goes") into the script context, and one of three event callbacks reads it:
@@ -64,11 +64,11 @@ void tell(State& s) {
     const double now = qpc::seconds();
     if (now - s.told_at > kNoticeSeconds) {
         s.told_at = now;
-        notices::post("pkp.link_trips", "Link Play: a Dream Island can't be visited from this area during a session", kNoticeSeconds);
+        notices::post("pkp.link_trips", "A Dream Island can't be visited from this area during a session", kNoticeSeconds);
     }
     if (!s.logged) {
         s.logged = true;
-        NXLOG_I(kTag, "Link Play: a Dream Island trip from a story area's session was stopped (it is offered in Palette Town and on Cloud Islands)");
+        NXLOG_I(kTag, "Dream Island trip from a story area's session stopped (it is offered in Palette Town and on Cloud Islands)");
     }
 }
 
@@ -94,7 +94,8 @@ void remove_hooks(State& s) {
 void install(const FeatureInstall& in) {
     State& s = st();
     if (s.ids[0]) return;
-    if (!settings::get_bool(settings::Key::LinkInteractEverywhere)) return;
+    // story areas reach a session in seamless co-op and in Link Play with interact everywhere; without either they stay Spectator Mode
+    if (!settings::get_bool(settings::Key::Coop) && !settings::get_bool(settings::Key::LinkInteractEverywhere)) return;
     s.base = in.base;
     s.hooks = &in.hooks;
     s.armed.store(false);
@@ -113,12 +114,12 @@ void frame(bool, double, play::GameFrame*) {
     uint32_t word = 0;
     if (const HookSite* bad = first_bad_site(s.base, kSites, kSiteCount, &word)) {
         remove_hooks(s);
-        NXLOG_W(kTag, "Link Play trips: off: main+0x%llx is not the expected hook site (word %08x, expected %08x)",
+        NXLOG_W(kTag, "Session trips: off: main+0x%llx is not the expected hook site (word %08x, expected %08x)",
                 static_cast<unsigned long long>(bad->site), word, bad->word);
         return;
     }
     s.armed.store(true, std::memory_order_release);
-    NXLOG_I(kTag, "Link Play trips: a session in a story area has no Dream Island trip");
+    NXLOG_I(kTag, "Session trips: a session in a story area has no Dream Island trip");
 }
 
 void remove() {   // the registry has removed the hooks
