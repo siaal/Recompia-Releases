@@ -1021,3 +1021,14 @@ entryhook 0x71002e49c0
 entryhook 0x71002e4970
 entryhook 0x71002e4ea4
 entryhook 0x71002e4ed8
+#   Seamless co-op, the ground items (pkp_coop_ground.cpp): a world item's touch 0x710093f348 (a member's walk-over is off, the part
+#   asks the host), the host's apply of a take request 0x7100218758, a member's answer 0x7100227b08, a world item's update apply
+#   0x7100947a88, fall 0x710093e2f0 and create 0x71007ab170, the crop plant's drop 0x7100803698, the drop manager's spawn 0x710074f7a0
+entryhook 0x710093f348
+entryhook 0x7100218758
+entryhook 0x7100227b08
+entryhook 0x7100947a88
+entryhook 0x710093e2f0
+entryhook 0x71007ab170
+entryhook 0x7100803698
+entryhook 0x710074f7a0

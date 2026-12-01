@@ -181,6 +181,8 @@ constexpr Part kParts[] = {
      .trip = Trip::Runs},
     // a member's waiting notices are dropped whenever it is not a member
     {.name = "placement", .clears = Clears::Tick, .tick = &tick_of<&placement::tick>, .trip = Trip::Runs},
+    // a member's asks for the world items its player reaches: dropped whenever it is not a member; never while the area loads
+    {.name = "ground", .clears = Clears::Tick, .tick = &tick_of<&ground::tick>, .trip = Trip::Waits},
     {.name = "scenes", .clears = Clears::Member, .member = [](const Member& e) { scenes::on_member(e.node, e.joined, e.self); },
      .tick = &tick_of<&scenes::tick>, .trip = Trip::Runs},
     // the game's owner bytes from the talk and scene claims: written by the authority outside its trip window (its actors reload)

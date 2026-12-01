@@ -1205,6 +1205,24 @@ namespace gives {
 // the caller's return address, the actor's cause); nothing is decided here. Returns 0.
 int on_give(::Ctx* c, uint64_t entry);
 }  // namespace gives
+// ---- the ground items (pkp_coop_ground.cpp) ----
+namespace ground {
+// A member asks the host for every fallen world item its player reaches, through the game's own take 0x93f7c0 (every few frames;
+// its state is dropped outside a member's session).
+void tick(::Ctx* c, bool in_game);
+// The hook sites (pkp_coop.cpp), all entries. 0x93f348, a world item's touch: on a member the walk-over kind (0x80) is off (returns
+// 1), the tick asks instead. Log only (return 0): 0x218758 the host's apply of a take request, 0x227b08 a member's answer, 0x947a88
+// a world item's update, 0x93e2f0 its fall, 0x7ab170 its create, 0x803698 the crop plant's drop, 0x74f7a0 the drop manager's spawn.
+int on_touch(::Ctx* c);
+int on_host_apply(::Ctx* c);
+int on_answer(::Ctx* c);
+int on_state(::Ctx* c);
+int on_fall(::Ctx* c);
+int on_create(::Ctx* c);
+int on_crop_drop(::Ctx* c);
+int on_drop_spawn(::Ctx* c);
+void reset();
+}  // namespace ground
 namespace feed {
 // The hook site (pkp_coop.cpp): entry 0x136548, the "fed" notice of a field feed (from 0x597820 only). On a member in the session the
 // feed is queued for the authority, which makes the creature eat it there; the game's own code runs everywhere (returns 0).

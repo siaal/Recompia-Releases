@@ -102,6 +102,7 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_feed.cpp"
         "${_pkp}/core/pkp_coop_posters.cpp"
         "${_pkp}/core/pkp_coop_gives.cpp"
+        "${_pkp}/core/pkp_coop_ground.cpp"
         "${_pkp}/core/pkp_coop_actor.cpp"
         "${_pkp}/core/pkp_coop_actor_ledger.cpp"
         "${_pkp}/core/pkp_coop_owner.cpp"

@@ -258,6 +258,15 @@ enum class Site : uintptr_t {
                       // handed to the contents scenes; every process takes its own notices (the records run under the claims)
     // ---- the give log (pkp_coop_gives.cpp) ----
     GiveLog,          // the entries of the funnel of an item entering a player's bag (0x2e49c0) and of its three wrappers: log only
+    // ---- the ground items (pkp_coop_ground.cpp) ----
+    GroundTouch,      // a world item's touch 0x93f348: on a member the walk-over kind is off (the ground part asks the host instead)
+    GroundHostApply,  // the host's apply of a take request 0x218758: log only
+    GroundAnswer,     // a member's answer to its take request 0x227b08: log only (a refusal restarts the retry wait)
+    GroundState,      // a world item's update apply 0x947a88: log only
+    GroundFall,       // a world item's fall 0x93e2f0: log only
+    GroundCreate,     // a world item's create 0x7ab170: log only
+    GroundCropDrop,   // the crop plant's drop of its fruits 0x803698: log only
+    GroundDropSpawn,  // the drop manager's spawn 0x74f7a0: log only
     // ---- who caused a record the authority runs (pkp_coop_actor.h, pkp_coop_feed.cpp) ----
     RecordQueued,     // a record put into the contents scheduler's run queue: the authority gives each queued record its cause (the
                       // actor); then the record claims decide where
@@ -505,6 +514,15 @@ constexpr CoopSite kSites[] = {
     {{0x2e4970, kPacibsp, true}, Site::GiveLog},             // its quiet wrapper
     {{0x2e4ea4, kPacibsp, true}, Site::GiveLog},             // its wrapper with the message and the notice
     {{0x2e4ed8, kPacibsp, true}, Site::GiveLog},             // its wrapper with the notice
+    // the ground items (pkp_coop_ground.cpp)
+    {{0x93f348, kPacibsp, true}, Site::GroundTouch},         // (item, chara, w2 kind): 0x80 walk-over, 0x100 press
+    {{0x218758, kPacibsp, true}, Site::GroundHostApply},     // (_, w1 the member's slot, x2 the request record)
+    {{0x227b08, kPacibsp, true}, Site::GroundAnswer},        // (_, x1 the request record, w2 bit 0 taken)
+    {{0x947a88, kPacibsp, true}, Site::GroundState},         // (pool, w1 index, x2 stream, x3 &mask: bit 0 create, bit 1 state)
+    {{0x93e2f0, kPacibsp, true}, Site::GroundFall},          // (item, w1 fall, w2 no effect)
+    {{0x7ab170, 0xb4000301u, true}, Site::GroundCreate},     // cbz x1 (pool, x1 the descriptor)
+    {{0x803698, kPacibsp, true}, Site::GroundCropDrop},      // (crop plant)
+    {{0x74f7a0, kPacibsp, true}, Site::GroundDropSpawn},
     {{0x1350c0, 0xf940002bu, true}, Site::RecordQueued},     // ldr x11, [x1] (x1 = the run slot, its first u64 the record)
     {{0x131200, kPacibsp, true}, Site::RecordRun},           // x0 = the run slot
     {{0x12af00, 0xb9400409u, true}, Site::ActorAction},      // ldr w9, [x0, #4] (action 0x4a6: warp to a cell)
@@ -677,6 +695,14 @@ int hook(::Ctx* c, uint64_t addr, void* user) {
         case Site::TalkSwapParent: return coop::talk::on_swap_parent(c);
         case Site::ContentsNotice: return coop::feed::on_notice(c);
         case Site::GiveLog: return coop::gives::on_give(c, addr - st().base);
+        case Site::GroundTouch: return coop::ground::on_touch(c);
+        case Site::GroundHostApply: return coop::ground::on_host_apply(c);
+        case Site::GroundAnswer: return coop::ground::on_answer(c);
+        case Site::GroundState: return coop::ground::on_state(c);
+        case Site::GroundFall: return coop::ground::on_fall(c);
+        case Site::GroundCreate: return coop::ground::on_create(c);
+        case Site::GroundCropDrop: return coop::ground::on_crop_drop(c);
+        case Site::GroundDropSpawn: return coop::ground::on_drop_spawn(c);
         case Site::SceneTake: coop::charown::on_setup_ready(c); return coop::contents::on_scene_take(c);
         case Site::ApplyOwner: return coop::charown::on_apply_test(c);
         case Site::ApplyNoTest: return coop::charown::on_apply_bypass(c);
@@ -851,6 +877,7 @@ void remove() {   // the registry has removed the hooks
     coop::held::reset();
     coop::linkqueue::reset();
     coop::placement::reset();
+    coop::ground::reset();
     coop::scenes::reset();
     coop::charown::reset();
     coop::contents::reset();
