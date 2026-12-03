@@ -8,15 +8,17 @@
 //     game's own style, left of Settings. Written into the table row once.
 //   * key guide 267's part is filled on the title widget: its text is replaced with "Quit Game" in the game's language, and its layout
 //     goes to the menu pointer.
-// The title itself takes no (+) (A, B, the d-pad and (-) only), so the button is free there: once a frame (main thread) while the title's
-// widget shows set 152, a press of (+) on any pad as the hid service samples it (the keyboard's Escape by default) opens the runtime's
-// "Close the game?" prompt. A click on the prompt sends (+) too (the key guide's click routing, pkp_menu.cpp).
+// The title itself takes no (+) (A, B, the d-pad and (-) only), so the button is free there: once a frame (main thread) while the title
+// screen is on top and its widget shows set 152, a press of (+) on any pad as the hid service samples it (the keyboard's Escape by
+// default) opens the runtime's "Close the game?" prompt. A click on the prompt sends (+) too (the key guide's click routing, pkp_menu.cpp);
+// with native touch a tap on it pulses (+) (ui/pkp_menu_touch.cpp), and the prompt's buttons take the first finger as SDL's mouse.
 #include "ui/pkp_title.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_language.h"
 #include "ui/pkp_key_guide.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_settings.h"
+#include "ui/pkp_screens.h"
 
 #include "nxrt/input_source.h"
 #include "nxrt/log.h"
@@ -81,8 +83,10 @@ void part_filled(::Ctx* c, const key_guide::Part& p) {
             lang, static_cast<unsigned long long>(lay));
 }
 
-// The title's key guides (set 152) are on screen.
-bool title_up() { return key_guide::shows(g.widget, kTitleSet); }
+// The title is up: the title screen is on top of player 1's screen stack and its key guides (set 152) are shown. The key guide widget
+// alone is not enough: it keeps set 152 shown into the world until a screen gives it another set, and indoors play mode's "in game"
+// (which clears g.widget) stays false, so the first Menu tap in the house (a (+) pulse) would open the quit prompt.
+bool title_up() { return screens::top(g.base, 0).kind == screens::Kind::Title && key_guide::shows(g.widget, kTitleSet); }
 
 // The title's Quit Game is a second instance of the same key guide layout: its own instance sends (+), only while the title's set is
 // shown (the widget reuses its part instances for later sets).

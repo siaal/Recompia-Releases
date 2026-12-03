@@ -33,13 +33,14 @@
 // only at the session's end: a closed window or a crash ends a session too), and once more at the end.
 // The hold (a member): its game must not write its own world over the group's copy. Its world writes are dropped at the runtime's
 // commit (services fsapi::set_save_commit_hold), at the file layer rather than at the three save writers: the commit sees exactly
-// the files, whichever writer and whatever kind of request made them (autosave kind 3 writes SCSHDAT, the arrival save at home after
-// a leave or a drop writes STGDAT, the backup job writes B00), and the game still sees its save done (no error notice, the
-// take-out's save after a take still completes). CMNDAT and SYDAT are never held: the player's own data in them (coins, claims,
-// the boxes a take-out emptied, the look) reaches disk as before. Held: the world files of G00 and B00, while this process is a
-// member (in a session or not: the writes that would overwrite the copy are the ones outside it) and this PC has a whole copy of
-// the group's world (stamp.json), or is moving one into place. With no copy yet (a new member, or a group from before this build)
-// nothing is held, so the member's first world still reaches disk.
+// the files, whichever writer and whatever kind of request made them (the arrival save at home after a leave or a drop writes
+// STGDAT, the backup job writes B00), and the game still sees its save done (no error notice, the take-out's save after a take still
+// completes). CMNDAT, SYDAT and the photo album SCSHDAT (autosave kind 3 writes it) are never held: the player's own data in them
+// (coins, claims, the boxes a take-out emptied, the look, the photos and the 3D printer's references taken in a session) reaches
+// disk as before; the album's writes are counted and logged (saveset.h: why it is no world file). Held: the world files of G00
+// and B00, while this process is a member (in a session or not: the writes that would overwrite the copy are the ones outside it)
+// and this PC has a whole copy of the group's world (stamp.json), or is moving one into place. With no copy yet (a new member, or a
+// group from before this build) nothing is held, so the member's first world still reaches disk.
 // Fail safe: an older build on either side never sends or answers these types; a member then keeps today's behaviour.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_join.h"
@@ -192,6 +193,7 @@ struct State {
     double pending_since = 0, pending_logged = 0;   // since when it waits, and its last line
     uint32_t finishes = 0;          // tries to complete it
     uint32_t held_logged = 0;
+    uint32_t album_logged = 0;    // the photo album writes the log has told
     double outside_told = -1e9;   // the player's line about the outside hold, last shown
 };
 State& st() {
@@ -203,6 +205,7 @@ State& st() {
 struct Hold {
     std::atomic<bool> on{false};
     std::atomic<uint32_t> count{0};   // file changes held since the launch (the log shows the hold matches)
+    std::atomic<uint32_t> album{0};   // photo album changes let through while the hold is on (the player's own, never held)
     std::string root;   // the account folder, norm()ed; fixed before the filter is registered
 };
 Hold& hold() {
@@ -221,9 +224,28 @@ std::string norm(const std::string& u8path) {
 // fsapi::set_save_commit_hold's filter: a world file of this co-op save's account folder, while the hold is on.
 bool held(const std::string& root, const std::string& rel) {
     Hold& h = hold();
-    if (!h.on.load(std::memory_order_acquire) || !ss::world_name(rel, true) || norm(root) != h.root) return false;
+    if (!h.on.load(std::memory_order_acquire)) return false;
+    const bool album = ss::album_name(rel, true);
+    if ((!album && !ss::world_name(rel, true)) || norm(root) != h.root) return false;
+    if (album) {   // the player's own photo album: passes, counted for the log
+        h.album.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     h.count.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+// The photo album on disk (the 3D printer's references are in it): the player's own, never part of a copy (saveset.h).
+void log_album(const char* when) {
+    ss::Seen a;
+    if (!ss::album(&a)) {
+        NXLOG_I(kTag, "Co-op save (%s): this player has no photo album on disk yet (G00/SCSHDAT.BIN); the game's next save writes it",
+                when);
+        return;
+    }
+    NXLOG_I(kTag, "Co-op save (%s): this player's own photo album %s, %llu bytes, written at %lld (unix): not part of the group's copy, "
+            "never held; the 3D printer's references come from it", when, a.name.c_str(), static_cast<unsigned long long>(a.size),
+            static_cast<long long>(a.mtime));
 }
 
 bool job_busy() { return st().job_kind != Job::None; }
@@ -622,6 +644,10 @@ void on_offer_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         refuse::say(kIgnored, -1, "the offer of copy %llu is not taken: this PC gave it up after %u failed checks", static_cast<unsigned long long>(t.stamp.seq), s.fails);
         return;
     }
+    for (const ss::File& f : t.files)
+        if (ss::album_name(f.name, false))   // a build that copied the album: its copy is refused below (not a file of a copy)
+            NXLOG_W(kTag, "Co-op save: copy %llu names the photo album %s: the authority's build copies it, this one keeps each "
+                    "player's own; the copy is not taken", static_cast<unsigned long long>(t.stamp.seq), f.name.c_str());
     drop_transfer("a newer copy came");
     ss::drop_incoming();
     for (size_t i = 0; i < t.files.size(); ++i) {
@@ -690,6 +716,7 @@ void install() {
     s.installed = true;
     NXLOG_I(kTag, "Co-op save: this PC has copy %llu (%s), %zu world file(s)", static_cast<unsigned long long>(s.own.seq),
             ss::has_stamp() ? "stamped" : "no stamp yet", s.own_files.size());
+    log_album("start");
 }
 
 void tick(::Ctx*) {
@@ -724,6 +751,14 @@ void tick(::Ctx*) {
             refuse::say(kOutside, -1, "a world write is kept off while this player is outside a session (%u file change(s) so far): it is not saved", n);
         }
     }
+    if (const uint32_t n = hold().album.load(std::memory_order_relaxed); n != s.album_logged) {
+        s.album_logged = n;
+        ss::Seen a;
+        const bool on_disk = ss::album(&a);
+        NXLOG_I(kTag, "Co-op save: this member's own photo album went to disk past the hold: %u file change(s) so far (%s); "
+                "G00/SCSHDAT.BIN %llu bytes, written at %lld (unix)", n, link::in_session() ? "in a session" : "outside a session",
+                static_cast<unsigned long long>(on_disk ? a.size : 0), static_cast<long long>(on_disk ? a.mtime : 0));
+    }
     save_peers();
 }
 
@@ -735,6 +770,7 @@ void on_member(int node, bool joined, bool self) {
         s.hello_given_up = false;
         if (!joined && !job_busy() && !s.pending) drop_transfer("the session ended");
         if (!joined) save_peers();
+        log_album(joined ? "session joined" : "session left");
         return;
     }
     if (!joined) s.nodes.erase(node);

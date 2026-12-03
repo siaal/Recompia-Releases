@@ -52,10 +52,35 @@ bool jc2_owns_clicks() {
     return st.engine && ctx_in_play(st.engine->context()) && hid::jc2_mouse_wants_pointer() && hid::jc2_mouse_active();
 }
 
+// An input event's own time on now_ns()'s clock. Platform events carry SDL_GetTicksNS() of the moment the event happened (another
+// clock): its age is taken now and subtracted from now_ns(). Events with no timestamp (synthetic) get the frame's `now`. Fingers
+// drained in one frame used to share the frame time: at 20 fps a tap whose down and up fell in one frame measured 0 ms.
+uint64_t event_time(const input::Event& e, uint64_t now) {
+    if (!e.timestamp_ns) return now;
+    const uint64_t ticks = SDL_GetTicksNS(), at = now_ns();
+    const uint64_t age = ticks > e.timestamp_ns ? ticks - e.timestamp_ns : 0;
+    return age < at ? at - age : now;
+}
+
+// A finger the game does not get because the overlay owns input (its quit prompt, its menu): logged once until a finger gets
+// through again, so a touch player's dead screen shows in the log.
+void note_finger_dropped(const input::Event& e, const char* why) {
+    G& st = g();
+    if (e.type != input::EventType::FingerDown || !st.fingers_wanted || st.fingers_dropped) return;
+    st.fingers_dropped = true;
+    NXLOG_W(kTag, "fingers dropped: %s (logged once until a finger gets through)", why);
+}
+
 void handle_event(const input::Event& e, uint64_t now) {
     G& st = g();
     using input::EventType;
     st.events++;
+    // the touch screen is known from its first finger, whoever takes it (the overlay, a menu) and before the game asks for fingers;
+    // the platform passes only a direct touch screen's fingers (platform.cpp)
+    if (e.type == EventType::FingerDown && !st.touch_known) {
+        st.touch_known = true;
+        st.device_epoch++;
+    }
     if (e.type == EventType::KeyUp) key_state::set(e.u.key.scancode, false);   // before any early return below: a release is never lost
     // rebinding capture comes first: the page asked for the next input
     if (st.capture_state.load() == 1) {
@@ -95,8 +120,21 @@ void handle_event(const input::Event& e, uint64_t now) {
         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) st.overlay->open_quit_prompt();
         return;
     }
-    if (st.overlay && st.overlay->handle_event(e)) return;
+    if (st.overlay && st.overlay->handle_event(e)) {
+        note_finger_dropped(e, "the overlay took the event");
+        return;
+    }
     const bool menu_blocked = st.overlay && st.overlay->blocks_game();
+    // The system's back (GamePlay::system_back): a button the game names is pressed once, and the key is no keyboard use (the prompts
+    // stay as they are).
+    if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat) && e.u.key.scancode == SDL_SCANCODE_AC_BACK && !menu_blocked) {
+        const GamePlay* gp = game_play();
+        if (const Act a = gp && gp->system_back ? gp->system_back() : Act::None; a != Act::None) {
+            NXLOG_I(kTag, "system back: %s", act_info(a).name);
+            st.engine->pulse(a, now);
+            return;
+        }
+    }
     // a finger is not the keyboard and mouse: the prompts stay as they are (touch_route.h)
     const MouseRoute touch_route = route_mouse(e.type == EventType::MouseButtonDown || e.type == EventType::MouseButtonUp || e.type == EventType::MouseMotion ? e.flags : 0);
     if ((e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) || (e.type == EventType::MouseButtonDown && touch_route.sets_last_device) || e.type == EventType::MouseWheel)
@@ -122,7 +160,13 @@ void handle_event(const input::Event& e, uint64_t now) {
         case EventType::MouseButtonDown:
             if (e.u.button.button == 1) st.mouse1 = true;
             st.jc2_buttons |= jc2_button_bit(e.u.button.button);
-            if (!menu_blocked) mm::pointer().on_button(e.u.button.button, true);
+            if (!menu_blocked) mm::pointer().on_button(e.u.button.button, true, is_touch_event(e.flags));
+            // Steam Input on a Steam Deck turns its touch screen into a mouse by default: no finger ever arrives, so a mouse click with
+            // no touch screen known may have been a finger (once per run, Info)
+            if (!is_touch_event(e.flags) && !st.touch_known && !st.deck_hint_logged && host_is_steam_deck()) {
+                st.deck_hint_logged = true;
+                NXLOG_I(kTag, "pointer click and no touch screen known on a Steam Deck: if that was the screen, Steam sends touch as a mouse; set the game's touch input in Steam to native for touch controls");
+            }
             // While the Joy-Con 2 mouse owns the mouse in play, the left and right buttons belong to the device alone (the middle button stays
             // the mouse-mode key). A release is always passed on: it only matters when the press was seen before the device took over.
             if (!menu_blocked && touch_route.game_click && !(jc2_owns_clicks() && (e.u.button.button == 1 || e.u.button.button == 3))) st.engine->mouse_button(e.u.button.button, true, now);
@@ -162,7 +206,35 @@ void handle_event(const input::Event& e, uint64_t now) {
                 if (!menu_blocked && st.settings.mouse.menu_cursor && mm::pointer().has_moved() && touch_route.sets_last_device) st.last_dev = LastDevice::KeyboardMouse;
             }
             break;
+        case EventType::FingerDown:
+            if (menu_blocked) note_finger_dropped(e, "the overlay blocks the game (a prompt or its menu is open)");
+            if (menu_blocked || !st.fingers_wanted) break;
+            st.fingers_dropped = false;
+            // the same id still down is a lost lift (replaced); a lift not reported yet stays: the platform reuses ids (Android's first
+            // pointer is always 0), and a finger can lift and land again between two GameHost::fingers calls
+            std::erase_if(st.fingers, [&](const G::FingerRaw& f) { return f.id == e.u.finger.id && f.down; });
+            if (st.fingers.size() < 16)
+                st.fingers.push_back({e.u.finger.id, e.u.finger.x, e.u.finger.y, e.u.finger.x, e.u.finger.y, event_time(e, now), 0, true});
+            break;
+        case EventType::FingerMotion:
+        case EventType::FingerUp:
+            for (G::FingerRaw& f : st.fingers) {
+                if (f.id != e.u.finger.id || !f.down) continue;
+                f.x = e.u.finger.x;
+                f.y = e.u.finger.y;
+                f.down = e.type == EventType::FingerMotion;
+                // never before its landing: the two times are converted from the event clock one call apart, and a landing and lift in
+                // one burst of events could read in the wrong order (a tap's down time past its up time)
+                if (!f.down) f.up_ns = std::max(event_time(e, now), f.down_ns);
+            }
+            break;
+        case EventType::FingerCancel:
+            for (G::FingerRaw& f : st.fingers)
+                if (f.id == e.u.finger.id && f.down) f.down = false, f.canceled = true;
+            break;
         case EventType::WindowFocusLost:
+            for (G::FingerRaw& f : st.fingers)
+                if (f.down) f.down = false, f.canceled = true;
             apply_window_mute();
             st.engine->release_all(now);
             key_state::clear();
@@ -181,11 +253,20 @@ void handle_event(const input::Event& e, uint64_t now) {
             st.limiter.reset_schedule();
             break;
         case EventType::GamepadAdded:
-            NXLOG_I(kTag, "controller %u connected", static_cast<unsigned>(e.u.gamepad.id));
+            st.device_epoch++;
+            {
+                input::GamepadInfo infos[8];
+                const char* name = "";
+                const size_t n = input::gamepad_list(infos, 8);
+                for (size_t i = 0; i < n; ++i)
+                    if (infos[i].id == e.u.gamepad.id) name = infos[i].name;
+                NXLOG_I(kTag, "controller %u connected: %s", static_cast<unsigned>(e.u.gamepad.id), name);
+            }
             // a pad that replaces the one in use: the prompts follow its kind at once (without it they change at the first press)
             if (st.last_dev == LastDevice::Pad) st.last_pad_kind = static_cast<int>(input::gamepad_kind_of(e.u.gamepad.id));
             break;
         case EventType::GamepadRemoved:
+            st.device_epoch++;
             NXLOG_I(kTag, "controller %u disconnected", static_cast<unsigned>(e.u.gamepad.id));
             break;
         default: break;

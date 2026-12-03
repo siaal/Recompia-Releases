@@ -253,6 +253,7 @@ int member_queued(::Ctx* c, uint64_t slot, uint64_t rec, uint64_t key, Source sr
     }
     NXLOG_I(kTag, "Co-op claims: record %s parked (queued by %s, mode %u)%s", detail::name(key).c_str(), source_name(src),
             a.mode1 ? 1 : 0, a.step == Step::Spend ? ": spent here, not asked" : ": asked of the authority");
+    orders::log_near(c, a.rec, detail::name(key), "matched here by its queue");
     s.asks.push_back(a);
     c->x[0] = 1;   // "queued": the caller goes on, the record stays in its slot
     return 1;
@@ -604,6 +605,14 @@ uint16_t runs(uint64_t rec) { return guest::ok(rec, kRecSize) ? guest::rd<uint16
 
 bool mode1(uint64_t rec) { return guest::ok(rec, kRecSize) && guest::rd<uint32_t>(rec + layout::kContentsRecMode) == 1; }
 
+bool done_here(uint64_t rec, uint8_t* state) {
+    *state = 0xff;
+    if (!guest::ok(rec, kRecSize)) return false;
+    const uint64_t prog = guest::rd<uint64_t>(rec + kRecProgress);
+    if (prog && guest::ok(prog, kProgFlags + 1)) *state = guest::rd<uint8_t>(prog + kProgState);
+    return *state == 2 || (guest::rd<uint16_t>(rec + layout::kContentsRecState) & kDoneBit);
+}
+
 bool parked_in(uint64_t slot, uint64_t rec) {
     return slot && guest::ok(slot, kSlotSize) && guest::rd<uint64_t>(slot) == rec && queued(rec);
 }
@@ -684,7 +693,8 @@ Requeue resume(::Ctx* c, uint64_t sc, uint64_t rec, uint32_t pc, const char** wh
         *why = "its record has no progress (0x132a40 resumes only through it)";
         return Requeue::Never;
     }
-    if (guest::rd<uint8_t>(prog + kProgState) == 2 || (guest::rd<uint16_t>(rec + layout::kContentsRecState) & kDoneBit)) {
+    uint8_t done_state = 0;
+    if (done_here(rec, &done_state)) {
         *why = "this save has it done";
         return Requeue::Never;
     }
@@ -801,5 +811,18 @@ void reset() {
 }
 
 double last_run() { return st().ran_at; }
+
+bool member_running(uint64_t rec, uint64_t* key, bool* granted) {
+    if (!rec || link::is_authority()) return false;
+    for (const Ask& a : st().asks) {
+        if (a.step != Step::Running || a.rec != rec) continue;
+        if (key) *key = a.key;
+        if (granted) *granted = a.claimed;
+        return true;
+    }
+    return false;
+}
+
+std::string record_name(uint64_t key) { return detail::name(key); }
 
 }  // namespace nxrt::games::pkp::coop::claims

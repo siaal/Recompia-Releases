@@ -23,6 +23,8 @@
 #include "ui/pkp_menu_internal.h"
 #include "ui/pkp_key_guide.h"
 #include "core/pkp_settings.h"
+#include "input/pkp_touch_mode.h"
+#include "ui/pkp_screens.h"
 
 #include <atomic>
 #include <cstdio>
@@ -86,8 +88,21 @@ void install(const FeatureInstall& in) {
     }
     for (const DrawSite& d : kDrawSites)
         in.hooks.add_mid(in.base + d.off, &hook_pane_draw, reinterpret_cast<void*>(static_cast<uintptr_t>(d.reg)));
+    s.top_screen = 0;
+    s.top_kind = -1;
     s.installed = true;
     NXLOG_I(kTag, "menu mouse %s (the wheel and keys move the selection, a left click confirms the selected entry, the pointer does not pick; [pkp] menu_log %d; 3 = the layout chain once a second)", s.enabled ? "on" : "off", s.log_level);
+}
+
+// The game thread: player 1's top screen, in every touch mode; a change is a screen change for the scans and the kept picture.
+void game_frame(::Ctx*) {
+    State& s = st();
+    const screens::Top top = screens::top(s.base, 0);
+    if (top.screen == s.top_screen && static_cast<int>(top.kind) == s.top_kind) return;
+    s.top_screen = top.screen;
+    s.top_kind = static_cast<int>(top.kind);
+    menu_picture::screen_changed();
+    NXLOG_D(kTag, "menu: top screen changed: %s", screens::kind_name(top.kind));
 }
 
 void remove() {   // the registry has removed the pane draw hooks
@@ -104,12 +119,13 @@ void status_text(char* buf, size_t n) {
 
 }  // namespace
 
-const Feature kMenuFeature = {.name = "menu", .install = &install, .remove = &remove, .status_text = &status_text};
+const Feature kMenuFeature = {.name = "menu", .install = &install, .remove = &remove, .game_frame = &game_frame, .status_text = &status_text};
 
 play::Act menu_frame(bool menu_up, const play::mm::Geometry& g) {
     State& s = st();
     play::mm::Pointer& ptr = play::mm::pointer();
     const play::mm::Snapshot snap = ptr.begin_frame(menu_up, g);
+    touch_scan();   // the kept picture's own scan (rate-limited, keep on); the pointer's scan below, when it runs, replaces s.panes
     s.active = false;
     if (s.log_level >= 3) {
         static uint32_t n = 0;
@@ -171,6 +187,9 @@ play::Act menu_frame(bool menu_up, const play::mm::Geometry& g) {
     // totk-pc-recomp keeps the mouse out of its game's menus the same way. The selection moves with the wheel and the keys.
     if (!snap.click) return play::Act::None;
     ptr.click_used();
+    // in a touch mode the touch feature presses for the fingers, and the first finger's emulated click (SDL's, kFlagTouch) would be an A
+    // on top; a real mouse clicks in every mode, and in Off a finger's click is the pointer's
+    if (snap.click_touch && touch_mode::now() != touch_mode::Mode::Off) return play::Act::None;
     ++s.n_clicks;
     if (snap.inside && snap.shown && !s.key_guides.empty()) {
         for (const Pane& p : s.panes) {

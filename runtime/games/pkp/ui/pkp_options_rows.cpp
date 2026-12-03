@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // In-game Options, the rows of the PC settings tabs (pkp_options_internal.h): each binds to a field of the play-mode Settings behind
 // controls.ini, the same store as the F1 page, except the Gameplay and Inventory tabs', which bind to the gameplay mods' [pkp] keys of the game
-// ini.
+// ini, and the Controller tab's Touch Screen row ([pkp] touch_mode).
 // Nothing reaches the save file.
 #include "ui/pkp_options_internal.h"
 #include "core/pkp_game.h"
+#include "input/pkp_touch_mode.h"
 #include "nxrt/game_render.h"
 #include "render/pkp_phone_res.h"
 
@@ -77,6 +78,8 @@ int fps_get(const S& s) {
 }
 void fps_set(S& s, int v) { s.display.fps_cap = fps_value(v); play::quality_preset_edited(s.display, play::QualityField::FrameLimit); }
 bool not_phone() { return !nxrt::host_is_phone(); }
+// The Touch Screen row: only where a touch screen is known (input/pkp_touch_mode.h).
+bool touch_screen_row() { return touch_mode::touch_known(); }
 
 // A phone's Resolution row: [pkp] resolution (render/pkp_phone_res.h), percent of the screen per side in 5 % steps from kPhoneResMin up to
 // the screen (or its presented share); a value between the steps (worked out from the keys before it) is an entry of its own. Each entry
@@ -408,6 +411,9 @@ const Row kMouse[] = {
     capture_row("Mouse Mode Key", "Turns the Joy-Con 2 mouse mode on and off (point and click to place and break). To change it, press left or right on this row (or click it), then press the new key or mouse button. Esc cancels.",
                 g_mouse_mode_key),
     capture_row("Quick Save Key", "Saves while you play. Press left or right on this row (or click it), then press a keyboard key. It replaces that key's action in play. Esc cancels.", g_save_key),
+    when(key_row("Touch Camera Speed", "How fast a drag on the world turns the camera.", settings::Key::TouchCameraSpeed, 10, "%.0f%%"), &touch_screen_row),
+    when(key_row("Touch Camera Invert Horizontal", "A drag to the left turns the camera right.", settings::Key::TouchCameraInvertX), &touch_screen_row),
+    when(key_row("Touch Camera Invert Vertical", "A drag up tilts the camera down.", settings::Key::TouchCameraInvertY), &touch_screen_row),
 };
 
 const Row kController[] = {
@@ -424,6 +430,9 @@ const Row kController[] = {
     choice("Motion Sensor", "Pass the controller's gyro to the game.", kOffOn, 2, ROW_BOOL(pad.gyro)),
     number("Motion Strength", "Scales the gyro.", 0, 78, "%.2fx", 0.1, 0.05, ROW_STEP(pad.gyro_scale, 0.1, 0.05)),
     number("Rumble Strength", "Scales the vibration.", 0, 200, "%.0f%%", 0, 1, ROW_PCT(pad.rumble_scale)),
+    when(key_row("Touch Screen", "Auto: touch for menus and buttons while a pad is in use, full touch without one.",
+                 settings::Key::TouchMode, {"Auto", "Hybrid", "Full", "Off"}),
+         &touch_screen_row),
 };
 
 // The gameplay mods (the gameplay() rows of pkp_settings_table.h), labelled as in the launcher's Settings > Gameplay (settings-schema.js

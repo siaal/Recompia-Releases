@@ -43,6 +43,7 @@ struct Snapshot {
     bool active = false;       // menu context, window focused, feature on
     bool hover = false;
     bool click = false;
+    bool click_touch = false;  // the click's button went down from a finger (SDL's emulated click, input::kFlagTouch), not a mouse
     bool held = false;         // the left button is down
     bool click_unclaimed = false;   // a click ended this frame and no widget took it
     float nx = 0, ny = 0;      // pointer on the UI plane, -1..1
@@ -58,7 +59,7 @@ public:
     bool enabled() const { return enabled_; }
     // Events (main thread).
     void on_motion(float x, float y);
-    void on_button(int button, bool down);
+    void on_button(int button, bool down, bool touch = false);   // touch: a press's event carries input::kFlagTouch (a release ignores it)
     void on_other_input();                          // a key or a pad button: the cursor hides until the mouse moves
     void on_focus_lost();
     bool held() const { return held_; }
@@ -75,7 +76,7 @@ public:
 private:
     bool enabled_ = true;
     float x_ = 0, y_ = 0;
-    bool moved_ = false, pressed_ = false, held_ = false, mid_held_ = false;
+    bool moved_ = false, pressed_ = false, press_touch_ = false, held_ = false, mid_held_ = false;
     bool cursor_shown_ = true;
     int click_age_ = 0;
     bool click_used_ = false;

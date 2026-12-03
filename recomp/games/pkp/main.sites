@@ -897,6 +897,24 @@ entryhook 0x7100659bf8
 #   ... and the scripted release 0x71002a1f44 (&creature id; reaches 0x7100659bf8 only for a creature with a leader): an escort that
 #   follows nobody is released there
 entryhook 0x71002a1f44
+#   Seamless co-op, a member's story orders (pkp_coop_orders.cpp): the contents interpreter 0x710012f690's actions that order a
+#   character (x0 = the action's words; each ends in the NPC command sink 0x710029205c, whose order only the authority's AI carries
+#   out): 0x4b1 0xdb4 0xdb7 0xdc3 0xdc4 0xdc6 0xdca 0xdcd 0xdd0 0xdd4 0xded 0xdf4 0xdf6 0xe02. On a member, one of a record of its
+#   own claims is made on the authority instead
+entryhook 0x710012b29c
+entryhook 0x710012c98c
+entryhook 0x710012caf4
+entryhook 0x710012cb40
+entryhook 0x710012cb70
+entryhook 0x710012cba0
+entryhook 0x710012cd54
+entryhook 0x710012cd88
+entryhook 0x710012cdc4
+entryhook 0x710012ce90
+entryhook 0x710012cfb0
+entryhook 0x710012d09c
+entryhook 0x710012d558
+entryhook 0x710012d6dc
 #   Seamless co-op, a creature's talk record flag a member's talk arms (pkp_coop_talkrec.cpp): in script callback slot 195
 #   0x71004ae68c, the `bl 0x77ecb0` after its store of the talk record's +0x10 outside Cloud Island (w23 = the chara)
 midhook 0x71004ae7e8

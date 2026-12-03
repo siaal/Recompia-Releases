@@ -50,7 +50,7 @@
         {"key": "width", "type": "int", "default": "1280", "min": 320, "max": 16384, "scope": "pc", "doc": "Windowed client width, remembered."},
         {"key": "height", "type": "int", "default": "720", "min": 320, "max": 16384, "scope": "pc", "doc": "Windowed client height, remembered."},
         {"key": "keep_aspect", "type": "bool", "default": "1", "scope": "pc", "doc": "Letterbox instead of stretching."},
-        {"key": "vram_cap", "type": "bool", "default": "1", "scope": "pc", "doc": "On a GPU with 4 GB of video memory or less, a render size that is not set is kept to 2560x1440."},
+        {"key": "vram_cap", "type": "bool", "default": "1", "scope": "pc", "doc": "On a GPU with 4 GB of video memory or less, a render size that is not set is kept to 2560x1440, and the Desktop PC preset's shadows run at High."},
         {"key": "render_scale", "type": "int", "default": "auto", "min": 25, "max": 400, "auto": "auto", "scope": "pc", "doc": "Internal resolution in percent of the window (100 = the window's size, more is sharper and slower); auto = the console's own resolution, upscaled to the window; ignored with a fixed size. Next start."},
         {"key": "render_width", "type": "int", "default": "0", "min": 320, "max": 16384, "zero_ok": true, "scope": "pc", "doc": "Fixed internal width (with render_height); 0 = the console's resolution (or render_scale). Next start."},
         {"key": "render_height", "type": "int", "default": "0", "min": 320, "max": 16384, "zero_ok": true, "scope": "pc", "doc": "Fixed internal height (with render_width); 0 = the console's resolution (or render_scale). Next start."},
@@ -141,6 +141,7 @@
     {"section": "tweaks", "key": "menu_speed"},
     {"section": "pad", "key": "alt_orbit"},
     {"section": "display", "key": "view_distance"},
+    {"section": "display", "key": "pool_residency"},
     {"section": "upscale", "key": "xess_dll"},
     {"section": "upscale", "key": "frame_generation"},
     {"section": "fps", "key": "thermal"}

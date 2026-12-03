@@ -237,6 +237,12 @@
     <string name="ui_set_gameplay_note">New ways of playing: switch each one on or off here. They take effect the next time the game starts, and they need the game built with this version (Set up again once after an update).</string>
     <string name="ui_set_touch_group">Touch controls</string>
     <string name="ui_set_touch">Touch controls</string>
+    <string name="ui_set_touch_mode">Touch screen</string>
+    <string name="ui_set_touch_mode_auto">Auto</string>
+    <string name="ui_set_touch_mode_hybrid">Hybrid</string>
+    <string name="ui_set_touch_mode_full">Full</string>
+    <string name="ui_set_touch_mode_off">Off</string>
+    <string name="ui_set_touch_mode_note">Auto: touch for menus and buttons while a pad is in use, full touch without one.</string>
     <string name="ui_set_opacity">Opacity</string>
     <string name="ui_set_size">Size</string>
     <string name="ui_set_haptics">Vibrate on press</string>
@@ -387,7 +393,7 @@
     <string name="ui_set_linkplay_internet_note">Rooms on the relay show up in Visit a Friend. Leave the public relay, or type your own (IPv4 and port).</string>
     <string name="ui_set_linkplay_applies">Applies the next time the game starts. In the game: Link Play, Local connection.</string>
     <string name="ui_set_camera_group">Touch camera</string>
-    <string name="ui_set_camera_drag">Drag to turn the camera</string>
+    <string name="ui_set_camera_drag">Drag to turn the camera (touch screen Off)</string>
     <string name="ui_set_camera_speed">Camera drag sensitivity</string>
     <string name="ui_set_camera_invert">Invert vertical</string>
     <string name="ui_set_camera_invert_x">Invert horizontal</string>

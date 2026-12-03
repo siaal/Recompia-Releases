@@ -234,7 +234,7 @@ const TEXTS = [
   msg('The shader translator and the game run with {1}.'),
   msg('No Proton found'),
   msg('Less than 16 GB of RAM'),
-  msg('This PC has {1}. The game wants 16 GB. Setup still works, but the build runs fewer compiles at once and takes longer.'),
+  msg('This PC has {1}. The game is made for 16 GB. Setup still works, but Set up and the game can run short of memory: close other programs while they run.'),
   msg('Memory'),
   msg('{1} of RAM.'),
   msg('Memory unknown'),

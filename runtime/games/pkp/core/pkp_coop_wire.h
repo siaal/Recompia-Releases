@@ -153,8 +153,8 @@
 //   EntryDone   +2 u32 the pull's epoch, +6 u8 the authority's stage, +7 u16 how many parts sent their whole state   (once they
 //               all have, or after 20 s with some still due)
 //   ---- a member's intents (pkp_coop_intents.cpp) ----
-//   Intent      +2 u32 the origin's sequence (from 1), +6 u8 kind (intents::Kind 1..11), +7 u8 the origin's stage, +8 u32 a, +12 u32 b
-//               (a member, in order; again every 10 s until an
+//   Intent      +2 u32 the origin's sequence (from 1), +6 u8 kind (intents::Kind 1..12), +7 u8 the origin's stage, +8 u32 a, +12 u32 b,
+//               +16 u8 n (at most 9), n u32 words (0 but for kind 12) (a member, in order; again every 10 s until an
 //               IntentAck; the authority answers a sequence it has seen again and never applies it twice). a and b by kind:
 //               1 talked to: a the creature's data id (1..0x3ff), b 0; 2 event ended: a the ended value, b the notifier (0 scene
 //               1..0xbb7, 1 id 1..0x3e7, 2 n 1..5); 3 object used: a the object kind (1..0xfff), b bits 0..8 the use category
@@ -165,7 +165,8 @@
 //               (bits 0..15, >= 1) | the mask of once-gate bytes that went 0 -> 1 around the gain << 16 (bit 0 +0x175, bit 1 +0x177,
 //               bit 3 +0x17d; 0 none); 9 friendship flag: a the chara, b the friend record byte set (0x17a); 10 talk record armed:
 //               a the chara, b 0; 11 story talk: a the data id (1..0x415) | the scene (0..0xbb7) << 16, b the content | the
-//               origin's scene before it << 16 (the authority sets it only over that scene)
+//               origin's scene before it << 16 (the authority sets it only over that scene); 12 story order: a the order action's
+//               id | the character's data id << 16, b the content | the record id << 16, words the action's own (id first)
 //   IntentAck   +2 u32 the intent's sequence, +6 u8 verdict (1 queued, 7 still waits; retired: 2 applied, 3 nothing waits on it, 4
 //               replaced by a newer one, 5 nothing to do here, 6 refused), +7 u16 the records the authority's notice queued (verdict
 //               2), +9 u8 n, n bytes (at most 120, no terminator): why (what it waits for, or the retire's reason; may be empty)
@@ -217,7 +218,7 @@
 
 namespace nxrt::games::pkp::coop::wire {
 
-constexpr uint8_t kVersion = 32;  // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
+constexpr uint8_t kVersion = 34;  // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
                                   // 5: StateReport's layout, FieldDigest, the digests' domains 14 and 15; 6: Intent and IntentAck
                                   // replaced CreatureEvent, NewcomerAsk, ReqOutcome and QuestFlagAsk; 7: story record 10 (the trainer level);
                                   // 8: GroupState replaced StoryFlags and story records 2, 3, 4 and 10;
@@ -246,6 +247,8 @@ constexpr uint8_t kVersion = 32;  // 2: StoryStates replaced 1's quest flag sets
                                   // 30: BuildRefused + the request's cell (a member undoes its refused kit start)
                                   // 31: intent kind 11, a member's story talk (pkp_coop_skits.cpp) (30: refused kit cell)
                                   // 32: StoryRecordBits (35): a member's own bits of a set-only story record reach the authority; record 1's tip id is each process's own (31: story talk intent)
+                                  // 33: Intent + u8 n words (kind 12, a member's story order, pkp_coop_orders.cpp) (32: story record bits)
+                                  // 34: a save copy (SaveHave, SaveOffer) no longer lists G00/SCSHDAT.BIN: the photo album is each player's own (33: story order words)
 constexpr uint8_t kNobody = 0xff;
 constexpr size_t kHeader = 2;
 constexpr size_t kEffectSize = 0x14;

@@ -188,3 +188,18 @@ void pick(float px, float py, bool inside) {
 }
 
 }  // namespace nxrt::games::pkp::menu_detail
+
+namespace nxrt::games::pkp::menu_picture {
+
+bool pointer_active() { return menu_detail::st().active; }
+
+const Pane* pointer_selected(const std::vector<Layout>** layouts) {
+    const menu_detail::State& s = menu_detail::st();
+    if (!s.active || s.focused < 0 || s.focused >= static_cast<int>(s.panes.size())) return nullptr;
+    const Pane& p = s.panes[static_cast<size_t>(s.focused)];
+    if (head_is(p.name, layout::kHeadGroup)) return nullptr;
+    if (layouts) *layouts = &s.layouts;
+    return &p;
+}
+
+}  // namespace nxrt::games::pkp::menu_picture

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
+#include <string_view>
 
 #include "core/pkp_settings.h"
 #include "nxrt/extras.h"
@@ -21,6 +23,22 @@ int row_hi(const Row& r) { return r.choices ? row_choices(r) - 1 : r.max ? r.max
 bool is_key_row(const Row& r) { return r.key != settings::Key::Count; }
 int key_position(const Row& r, double v) { return static_cast<int>(std::lround((v - settings::spec(r.key).lo) / r.unit)); }
 
+// A String key's choice tokens (key_row's String overload): the index of v, 0 when it is none of them; token(i): the i-th.
+std::string_view token(const settings::Spec& sp, int i) {
+    std::string_view rest = sp.choices;
+    while (i-- > 0) {
+        const size_t at = rest.find(' ');
+        rest = at == std::string_view::npos ? std::string_view() : rest.substr(at + 1);
+    }
+    return rest.substr(0, rest.find(' '));
+}
+int choice_position(const Row& r, std::string_view v) {
+    const settings::Spec& sp = settings::spec(r.key);
+    for (int i = 0; i < r.choices; ++i)
+        if (token(sp, i) == v) return i;
+    return 0;
+}
+
 // The position of the value in force.
 int row_get(const Row& r, const S& s) {
     if (!is_key_row(r)) return r.get(s);
@@ -28,7 +46,7 @@ int row_get(const Row& r, const S& s) {
         case settings::Type::Bool: return settings::get_bool(r.key) ? 1 : 0;
         case settings::Type::Int: return key_position(r, static_cast<double>(settings::get_int(r.key)));
         case settings::Type::Double: return key_position(r, settings::get_double(r.key));
-        case settings::Type::String: break;   // no row kind (key_row)
+        case settings::Type::String: return choice_position(r, settings::get_str(r.key));
     }
     return 0;
 }
@@ -40,7 +58,7 @@ void save_key(const Row& r, int pos) {
         case settings::Type::Bool: settings::set_bool(r.key, pos != 0); break;
         case settings::Type::Int: settings::set_int(r.key, std::llround(sp.lo + pos * r.unit)); break;
         case settings::Type::Double: settings::set_double(r.key, sp.lo + pos * r.unit); break;
-        case settings::Type::String: break;
+        case settings::Type::String: settings::set_str(r.key, std::string(token(sp, pos))); break;
     }
 }
 
@@ -69,11 +87,13 @@ int StaticTab::def(int i) const {
     const Row& r = rows_[i];
     if (!is_key_row(r)) return r.get(defaults);
     const settings::Spec& sp = settings::spec(r.key);
+    if (sp.type == settings::Type::String) return choice_position(r, sp.def_str);
     return sp.type == settings::Type::Bool ? (sp.def != 0 ? 1 : 0) : key_position(r, sp.def);
 }
 
 void StaticTab::open() {
     if (on_open_) on_open_();
+    pick_rows();
     const S s = play::current_settings();
     for (int i = 0; i < count_; ++i) cur[i] = orig[i] = std::clamp(row_get(rows_[i], s), static_cast<int>(rows_[i].lo), row_hi(rows_[i]));
 }

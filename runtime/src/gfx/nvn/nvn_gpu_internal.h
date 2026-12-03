@@ -100,6 +100,10 @@ struct Frame {
     UploadAlloc staging(VkDeviceSize size);
     // A staging buffer somebody else made and filled (background texture preparation): freed like the ones above when the submission has completed.
     UploadAlloc adopt_staging(gfx::Buffer b);
+    // A command buffer of the slot that runs before cb in the same vkQueueSubmit2, begun on the first call of the submission and ended
+    // with cb. Null when the submission can be cut into pieces ([nvn] gpu_split: earlier pieces reach the queue before it exists) or it
+    // cannot be allocated. The pool residency (nvn_pool_residency.cpp) records into it the copies that draws of cb read.
+    VkCommandBuffer prologue();
     // Runs fn on the render thread after the submission has completed on the GPU (and, for objects the replay used, no
     // later submission can still be using them if they were last used in this one).
     void defer(std::function<void()> fn);
@@ -241,6 +245,11 @@ void mirror_span_written(uint64_t gpu_address, uint64_t size);
 bool mirror_fill(VkCommandBuffer cb, uint64_t gpu_address, uint64_t size, uint64_t* bytes);
 bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use);
 void mirror_begin_submit(Frame& f, bool on);
+// The end of a submission's recording, after its last command ([nvn] pool_residency: the prologue's closing barrier and the granules it took
+// bound before the submission reaches the queue; nothing otherwise).
+void mirror_end_submit(Frame& f);
+// At each submission: whether the game is loading. The pool residency's detector (log only) counts in-world time from it.
+void mirror_note_loading(bool loading);
 void mirror_destroy(PoolGpu* p);
 
 // The game's shaders come from NVIDIA's 32-wide warps: shuffles, ballots and votes assume 32 invocations per subgroup. For a stage of a

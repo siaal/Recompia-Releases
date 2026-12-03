@@ -64,6 +64,14 @@ constexpr Spec under(Key parent, Spec sp) {
     return sp;
 }
 
+// touch_mode's default: auto on Android (the screen is the phone's main input), off on a desktop PC (a PC install with no saved
+// touch_mode keeps the mouse as before). The docs are generated on a desktop PC, so they show off.
+#if defined(__ANDROID__)
+inline constexpr const char* kTouchModeDefault = "auto";
+#else
+inline constexpr const char* kTouchModeDefault = "off";
+#endif
+
 // In Key order (checked below). Every key is read once, when its feature installs.
 inline constexpr Spec kSpecs[] = {
     b(TallerFov, "taller_fov", true, "Screens taller than 16:9: the taller view through the camera's FOV and aspect (off: 16:9 with bars)."),
@@ -87,6 +95,12 @@ inline constexpr Spec kSpecs[] = {
     s(MenuInGameIgnore, "menu_in_game_ignore", "", "", "Layouts (id/sub ...) never treated as an in-game menu."),
     s(MenuKeyGuides, "menu_key_guides", "881468973=btn_minus", "", "Key guide layouts a click sends a button for (id=action ...)."),   // gitleaks:allow (a layout id)
     player(b(KbmIcons, "kbm_icons", true, "Keyboard and mouse icons in the game's button prompts.")),
+    // PC scope on purpose: the Android app writes these keys straight into pkp.ini; a player-scope key would be shadowed by a player file.
+    live(s(TouchMode, "touch_mode", kTouchModeDefault, "auto hybrid full off",
+           "Touch screen: auto (touch for menus and buttons while a controller or the on-screen pad is in use, full touch without one), hybrid, full or off (force that mode). Unset: auto on Android, off on a desktop PC.")),
+    live(i(TouchCameraSpeed, "touch_camera_speed", 200, 10, 300, "Touch screen: how fast a drag on the world turns the camera, in percent.")),
+    live(b(TouchCameraInvertX, "touch_camera_invert_x", false, "Touch screen: a drag to the left turns the camera right.")),
+    live(b(TouchCameraInvertY, "touch_camera_invert_y", false, "Touch screen: a drag up tilts the camera down.")),
     unset_by_default(s(QualityPreset, "quality_preset", "switch2", "switch2 high ultra steamdeck legion_go_s laptop desktop",
                        "When set, the graphics preset (wins over the F1 page's).")),
     d(FogStrength, "fog_strength", 1.0, 0.0, 1.5, "Multiplier on the height fog's amount."),
@@ -138,6 +152,7 @@ static_assert(sizeof(kSpecs) / sizeof(kSpecs[0]) == static_cast<size_t>(Count), 
 inline constexpr const char* kRetired[] = {
     "link_story_coop",   // Story co-op (every player's own story), replaced by seamless co-op (coop)
     "coop_members",      // the launch roster a co-op session waited for, retired by drop-in / drop-out (members join any time)
+    "native_touch",      // native touch on / off, replaced by touch_mode; never shipped
 };
 
 constexpr bool in_key_order() {

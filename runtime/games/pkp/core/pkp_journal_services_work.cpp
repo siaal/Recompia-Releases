@@ -14,6 +14,8 @@
 // (+0x2000) are the script callbacks' own reads (0x48ff68, 0x4984b8).
 #include "core/pkp_journal_services_internal.h"
 
+#include "core/pkp_journal_actor.h"
+
 namespace nxrt::games::pkp::journal::services {
 
 namespace {
@@ -74,6 +76,22 @@ Held held_item(uint64_t rec) {
     return h;
 }
 
+// The creature's story talk (its talk record +0x1a scene, +0x1c content, in the set 0x3ad37c reads: Cloud Island's, the visitor
+// copy, or the own one; index data id + 4). The talk selector's first stage (0x4c40b8) plays that scene before any service script,
+// so a talk held there over a finished job hides the take (coop-v2/RECYCLE-JOB-RE.md).
+std::string story_talk_of(uint16_t actor_id) {
+    const actor::Character ch = actor::character(actor_id);
+    const uint64_t r = save_root();
+    if (!ch.read || !ch.data_id || !r) return "story talk: ? (no data id)";
+    const uint64_t set = stage() == kCloudStage            ? layout::kTalkRecCloud
+                         : is_visitor(session())           ? layout::kTalkRecHostCopy
+                                                           : layout::kTalkRecOwn;
+    const uint64_t at = r + set + (uint64_t{ch.data_id} + 4) * layout::kTalkRecSize;
+    if (!guest::ok(at, layout::kTalkRecSize)) return journal::fmt("data id %u story talk: unreadable", ch.data_id);
+    return journal::fmt("data id %u story talk: scene %u content %u (set R+0x%llx)", ch.data_id, guest::rd<uint16_t>(at + 0x1a),
+                        guest::rd<uint16_t>(at + 0x1c), static_cast<unsigned long long>(set));
+}
+
 }  // namespace
 
 void on_talk_end(::Ctx* c) {
@@ -123,7 +141,8 @@ void on_service_offer(::Ctx* c) {
           session_text(session()).c_str(), stage());
     rc.out("reads %s: jobs=%u refining=%u finished=%u (own: %u/%u/%u, host copy: %u/%u/%u)", chosen.name, mine.jobs, mine.refining, mine.finished,
            own.jobs, own.refining, own.finished, host.jobs, host.refining, host.finished);
-    rc.note("line 0x1c5 when this creature's record in the chosen base is refining or finished");
+    rc.note("line 0x1c5 when this creature's record in the chosen base is refining or finished; %s",
+            story_talk_of(guest::rd<uint16_t>(handle)).c_str());
 }
 
 void on_service_start(::Ctx* c) {

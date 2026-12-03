@@ -95,6 +95,38 @@ View capture(uint64_t base, int player) {
     return v;
 }
 
+bool picture_ray(const View& v, float pu, float pv, float origin[3], float dir[3]) {
+    if (!v.valid) return false;
+    const float nx = 2.f * pu - 1.f, ny = 1.f - 2.f * pv;
+    if (!v.matrix) {
+        float f[3] = {v.look[0] - v.eye[0], v.look[1] - v.eye[1], v.look[2] - v.eye[2]}, r[3], u[3];
+        if (!normalize(f)) return false;
+        cross(f, v.up, r);
+        if (!normalize(r)) return false;
+        cross(r, f, u);
+        for (int i = 0; i < 3; ++i) {
+            origin[i] = v.eye[i];
+            dir[i] = f[i] + r[i] * nx / v.sx + u[i] * ny / v.sy;
+        }
+        return normalize(dir);
+    }
+    // clip (x, y, w) = A p + t with A's rows from the matrix; the ray's points are A^-1 (w (nx, ny, 1) - t), w from 0 at the eye
+    const float* m = v.vp;
+    const float a[3][3] = {{m[0], m[4], m[8]}, {m[1], m[5], m[9]}, {m[3], m[7], m[11]}};
+    const float t[3] = {m[12], m[13], m[15]}, c[3] = {nx, v.y_sign * ny, 1.f};
+    float c0[3], c1[3], c2[3];
+    cross(a[1], a[2], c0);
+    cross(a[2], a[0], c1);
+    cross(a[0], a[1], c2);
+    const float det = dot(a[0], c0);
+    if (!std::isfinite(det) || std::fabs(det) < 1e-12f) return false;
+    for (int i = 0; i < 3; ++i) {   // A^-1 = (c0 c1 c2 as columns) / det
+        origin[i] = -(c0[i] * t[0] + c1[i] * t[1] + c2[i] * t[2]) / det;
+        dir[i] = (c0[i] * c[0] + c1[i] * c[1] + c2[i] * c[2]) / det;
+    }
+    return std::isfinite(origin[0] + origin[1] + origin[2]) && normalize(dir);
+}
+
 Clip to_clip(const View& v, const float p[3]) { return v.matrix ? matrix_clip(v.vp, p) : lookat_clip(v, p); }
 
 void to_picture(const View& v, const Clip& c, float w, float h, float* px, float* py) {

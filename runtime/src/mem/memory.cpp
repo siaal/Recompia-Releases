@@ -61,6 +61,10 @@ DWORD protect_of(Prot p) {
 struct Fixed {
     uint64_t size;
     std::string tag;
+    // Per 4 KiB page, what commit / decommit / protect made of it, as g_heap_cls: 0 not committed, 1 committed but no-access, 2 committed
+    // and accessible. VirtualQuery of a module image's large .bss run costs ~15 us in a running game (it walks the run's page table
+    // entries), and the game layer checks main's globals in hooks that run thousands of times per menu list build (PC menu lag).
+    std::vector<uint8_t> cls;
 };
 std::mutex g_fixed_mu;
 std::map<uint64_t, Fixed> g_fixed;
@@ -125,12 +129,59 @@ GaugeHook gauge_vm_blocks("mem.vm_blocks", [] {   // blocks of the Horizon-style
 // Calls that change the state of heap pages (each one on a range a Vulkan host-pointer import covers invalidates that userptr BO): counted
 // per call, any thread.
 nxrt::GaugeCounter g_ctr_commits("mem.commits"), g_ctr_decommits("mem.decommits"), g_ctr_protects("mem.protects");
+nxrt::GaugeCounter g_ctr_slow_queries("mem.is_mapped_queries");   // is_mapped answers outside the heap and the fixed reservations (VirtualQuery)
 bool in_heap_range(uint64_t start, uint64_t end) { return start >= kHeapBase && end <= kHeapBase + g_heap_size; }
 
 // [memory] fast_query = false: ask the host (VirtualQuery) instead of the page table above; for before/after measurements.
 bool fast_query() {
     static const bool v = config_get_bool("memory", "fast_query", true);
     return v;
+}
+
+// The fixed reservation that holds all of [start, end), or nullptr; *base = its start (g_fixed_mu held).
+const Fixed* fixed_holding(uint64_t start, uint64_t end, uint64_t* base) {
+    auto it = g_fixed.upper_bound(start);
+    if (it == g_fixed.begin()) return nullptr;
+    --it;
+    if (end > it->first + it->second.size) return nullptr;
+    *base = it->first;
+    return &it->second;
+}
+
+// Sets the page state of every page of [start, end) that lies in a fixed reservation (pages outside one are left alone).
+void fixed_mark(uint64_t start, uint64_t end, uint8_t v) {
+    std::lock_guard lk(g_fixed_mu);
+    auto it = g_fixed.upper_bound(start);
+    if (it != g_fixed.begin()) --it;
+    for (; it != g_fixed.end() && it->first < end; ++it) {
+        const uint64_t lo = std::max(start, it->first), hi = std::min(end, it->first + it->second.size);
+        if (lo >= hi) continue;
+        std::fill(it->second.cls.begin() + static_cast<std::ptrdiff_t>((lo - it->first) / kPage),
+                  it->second.cls.begin() + static_cast<std::ptrdiff_t>((hi - it->first) / kPage), v);
+    }
+}
+
+// After a failed change: the page states of the part of [start, end) in fixed reservations, read back from the host region by region.
+void fixed_requery(uint64_t start, uint64_t end) {
+    std::lock_guard lk(g_fixed_mu);
+    auto it = g_fixed.upper_bound(start);
+    if (it != g_fixed.begin()) --it;
+    for (; it != g_fixed.end() && it->first < end; ++it) {
+        const uint64_t lo = std::max(start, it->first), hi = std::min(end, it->first + it->second.size);
+        for (uint64_t cur = lo; cur < hi;) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            uint8_t v = 0;
+            uint64_t next = cur + kPage;
+            if (VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof mbi) == sizeof mbi && mbi.RegionSize) {
+                if (mbi.State == MEM_COMMIT) v = (mbi.Protect & 0xFF) == PAGE_NOACCESS || (mbi.Protect & PAGE_GUARD) ? 1 : 2;
+                next = std::max(next, reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize);
+            }
+            next = std::min(next, hi);
+            std::fill(it->second.cls.begin() + static_cast<std::ptrdiff_t>((cur - it->first) / kPage),
+                      it->second.cls.begin() + static_cast<std::ptrdiff_t>((next - it->first) / kPage), v);
+            cur = next;
+        }
+    }
 }
 
 // True when [start, end) lies inside the heap primary view (g_heap_mu held).
@@ -310,7 +361,7 @@ bool reserve_fixed(uint64_t addr, uint64_t size, const char* tag) {
         NXLOG_E(kTag, "reserve %llx %s: got %p instead", static_cast<unsigned long long>(addr), tag ? tag : "", p);
         return false;
     }
-    g_fixed[addr] = Fixed{size, tag ? tag : ""};
+    g_fixed[addr] = Fixed{size, tag ? tag : "", std::vector<uint8_t>(size / kPage, 0)};
     NXLOG_D(kTag, "reserved %llx (+%llx) %s", static_cast<unsigned long long>(addr),
             static_cast<unsigned long long>(size), tag ? tag : "");
     return true;
@@ -343,8 +394,10 @@ bool commit(uint64_t addr, uint64_t size, Prot p) {
         DWORD e = GetLastError();
         NXLOG_E(kTag, "commit %llx (+%llx): VirtualAlloc failed, error %lu", static_cast<unsigned long long>(start),
                 static_cast<unsigned long long>(end - start), static_cast<unsigned long>(e));
+        fixed_requery(start, end);
         return false;
     }
+    fixed_mark(start, end, protect_of(p) == PAGE_NOACCESS ? 1 : 2);   // after the host has the pages: is_mapped never runs ahead
     return true;
 }
 
@@ -354,10 +407,12 @@ bool decommit(uint64_t addr, uint64_t size) {
     if (start == end) return true;
     if (in_heap_range(start, end)) g_ctr_decommits.add(1);
     const ww::OsWriteScope wws(reinterpret_cast<void*>(start), end - start);
+    fixed_mark(start, end, 0);   // before the host drops the pages: is_mapped never answers yes for a page on its way out
     if (!VirtualFree(reinterpret_cast<void*>(start), static_cast<SIZE_T>(end - start), MEM_DECOMMIT)) {
         DWORD e = GetLastError();
         NXLOG_E(kTag, "decommit %llx (+%llx): VirtualFree failed, error %lu", static_cast<unsigned long long>(start),
                 static_cast<unsigned long long>(end - start), static_cast<unsigned long>(e));
+        fixed_requery(start, end);
         return false;
     }
     return true;
@@ -397,7 +452,10 @@ bool protect(uint64_t addr, uint64_t size, Prot p) {
         }
         cur = std::min<uint64_t>(end, reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize);
     }
-    // Pass 2: region by region (a range can span several allocations, each has its own region).
+    // Pass 2: region by region (a range can span several allocations, each has its own region). The fixed page states go no-access
+    // before the host change and accessible after it, so is_mapped never answers yes for a page a reader could fault on.
+    const bool closing = np == PAGE_NOACCESS;
+    if (closing) fixed_mark(start, end, 1);
     for (uint64_t cur = start; cur < end;) {
         MEMORY_BASIC_INFORMATION mbi{};
         VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof mbi);
@@ -406,10 +464,12 @@ bool protect(uint64_t addr, uint64_t size, Prot p) {
         if (!VirtualProtect(reinterpret_cast<void*>(cur), static_cast<SIZE_T>(chunk_end - cur), np, &old)) {
             NXLOG_E(kTag, "protect %llx (+%llx): VirtualProtect failed, error %lu", static_cast<unsigned long long>(cur),
                     static_cast<unsigned long long>(chunk_end - cur), static_cast<unsigned long>(GetLastError()));
+            fixed_requery(start, end);
             return false;
         }
         cur = chunk_end;
     }
+    if (!closing) fixed_mark(start, end, 2);
     return true;
 }
 
@@ -450,6 +510,16 @@ bool is_mapped(uint64_t addr, uint64_t size) {
             return true;
         }
     }
+    if (fast_query()) {   // module images, the stack and kernel regions: their page states (Fixed::cls), no VirtualQuery
+        std::lock_guard fk(g_fixed_mu);
+        uint64_t base = 0;
+        if (const Fixed* f = fixed_holding(start, end, &base)) {
+            for (uint64_t q = (start - base) / kPage, e = (end - base) / kPage; q < e; ++q)
+                if (f->cls[q] != 2) return false;
+            return true;
+        }
+    }
+    g_ctr_slow_queries.add(1);
     for (uint64_t cur = start; cur < end;) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof mbi) != sizeof mbi || mbi.RegionSize == 0) return false;

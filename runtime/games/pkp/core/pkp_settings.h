@@ -41,6 +41,11 @@ enum class Key : uint8_t {
     MenuInGameIgnore,
     MenuKeyGuides,
     KbmIcons,
+    // touch input (input/pkp_touch.cpp, input/pkp_touch_mode.cpp)
+    TouchMode,
+    TouchCameraSpeed,
+    TouchCameraInvertX,
+    TouchCameraInvertY,
     // graphics (pkp_quality.cpp, pkp_taa.cpp)
     QualityPreset,
     FogStrength,
@@ -150,5 +155,8 @@ bool set_bool(Key k, bool v);
 bool set_int(Key k, int64_t v);
 bool set_double(Key k, double v);
 bool set_str(Key k, const std::string& v);
+// Any thread: moves at every set_* that put a value in force (saved or not; one relaxed load, so a reader of a Live key notices a
+// change without reading the key every frame).
+uint32_t generation();
 
 }  // namespace nxrt::games::pkp::settings

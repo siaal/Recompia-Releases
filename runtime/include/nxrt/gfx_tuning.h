@@ -18,6 +18,7 @@ struct Tuning {
     std::atomic<int> anisotropy{0};        // 0 = what the game's samplers ask for; 2, 4, 8, 16 = at least this much on every filtering sampler
     std::atomic<float> lod_bias{0.0f};     // added to the LOD bias of every sampler (negative = sharper)
     std::atomic<float> shadow_scale{1.0f};  // shadow_scale_of(shadow quality): the NVN back end makes the game's shadow maps this many times larger per side
+    std::atomic<float> shadow_map_scale{0.0f};  // the scale the back end made the last shadow map at (shadow_scale x [gfx] shadow_map_scale); 0 = none yet
     std::atomic<float> render_scale{0.0f};  // the NVN back end's resolution scale from the game's play settings ([display] render_scale); 0 = not set
     // What the NVN back end presented last (its present path writes them every frame, the F1 page reads them): the game picture handed to the
     // output stage (the window texture's crop in rendered pixels, so the render scale is in it) and the size it is shown at (the swapchain
@@ -48,6 +49,11 @@ struct Tuning {
     std::atomic<int> res_dr_cap{0};        // the thermal cap of the phone's dynamic resolution (percent of the screen), 0 when none
     std::atomic<uint32_t> res_scene_px{0}, res_out_px{0};
 };
+
+inline const char* res_upscaler_name(int u) {   // Tuning::res_upscaler
+    static constexpr const char* kNames[] = {"Off", "SGSR", "Bicubic", "SGSR 2"};
+    return kNames[u < 0 || u > 3 ? 0 : u];
+}
 
 Tuning& tuning();                          // process-wide
 

@@ -79,6 +79,7 @@ struct State {
     // The places on the pad when its four face buttons have the four places, 0 otherwise. The main thread writes it, the game thread
     // reads it.
     std::atomic<uint32_t> places{0};
+    std::atomic<uint32_t> game_set{0};     // the set the game stored last (kSetRight..kSetTop), 0 none yet (cross_button)
     // game thread
     bool have_uv = false;                  // something of ours is in the layout
     float uv[kFaces][8] = {};              // each button's sprite, read from the first set before anything was written
@@ -177,6 +178,7 @@ void hook_set_store(::Ctx* c, uint64_t, void*) {
     State& s = g;
     const uint32_t set = static_cast<uint32_t>(c->x[8]);
     if (set < kSetRight || set > kSetTop) return;
+    s.game_set.store(set, std::memory_order_relaxed);
     const uint32_t packed = places_now(s);
     if (packed == kSwitchPlaces && !s.have_uv) return;     // a Switch pad's places and nothing of ours in the layout
     Place place[kFaces];
@@ -289,10 +291,22 @@ void remove() {
         }
     s.have_uv = false;
     s.last = {};
+    s.game_set.store(0, std::memory_order_relaxed);
     std::memset(s.dressed, 0, sizeof s.dressed);
 }
 
 }  // namespace
+
+play::Act cross_button() {
+    const uint32_t set = g.game_set.load(std::memory_order_relaxed);
+    if (set < kSetRight || set > kSetTop) return play::Act::None;
+    switch (kSetFace[set]) {
+        case kA: return play::Act::BtnA;
+        case kY: return play::Act::BtnY;
+        case kX: return play::Act::BtnX;
+        default: return play::Act::None;
+    }
+}
 
 const Feature kCrossGuideFeature = {
     .name = "cross_guide",

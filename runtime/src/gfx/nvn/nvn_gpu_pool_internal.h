@@ -43,7 +43,17 @@ struct Mirror {
     // compute out (below): pages where a compute result in the copy is newer than the pool, and pages the CPU has read compute results
     // from (any thread sets them; atomics)
     std::unique_ptr<std::atomic<uint64_t>[]> gpu_new, cpu_read;
+    // [nvn] pool_residency (nvn_pool_residency.cpp), empty otherwise. Per page: res_sub, the submission whose prologue copied the page for
+    // that submission only (hot, banned or past the arming budget: not tracked); res_wsub, the submission that recorded a GPU write into
+    // the pool there (the rest of that submission reads the pool for those pages: its prologue ran before the write).
+    std::vector<uint64_t> res_sub, res_wsub;
+    std::vector<uint8_t> res_use;       // per page: the read kind (1 + vertex/index/uniform) whose copy armed it last (fault counts by kind)
+    uint64_t res_wserial = 0;           // the last submission that recorded a GPU write into this pool (no per-page check in the others)
 };
+
+// The pool import that holds mirror page `page` (imported now if not yet) and, in *base, the pool offset of its byte 0 (nvn_gpu_pool.cpp).
+// A run of pages inside one import stride reads from one source buffer. Null: that part of the pool cannot be imported.
+VkBuffer mirror_src(Mirror& m, uint64_t page, uint64_t* base);
 
 namespace pool_detail {
 
@@ -72,6 +82,15 @@ uint64_t mirror_cap_bytes();
 uint64_t chunk_bytes();
 void bit_put(std::vector<uint64_t>& v, uint64_t i, bool on);
 bool chunk_idle(const Mirror& m, size_t ci, uint32_t now, uint64_t done, uint64_t cur);
+// nvn_gpu_pool.cpp, for the pool residency (render thread). mirror_for: the pool's copy, made on the first call (null: the pool gets none,
+// logged there). page_valid: the copy holds the CPU's bytes of the page (tracked, not written since). new_get: the copy holds a compute result
+// newer than the pool there (compute out). arm_in_budget / arm_timed: the submission's write-tracking budget ([nvn] mirror_arm_ms) and one
+// arm of pages [first, first + count) inside it (true: tracked from now until the CPU writes one).
+Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp);
+bool page_valid(const Mirror& m, uint64_t p);
+bool new_get(const Mirror& m, uint64_t p);
+bool arm_in_budget();
+bool arm_timed(mem::ww::Region* r, uint64_t first, uint64_t count);
 
 // nvn_gpu_pool_sparse.cpp (the Mirror comment in nvn_gpu_pool.cpp). Render thread.
 uint32_t gran_of(uint64_t page);
@@ -86,6 +105,13 @@ int sparse_live();                          // sparse mirrors alive
 bool sparse_starved();                      // the last bind batch found no memory for some granules (cap used up)
 uint64_t sparse_bind_us();                  // microseconds in vkQueueBindSparse, ever (any thread)
 void sparse_log(char* out, size_t size);    // the sparse part of the summary line, for the period since the last call
+// The pool residency's granules (nvn_pool_residency.cpp). sparse_reserve: granule g of m is bound, being bound, or now asked for with its
+// memory taken at once (counted in the copies' bytes), so the next sparse_flush_sync binds it for sure; false: no memory under the cap
+// (idle granules are released for later submissions) or it is being unbound. sparse_flush_sync: binds everything asked for and waits until
+// the bind has run, so the submission being recorded may use its granules. Old copies never reserve: their sparse_submit is unchanged.
+bool sparse_reserve(Mirror& m, uint32_t g);
+bool sparse_flush_sync();                   // false: vkQueueBindSparse failed (logged)
+uint64_t sparse_block_bytes();              // video memory of the granule blocks allocated
 
 }  // namespace pool_detail
 }  // namespace nxrt::nvn::be::gpu

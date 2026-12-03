@@ -122,6 +122,13 @@ struct GamepadRaw {
 bool gamepad_poll(uint32_t id, GamepadRaw* out);                       // false when no such pad is open
 bool gamepad_sensors(uint32_t id, float accel[3], float gyro[3]);      // latest accelerometer (m/s^2) and gyro (rad/s) in SDL's axes; false without both sensors
 bool gamepad_rumble(uint32_t id, uint16_t low, uint16_t high, uint32_t duration_ms);   // 0..65535 per motor; (0, 0) stops it; false when unsupported
+// A short vibration of the device itself (touch feedback): strength 1 light (12 ms), 2 firmer (25 ms). Logged at debug level ("haptic N"); felt only
+// on Android with a vibrator, nothing elsewhere; off while the host app's press vibration switch is off (env NXRT_ANDROID_HAPTICS=0). Never
+// waits for the vibrator.
+void haptic(int strength);
+// SDL lists a touch screen: a device of type SDL_TOUCH_DEVICE_DIRECT that is not SDL's mouse touch device nor, on desktop, its pen
+// device (a touchpad or a pen tablet does not count; on Android the pen is on the screen and counts). Always true on Android.
+bool direct_touch_present();
 
 // Pumps the SDL event queue and translates it into input events and window state. wait: block for up to timeout_ms (-1 =
 // forever) for the first event (used while minimised). Returns the number of SDL events handled.

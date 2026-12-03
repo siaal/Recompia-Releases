@@ -10,6 +10,7 @@
 #include "core/pkp_journal.h"
 #include "core/pkp_journal_watch.h"
 #include "nxrt/log.h"
+#include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp {
 
@@ -26,6 +27,7 @@ constexpr const Watcher* kWatchers[] = {
 struct Armed {
     const WatchSite* site;
     std::atomic<bool> on{false};
+    std::atomic<uint64_t> calls{0}, ticks{0};   // since the last cost line (cost_line)
 };
 
 struct State {
@@ -33,6 +35,7 @@ struct State {
     std::vector<Armed*> sites;       // one per registered site (the hook's user), never moved while hooked
     std::atomic<bool> checked{false};
     std::atomic<bool> in_game{false};   // play mode's, from its frame (main thread) for the game-frame polls
+    double cost_since = 0;              // game thread (game_frame)
 };
 State& st() {
     static State s;
@@ -40,9 +43,48 @@ State& st() {
 }
 
 int hook(::Ctx* c, uint64_t, void* user) {
-    const Armed* a = static_cast<const Armed*>(user);
-    if (a->on.load(std::memory_order_acquire)) a->site->fn(c);
+    Armed* a = static_cast<Armed*>(user);
+    if (!a->on.load(std::memory_order_acquire)) return 0;
+    const uint64_t t0 = qpc::ticks();
+    a->site->fn(c);
+    a->ticks.fetch_add(qpc::ticks() - t0, std::memory_order_relaxed);
+    a->calls.fetch_add(1, std::memory_order_relaxed);
     return 0;
+}
+
+// What the watchers' hooks cost, at most every 10 s and only past 2 ms in that time: some sites run once per row of a list build (the
+// shop's ~2000 rows on each PC menu tile move), where a slow read in a hook became a visible freeze (PC menu lag, 0.17..0.22.4).
+void cost_line() {
+    constexpr double kEvery = 10.0, kWorthMs = 2.0;
+    State& s = st();
+    const double now = qpc::seconds();
+    if (s.cost_since == 0) s.cost_since = now;
+    if (now - s.cost_since < kEvery) return;
+    const double span = now - s.cost_since;
+    s.cost_since = now;
+    uint64_t calls = 0, ticks = 0;
+    const Armed* top[3] = {};
+    uint64_t top_ticks[3] = {}, top_calls[3] = {};
+    for (Armed* a : s.sites) {
+        const uint64_t n = a->calls.exchange(0, std::memory_order_relaxed), t = a->ticks.exchange(0, std::memory_order_relaxed);
+        calls += n;
+        ticks += t;
+        for (int i = 0; i < 3; ++i)
+            if (t > top_ticks[i]) {
+                for (int j = 2; j > i; --j) top[j] = top[j - 1], top_ticks[j] = top_ticks[j - 1], top_calls[j] = top_calls[j - 1];
+                top[i] = a, top_ticks[i] = t, top_calls[i] = n;
+                break;
+            }
+    }
+    const double ms = static_cast<double>(ticks) * 1000.0 / static_cast<double>(qpc::freq());
+    if (ms < kWorthMs) return;
+    auto site_ms = [](uint64_t t) { return static_cast<double>(t) * 1000.0 / static_cast<double>(qpc::freq()); };
+    std::string most;
+    for (int i = 0; i < 3 && top[i]; ++i)
+        most += journal::fmt("%s%s %.1f ms / %llu calls (%.2f us each)", i ? ", " : "", top[i]->site->name, site_ms(top_ticks[i]),
+                             static_cast<unsigned long long>(top_calls[i]), site_ms(top_ticks[i]) * 1000.0 / static_cast<double>(top_calls[i] ? top_calls[i] : 1));
+    NXLOG_I("pkp", "Journal: hooks took %.1f ms in %llu calls over %.1f s; most: %s", ms, static_cast<unsigned long long>(calls), span,
+            most.c_str());
 }
 
 void install(const FeatureInstall& in) {
@@ -88,6 +130,7 @@ void game_frame(::Ctx* c) {
     const bool in_game = s.in_game.load(std::memory_order_relaxed);
     for (const Watcher* w : kWatchers)
         if (w->game_frame) w->game_frame(c, in_game);
+    cost_line();
 }
 
 void remove() {   // the registry has removed the hooks
@@ -97,6 +140,7 @@ void remove() {   // the registry has removed the hooks
     s.checked.store(false);
     s.in_game.store(false);
     s.base = 0;
+    s.cost_since = 0;
     for (const Watcher* w : kWatchers)
         if (w->reset) w->reset();
 }

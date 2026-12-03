@@ -17,6 +17,12 @@
 #include <string>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
+
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/frame_limiter.h"
@@ -275,6 +281,17 @@ void pad_rescan(uint64_t ts) {
 }
 #endif
 
+// A touch screen's device: SDL lists it as direct. Not SDL's own direct devices that are no screen: the mouse's (SDL_MOUSE_TOUCHID,
+// mouse clicks as touches) and, on desktop, the pen's (SDL_PEN_TOUCHID, SDL_pen.c registers it direct for a pen tablet's strokes). On
+// Android the pen is on the phone's own screen (an S Pen): its touches are fingers there.
+bool screen_touch(SDL_TouchID id, SDL_TouchDeviceType type) {
+    if (type != SDL_TOUCH_DEVICE_DIRECT || id == SDL_MOUSE_TOUCHID) return false;
+#if !defined(__ANDROID__)
+    if (id == SDL_PEN_TOUCHID) return false;
+#endif
+    return true;
+}
+
 // Turns one SDL event into zero or one nxrt input events and updates the quit flag.
 void translate(const SDL_Event& ev) {
     const uint64_t ts = ev.common.timestamp;
@@ -330,6 +347,37 @@ void translate(const SDL_Event& ev) {
             e.u.button.clicks = ev.button.clicks;
             e.u.button.x = ev.button.x * d;
             e.u.button.y = ev.button.y * d;
+            input::queue_push(e);
+            break;
+        }
+
+        // Every finger of a touch screen, next to the mouse events SDL makes from the first one (kFlagTouch): multi-touch gestures need them.
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED:
+        case SDL_EVENT_FINGER_MOTION: {
+            // Only a touch screen's fingers (screen_touch): a touchpad's, a pen tablet's or the mouse's are not on the picture. A lift or
+            // cancel from a device already removed (type invalid) still passes, or its finger would stay down.
+            const SDL_TouchDeviceType type = SDL_GetTouchDeviceType(ev.tfinger.touchID);
+            const bool ending = ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED;
+            if (!screen_touch(ev.tfinger.touchID, type) && !(ending && type == SDL_TOUCH_DEVICE_INVALID)) {
+                static std::vector<SDL_TouchID> logged;   // main thread (the event pump)
+                if (std::find(logged.begin(), logged.end(), ev.tfinger.touchID) == logged.end()) {
+                    logged.push_back(ev.tfinger.touchID);
+                    NXLOG_I(kTag, "touch device %llu is not a screen (type %d): its fingers are ignored",
+                            static_cast<unsigned long long>(ev.tfinger.touchID), static_cast<int>(type));
+                }
+                break;
+            }
+            int w = 0, h = 0;
+            pixel_size(&w, &h);
+            input::Event e = make_event(ev.type == SDL_EVENT_FINGER_DOWN       ? input::EventType::FingerDown
+                                        : ev.type == SDL_EVENT_FINGER_MOTION   ? input::EventType::FingerMotion
+                                        : ev.type == SDL_EVENT_FINGER_CANCELED ? input::EventType::FingerCancel
+                                                                               : input::EventType::FingerUp, ts);
+            e.u.finger.id = ev.tfinger.fingerID;
+            e.u.finger.x = ev.tfinger.x * static_cast<float>(w);
+            e.u.finger.y = ev.tfinger.y * static_cast<float>(h);
             input::queue_push(e);
             break;
         }
@@ -934,6 +982,103 @@ bool gamepad_rumble(uint32_t id, uint16_t low, uint16_t high, uint32_t duration_
     SDL_Gamepad* pad = find_pad(id);
     if (!pad) return false;
     return SDL_RumbleGamepad(pad, low, high, duration_ms);
+}
+
+// ---- the device's own vibrator ----------------------------------------------------------------------------------------
+
+#if defined(__ANDROID__)
+namespace {
+// SDL's Android haptic back end lists the phone's vibrator as the haptic device "VIBRATOR_SERVICE" (SDLControllerManager.java,
+// SDLHapticHandler; the app holds the VIBRATE permission). A rumble on it is a JNI call into Vibrator.vibrate, a binder call: it
+// runs on a thread of its own so the frame never waits for it. The device is opened on the caller's thread at the first request
+// (a lookup in SDL's list, no JNI); the thread only plays.
+struct Vibrator {
+    std::mutex m;
+    std::condition_variable cv;
+    SDL_Haptic* haptic = nullptr;
+    bool opened = false;      // the lookup ran (haptic may still be null: no vibrator)
+    uint32_t ms = 0;          // the request waiting for the thread, 0 = none
+    float level = 0;
+};
+Vibrator g_vib;
+
+// SDL's haptic subsystem is started here, at the first request: its Android back end lists the vibrator when it starts, and a
+// player who never asks for a vibration never starts it.
+SDL_Haptic* open_vibrator() {
+    if (!SDL_InitSubSystem(SDL_INIT_HAPTIC)) {
+        NXLOG_W(kTag, "haptic init failed: %s", SDL_GetError());
+        return nullptr;
+    }
+    SDL_Haptic* h = nullptr;
+    int n = 0;
+    if (SDL_HapticID* ids = SDL_GetHaptics(&n)) {
+        for (int i = 0; i < n && !h; ++i)
+            if (const char* name = SDL_GetHapticNameForID(ids[i]); name && std::strcmp(name, "VIBRATOR_SERVICE") == 0) h = SDL_OpenHaptic(ids[i]);
+        SDL_free(ids);
+    }
+    if (h && !SDL_InitHapticRumble(h)) {
+        SDL_CloseHaptic(h);
+        h = nullptr;
+    }
+    NXLOG_I(kTag, "vibrator: %s", h ? "VIBRATOR_SERVICE" : "none (haptics do nothing)");
+    return h;
+}
+
+void vibrator_thread(SDL_Haptic* h) {
+    for (;;) {
+        std::unique_lock<std::mutex> lk(g_vib.m);
+        g_vib.cv.wait(lk, [] { return g_vib.ms != 0; });
+        const uint32_t ms = g_vib.ms;
+        const float level = g_vib.level;
+        g_vib.ms = 0;
+        lk.unlock();
+        SDL_PlayHapticRumble(h, level, ms);
+    }
+}
+}  // namespace
+#endif
+
+void haptic(int strength) {
+    constexpr uint32_t kMs[2] = {12, 25};      // strength 1, 2
+    constexpr float kLevel[2] = {0.5f, 0.8f};  // amplitude 0..1 (SDL's Android back end: VibrationEffect amplitude * 255)
+    const int k = std::clamp(strength, 1, 2) - 1;
+#if defined(__ANDROID__)
+    // the app's "Vibrate on press" switch: GameActivity sets NXRT_ANDROID_HAPTICS at start and again on resume, before SDL resumes this
+    // thread (never written while it runs), "0" when the switch is off
+    if (const char* on = std::getenv("NXRT_ANDROID_HAPTICS"); on && on[0] == '0') {
+        NXLOG_D(kTag, "haptic %d: off (the app's Vibrate on press switch)", k + 1);
+        return;
+    }
+#endif
+    NXLOG_D(kTag, "haptic %d (%u ms)", k + 1, static_cast<unsigned>(kMs[k]));
+#if defined(__ANDROID__)
+    std::lock_guard<std::mutex> lk(g_vib.m);
+    if (!g_vib.opened) {
+        g_vib.opened = true;
+        g_vib.haptic = open_vibrator();
+        if (g_vib.haptic) std::thread(vibrator_thread, g_vib.haptic).detach();
+    }
+    if (!g_vib.haptic) return;
+    g_vib.ms = kMs[k];   // a request not played yet is replaced: only the latest press is felt
+    g_vib.level = kLevel[k];
+    g_vib.cv.notify_one();
+#endif
+}
+
+bool direct_touch_present() {
+#if defined(__ANDROID__)
+    // Every Android device the app runs on has a touch screen, and SDL's list can be empty until the first touch (Android_OnTouch adds
+    // the device then, SDL_androidtouch.c): read at start, a phone would count as having none and its first finger be dropped.
+    return true;
+#else
+    if (!g_inited) return false;
+    int n = 0;
+    SDL_TouchID* ids = SDL_GetTouchDevices(&n);
+    bool found = false;
+    for (int i = 0; i < n && !found; ++i) found = screen_touch(ids[i], SDL_GetTouchDeviceType(ids[i]));
+    SDL_free(ids);
+    return found;
+#endif
 }
 
 // ---- Vulkan -------------------------------------------------------------------------------------------------------

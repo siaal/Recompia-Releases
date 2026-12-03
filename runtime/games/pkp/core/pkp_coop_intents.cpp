@@ -174,7 +174,10 @@ State& st() {
 uint64_t game_state() { return guest::rd<uint64_t>(base() + layout::kGameState); }
 
 void journal_in(journal::Rec& r, const Intent& it) {
-    r.in("n%u seq=%u %s stage=%u a=%u b=0x%x", it.origin, it.seq, name_of(it.kind), it.stage, it.a, it.b);
+    std::string words;
+    for (uint8_t i = 0; i < it.nwords; ++i) words += journal::fmt(i ? " %x" : " words=[%x", it.words[i]);
+    if (it.nwords) words += "]";
+    r.in("n%u seq=%u %s stage=%u a=%u b=0x%x%s", it.origin, it.seq, name_of(it.kind), it.stage, it.a, it.b, words.c_str());
 }
 
 // ---- the authority ----
@@ -375,13 +378,10 @@ void member_tick() {
         if (o.sent_at != 0 && now - o.sent_at < (o.acked ? kAskEnd : kResend)) continue;
         const Row* row = row_of(o.it.kind);
         if (o.sent_at == 0 && row && row->after_talk && talk::talking() && now - o.made_at < kSendWait) break;   // in order
-        const bool sent = link::to_authority(wire::Type::Intent, wire::Writer(link::self())
-                                                                     .u32(o.it.seq)
-                                                                     .u8(static_cast<uint8_t>(o.it.kind))
-                                                                     .u8(o.it.stage)
-                                                                     .u32(o.it.a)
-                                                                     .u32(o.it.b)
-                                                                     .take());
+        wire::Writer w(link::self());
+        w.u32(o.it.seq).u8(static_cast<uint8_t>(o.it.kind)).u8(o.it.stage).u32(o.it.a).u32(o.it.b).u8(o.it.nwords);
+        for (uint8_t i = 0; i < o.it.nwords; ++i) w.u32(o.it.words[i]);
+        const bool sent = link::to_authority(wire::Type::Intent, w.take());
         if (!sent) break;   // kept for the next frame
         const bool first = o.sent_at == 0, quiet = o.acked && o.asked_end;
         o.sent_at = now;
@@ -452,8 +452,15 @@ const char* post_block(::Ctx* c) {
     return nullptr;
 }
 
-uint32_t add(Kind kind, uint8_t stage, uint32_t a, uint32_t b) {
+uint32_t add(Kind kind, uint8_t stage, uint32_t a, uint32_t b) { return add_words(kind, stage, a, b, nullptr, 0); }
+
+uint32_t add_words(Kind kind, uint8_t stage, uint32_t a, uint32_t b, const uint32_t* words, size_t n) {
     State& s = st();
+    if (n > kIntentWordsMax) {
+        refuse::say(kNotMember, -1, "%s stage=%u a=%u b=0x%x: %zu words, more than an intent carries (%zu)", name_of(kind), stage, a,
+                    b, n, kIntentWordsMax);
+        return 0;
+    }
     const link::Standing standing = link::standing();
     const bool joining = standing == link::Standing::Joining;
     if (standing != link::Standing::Member && !joining) {
@@ -461,11 +468,13 @@ uint32_t add(Kind kind, uint8_t stage, uint32_t a, uint32_t b) {
                     link::standing_name(standing));
         return 0;
     }
-    const Intent made{0, joining ? wire::kNobody : link::self(), kind, stage, a, b};
+    Intent made{0, joining ? wire::kNobody : link::self(), kind, stage, a, b};
+    made.nwords = static_cast<uint8_t>(n);
+    for (size_t i = 0; i < n; ++i) made.words[i] = words[i];
     for (Out& o : s.out) {
         // an equal one not sent yet is this one; a quest ask equal to one not retired yet waits already
         const bool equal = o.it.kind == kind && o.it.stage == stage && o.it.a == a && o.it.b == b && kind != Kind::Fed &&
-                           kind != Kind::FriendGain;   // two equal feeds or gains are two
+                           kind != Kind::FriendGain && kind != Kind::StoryOrder;   // two equal feeds, gains or orders are two
         if (equal && (o.sent_at == 0 || kind == Kind::QuestAsk)) return o.it.seq;
     }
     Out o;
@@ -512,6 +521,12 @@ void on_intent_message(::Ctx*, int, uint8_t origin, wire::Reader& r) {
     it.stage = r.u8();
     it.a = r.u32();
     it.b = r.u32();
+    it.nwords = r.u8();
+    if (it.nwords > kIntentWordsMax) {   // not a valid intent: row_of() finds no kind 0 below
+        it.nwords = 0;
+        it.kind = static_cast<Kind>(0);
+    }
+    for (uint8_t i = 0; i < it.nwords; ++i) it.words[i] = r.u32();
     it.origin = origin;
     if (!r.ok() || !link::is_authority()) {
         refuse::say(kMessageDropped, origin, "an Intent from node %u is ignored: %s", origin, !r.ok() ? "short body" : "this process is not the authority");

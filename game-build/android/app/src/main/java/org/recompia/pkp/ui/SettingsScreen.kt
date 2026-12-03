@@ -36,6 +36,11 @@ import kotlin.math.roundToInt
 
 private val writer = Executors.newSingleThreadExecutor()
 
+/** Writes one [pkp] key of pkp.ini off the main thread, in order; the game reads it at its next start. */
+private fun writePkp(key: String, value: String) = writer.execute { runCatching {
+    val f = Ini.load(Paths.pkpIni); f.set("pkp", key, value); f.save(Paths.pkpIni)
+} }
+
 /** Writes one ini key off the main thread, in order (the Ini line editor keeps every other line of the file). */
 fun writeSetting(row: SettingsModel.Row, value: String) = writer.execute { runCatching { SettingsModel.write(row, value) } }
 
@@ -129,8 +134,14 @@ private fun TouchCard() {
     var haptics by remember { mutableStateOf(OverlayPrefs.haptics(p)) }
     var autohide by remember { mutableStateOf(OverlayPrefs.autohide(p)) }
     var reset by remember { mutableStateOf(false) }
+    // unset: auto (the Android default); a value the game does not know reads off there (with a warning), so it shows Off here too
+    var mode by remember { mutableStateOf(Ini.load(Paths.pkpIni).get("pkp", "touch_mode")?.trim()?.let { if (it in TOUCH_MODES) it else "off" } ?: "auto") }
     GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
         SectionTitle(stringResource(R.string.ui_set_touch_group))
+        ChoiceRow(stringResource(R.string.ui_set_touch_mode), listOf("auto" to stringResource(R.string.ui_set_touch_mode_auto),
+            "hybrid" to stringResource(R.string.ui_set_touch_mode_hybrid), "full" to stringResource(R.string.ui_set_touch_mode_full),
+            "off" to stringResource(R.string.ui_set_touch_mode_off)), mode, { mode = it; writePkp("touch_mode", it) })
+        Text(stringResource(R.string.ui_set_touch_mode_note), style = MaterialTheme.typography.bodySmall, color = Rc.text3, modifier = Modifier.padding(horizontal = 12.dp))
         SwitchRow(stringResource(R.string.ui_set_touch), enabled, { enabled = it; p.edit().putBoolean(OverlayPrefs.ENABLED, it).apply() })
         SliderRow(stringResource(R.string.ui_set_opacity), opacity, 0, 100, enabled) { opacity = it; p.edit().putInt(OverlayPrefs.OPACITY, it).apply() }
         SliderRow(stringResource(R.string.ui_set_size), scale, 50, 150, enabled) { scale = it; p.edit().putInt(OverlayPrefs.SCALE, it).apply() }
@@ -158,21 +169,24 @@ private fun ColoursCard() {
     }
 }
 
+private val TOUCH_MODES = setOf("auto", "hybrid", "full", "off")
+
 /** Turning the camera by dragging a finger on free screen space (CameraDrag). */
 @Composable
 private fun CameraCard() {
     val ctx = LocalContext.current
-    val p = remember { OverlayPrefs.of(ctx) }
+    // the ini's values when present (the game's own Settings rows write them live), else the overlay prefs'
+    val p = remember { OverlayPrefs.of(ctx).also(OverlayPrefs::syncCameraFromIni) }
     var drag by remember { mutableStateOf(OverlayPrefs.cameraDrag(p)) }
     var speed by remember { mutableIntStateOf(OverlayPrefs.cameraSensitivity(p)) }
-    var invert by remember { mutableStateOf(p.getBoolean(OverlayPrefs.CAMERA_INVERT_Y, false)) }
+    var invert by remember { mutableStateOf(OverlayPrefs.cameraInvertY(p)) }
     var invertX by remember { mutableStateOf(OverlayPrefs.cameraInvertX(p)) }
     GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
         SectionTitle(stringResource(R.string.ui_set_camera_group))
         SwitchRow(stringResource(R.string.ui_set_camera_drag), drag, { drag = it; p.edit().putBoolean(OverlayPrefs.CAMERA_DRAG, it).apply() })
-        SliderRow(stringResource(R.string.ui_set_camera_speed), speed, 10, OverlayPrefs.CAMERA_SENSITIVITY_MAX, drag) { speed = it; p.edit().putInt(OverlayPrefs.CAMERA_SENSITIVITY, it).apply() }
-        SwitchRow(stringResource(R.string.ui_set_camera_invert_x), invertX, { invertX = it; p.edit().putBoolean(OverlayPrefs.CAMERA_INVERT_X, it).apply() }, enabled = drag)
-        SwitchRow(stringResource(R.string.ui_set_camera_invert), invert, { invert = it; p.edit().putBoolean(OverlayPrefs.CAMERA_INVERT_Y, it).apply() }, enabled = drag)
+        SliderRow(stringResource(R.string.ui_set_camera_speed), speed, 10, OverlayPrefs.CAMERA_SENSITIVITY_MAX, true, { writePkp("touch_camera_speed", speed.toString()) }) { speed = it; p.edit().putInt(OverlayPrefs.CAMERA_SENSITIVITY, it).apply() }
+        SwitchRow(stringResource(R.string.ui_set_camera_invert_x), invertX, { invertX = it; p.edit().putBoolean(OverlayPrefs.CAMERA_INVERT_X, it).apply(); writePkp("touch_camera_invert_x", if (it) "1" else "0") })
+        SwitchRow(stringResource(R.string.ui_set_camera_invert), invert, { invert = it; p.edit().putBoolean(OverlayPrefs.CAMERA_INVERT_Y, it).apply(); writePkp("touch_camera_invert_y", if (it) "1" else "0") })
         Text(stringResource(R.string.ui_set_overlay_applies), style = MaterialTheme.typography.bodySmall, color = Rc.text3, modifier = Modifier.padding(horizontal = 12.dp))
     }
 }
@@ -239,11 +253,11 @@ internal fun validAddr(s: String): Boolean {
 }
 
 @Composable
-private fun SliderRow(label: String, value: Int, min: Int, max: Int, enabled: Boolean, onChange: (Int) -> Unit) {
+private fun SliderRow(label: String, value: Int, min: Int, max: Int, enabled: Boolean, onDone: () -> Unit = {}, onChange: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Text("$label: $value%", style = MaterialTheme.typography.titleMedium, color = if (enabled) Rc.text else Rc.text3)
         Slider(
-            value.toFloat(), { onChange(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(), steps = (max - min) / 5 - 1, enabled = enabled,
+            value.toFloat(), { onChange(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(), steps = (max - min) / 5 - 1, enabled = enabled, onValueChangeFinished = onDone,
             colors = SliderDefaults.colors(thumbColor = Rc.accent, activeTrackColor = Rc.accent, inactiveTrackColor = Rc.surface3),
             modifier = Modifier.fillMaxWidth().focusRing().semantics { contentDescription = label },
         )

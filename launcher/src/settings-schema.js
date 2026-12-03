@@ -505,6 +505,16 @@ export const SECTIONS = [
             id: 'uniform_snapshot', label: t('Shader constants in video memory'), type: 'select', ...fromSchema(controls('display', 'uniform_snapshot')),
             options: [{ value: 'auto', label: t('Automatic') }, { value: 'on', label: t('On') }, { value: 'off', label: t('Off') }],
           },
+          {
+            // [nvn] pool_residency in pkp.ini, read once at start (nvn_pool_residency.cpp); no in-game row, since it cannot change while playing.
+            // auto: the runtime's detector turns it on from the next start on discrete cards without resizable BAR that it measured as too slow
+            id: 'pool_residency', label: t('Game data in video memory'), type: 'select', at: pkp('nvn', 'pool_residency'), def: 'auto',
+            options: [{ value: 'auto', label: t('Automatic') }, { value: 'on', label: t('On') }, { value: 'off', label: t('Off') }],
+          },
+          {
+            id: 'pool_residency_note', type: 'note',
+            note: () => ({ text: t('For graphics cards without resizable BAR that are too slow for 60 fps. Automatic turns it on by itself after a few minutes of play, from the next start, and back off if it does not help. Applies at the next start.') }),
+          },
         ],
       },
       { title: '', rows: [{ id: 'f1_graphics', label: t('More options in game'), type: 'keycap', key: 'F1' }] },

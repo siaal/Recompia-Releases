@@ -1,11 +1,61 @@
 # Changelog
 
-## Unreleased
+## 0.22.5 (build Z: Zebra Hotfix a5)
 
-**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt).
+**Update:** press **Update** in the launcher. No **Set up again** needed.
+
+### Fixed
+- In co-op, a player with Cloud Islands switched on can join a host again: their game's local play connections went to Cloud Islands instead of co-op, so the join timed out after 15 seconds
+- The PC menu in the creature center no longer freezes for a moment each time you move between its tiles or open the Shop: a memory check behind the diagnostic log cost about 15 microseconds a call and ran thousands of times per shop list
+
+## 0.22.4 (build Z: Zebra Hotfix a4)
+
+**Update:** press **Update** in the launcher. No **Set up again** needed. Everyone in a co-op group should update: an older build cannot join a newer one.
+
+### Added
+- On Android, the touch screen now works in the game's menus and on its on-screen buttons, alongside a controller or the on-screen pad (Settings > Controller > Touch Screen; Auto by default)
+- Graphics cards without resizable BAR that are too slow for 60 fps now get Game data in video memory by themselves after a few minutes of play, from the next start, and lose it again if it does not make the game faster
+- In co-op, a player whose game cannot find the host after 20 seconds now sees a message saying so and what to check, instead of playing on alone without a word
+
+### Changed
+- Game data in video memory moved from the game's Settings to the launcher (Settings > Graphics), since it applies only at the next start
+
+### Fixed
+- Game data in video memory does less CPU work per frame, and data the game rewrites every few frames no longer stops the game on each rewrite
+- Set up no longer warns about memory on the Steam Deck and other 16 GB PCs whose graphics share part of the memory, and the warning no longer says Set up runs fewer compiles
+- In co-op, every player keeps their own photo album, so the reference photos a visiting player takes now show up in that player's 3D printer and are no longer replaced by the host's
+- In co-op, a creature that made an item for the host now hands it over instead of repeating its "I can make this for you" talk, which had blocked the host's story until a reload
+- In co-op, a rebuilding kit a teammate bought that never appeared is now really put back on sale, and a kit is placed once the host is in its area: both read the wrong shop data before, and the repair also put recipes that were never bought on sale
+
+## 0.22.3 (build Z: Zebra Hotfix a3)
+
+**Update:** press **Update** in the launcher. No **Set up again** needed. Everyone in a co-op group should update.
+
+### Fixed
+- In co-op, a creature that walked ahead to its spot now stops asking you to follow it, so the story goes on, also on a save where it was already stuck
+
+## 0.22.2 (build Z: Zebra Hotfix a2)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). Everyone in a co-op group should update: an older build cannot join a newer one.
+
+### Changed
+- The Desktop PC quality preset runs shadows at High instead of Very High on graphics cards with 4 GB of video memory or less
+
+### Fixed
+- In co-op, a creature that asks you to follow it now walks ahead to its spot again, so the story goes on, also when a visitor started that step
+
+### Added
+- Added Settings > Graphics > Game Data in Video Memory: On can help graphics cards without resizable BAR that run slow by keeping the game's data in video memory (Auto keeps it as before)
+
+## 0.22.1 (build Z: Zebra Hotfix a1)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). Everyone in a co-op group should update; a story kit or recipe that was bought but never arrived is put back on sale when the host enters its area.
 
 ### Fixed
 - In co-op, a visitor can pick up crops that Cut drops on the ground, and every other fallen fruit or item the visitor walks over now goes through one pickup the host decides
+- In co-op, one-time shop items (story kits, recipes) a teammate bought no longer get lost: older purchase logs are read again, a kit the game will not place next to its buyer is placed next to the host, and a kit or recipe that was bought but never arrived is put back on sale
+- On phones, the performance report in the log now shows the resolution, upscaler and shadow scale really in use, not the desktop render scale and scene scale settings
+- The performance report in the log no longer calls a frame rate held at the frame cap CPU-bound
 
 ## 0.22.0 (build Z: Zebra)
 

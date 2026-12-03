@@ -27,6 +27,11 @@ constexpr Row kRows[] = {
     // setter refreshes the professor's talk mark through his actor.
     {Kind::StorySkit, "story talk", false, Moment::World, false, actor::Why::Shared, &skits::valid_intent, &skits::apply_intent,
      nullptr},
+    // By area: the character it orders is the stage's (rule 3 then waits for it). After the talk: a creature the member talks to is
+    // given to that member's talk (its owner byte), and no process runs its AI until the talk ends. World: the order releases and
+    // places the creature through the game's own calls.
+    {Kind::StoryOrder, "story order", true, Moment::World, true, actor::Why::Run, &orders::valid_intent, &orders::apply_intent,
+     nullptr},
 };
 
 }  // namespace
@@ -48,7 +53,8 @@ bool same_target(const Intent& a, const Intent& b) {
     switch (a.kind) {
     case Kind::Fed:
     case Kind::FriendGain:
-    case Kind::StorySkit: return false;   // each counts (a story talk: each is one step over the one before)
+    case Kind::StorySkit:
+    case Kind::StoryOrder: return false;   // each counts (a story talk or order: each is one step over the one before)
     case Kind::Newcomer: return (a.a >> 16) == (b.a >> 16);
     case Kind::QuestAsk: return a.origin == b.origin && a.a == b.a;
     case Kind::Outcome: return a.a == b.a;

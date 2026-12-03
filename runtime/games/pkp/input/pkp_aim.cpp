@@ -73,10 +73,12 @@
 #include "core/pkp_view_offset.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 
 #include "nxrt/hooks.h"
 #include "nxrt/log.h"
@@ -156,6 +158,23 @@ struct State {
 };
 State g;
 
+// aim::set_pointer's ray (native touch: a finger held on the world), taken in place of the follow camera's view while it is set. Written
+// on the main thread, read by the hooks on the game thread.
+// `on` is read first without the lock, so with native touch off (never set) the hooks take no lock.
+struct Pointer {
+    std::mutex m;
+    std::atomic<bool> on{false};
+    View view;
+};
+Pointer g_pointer;
+
+bool pointer_view(View& v) {
+    if (!g_pointer.on.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> lock(g_pointer.m);
+    if (g_pointer.on.load(std::memory_order_relaxed)) v = g_pointer.view;
+    return g_pointer.on.load(std::memory_order_relaxed);
+}
+
 // The follow camera of the local player's character ch while it is the active one, else 0.
 uint64_t follow_camera(uint64_t ch) {
     const uint64_t mgr = rd<uint64_t>(g.base + kPlayerManager);
@@ -171,6 +190,7 @@ uint64_t follow_camera(uint64_t ch) {
 // The follow camera cam's view now. The crosshair is the view's centre: with the over-the-shoulder camera (pkp_view_offset.h) the view is
 // moved off the follow camera's eye and look-at by an offset, so the ray starts there and runs parallel (zero offset: the camera's own eye).
 View live_view(uint64_t cam) {
+    if (View p; pointer_view(p)) return p;
     const view_offset::Offset vo = view_offset::get(0);   // the follow camera is the first player's
     const float fx = rd<float>(cam + kEye), fy = rd<float>(cam + kEye + 4), fz = rd<float>(cam + kEye + 8);
     View v;
@@ -507,6 +527,11 @@ int hook_action_start(::Ctx* c, uint64_t, void*) {
     const uint64_t cam = follow_camera(ch);
     if (!cam) return 0;
     g.held = {ch, static_cast<uint16_t>(id), live_view(cam)};
+    if (View p; pointer_view(p)) {   // native touch: the action is aimed by a finger (input/pkp_touch.cpp)
+        RayHit r;
+        if (camera_ray(p, ch, r, g.reach, false)) NXLOG_I(kTag, "camera aim: action %u starts aimed by the pointer at cell %d,%d,%d", id, r.x, r.y, r.z);
+        else NXLOG_I(kTag, "camera aim: action %u starts aimed by the pointer, no cell within reach", id);
+    }
     float yaw;
     if (!view_yaw(g.held.view, ch, yaw, g.reach, true)) return 0;
     std::memcpy(reinterpret_cast<void*>(ch + kHeading), &yaw, sizeof yaw);
@@ -546,5 +571,26 @@ void install(const FeatureInstall& in) {
 }  // namespace
 
 const Feature kAimFeature = {.name = "aim", .install = &install};
+
+namespace aim {
+
+void set_pointer(const float origin[3], const float dir[3]) {
+    std::lock_guard<std::mutex> lock(g_pointer.m);
+    std::memcpy(g_pointer.view.eye, origin, sizeof g_pointer.view.eye);
+    std::memcpy(g_pointer.view.dir, dir, sizeof g_pointer.view.dir);
+    g_pointer.on.store(true, std::memory_order_release);
+}
+
+void clear_pointer() {
+    std::lock_guard<std::mutex> lock(g_pointer.m);
+    g_pointer.on.store(false, std::memory_order_release);
+}
+
+bool player_live() {
+    const uint64_t mgr = g.base ? guest::deref(g.base + kPlayerManager) : 0;
+    return mgr && guest::deref(mgr + kManagerPlayer) != 0;
+}
+
+}  // namespace aim
 
 }  // namespace nxrt::games::pkp

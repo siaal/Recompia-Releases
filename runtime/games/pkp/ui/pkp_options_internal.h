@@ -48,7 +48,7 @@ struct Row {
     settings::Key key = settings::Key::Count;
     double unit = 0;
     CaptureClient* capture = nullptr;     // a capture row (capture_row below): moving it captures a key for this client
-    bool (*shown)() = nullptr;            // null: always on its tab; else asked once when the tab is made (when(), below)
+    bool (*shown)() = nullptr;            // null: always on its tab; else asked when the tab is made and at every open (when(), below)
     uint8_t (*choices_now)() = nullptr;   // a choice row whose count depends on the machine: the first choices_now() of its names (with_choices, below)
 };
 
@@ -87,8 +87,8 @@ constexpr const char* kOffOn[4] = {"Off", "On"};
 // A row of a [pkp] key (Row::key): its kind, range and restart marker come from the key's Spec (pkp_settings_table.h). Bool keys are an
 // Off/On choice. Int and Double keys are a slider over the key's whole range, one position per `unit` (at most 255 positions); its text is
 // fmt of value * scale, and `zero` at the key's lowest value when set. An Applies::AtStart key carries the restart marker; a Live key is in
-// force as soon as the screen commits (features read it again every frame). String keys have no row kind yet. Used in constexpr row
-// tables, so a key that does not fit fails to compile.
+// force as soon as the screen commits (features read it again every frame). String keys take the overload below. Used in constexpr
+// row tables, so a key that does not fit fails to compile.
 constexpr Row key_row(const char* label, const char* desc, settings::Key k, double unit = 1, const char* fmt = nullptr, double scale = 1, const char* zero = nullptr) {
     const settings::Spec& sp = settings::table::at(k);
     Row r{label, desc, {}, 0, 0, 0, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, sp.applies == settings::Applies::AtStart, false};
@@ -108,6 +108,23 @@ constexpr Row key_row(const char* label, const char* desc, settings::Key k, doub
     r.base = sp.lo * scale;
     r.step = unit * scale;
     r.zero = zero;
+    return r;
+}
+
+// A row of a String [pkp] key with 2 to 4 choices: position i is the i-th token of the Spec's `choices`, shown as names[i] (the
+// names count must equal the token count). The restart marker as above.
+constexpr Row key_row(const char* label, const char* desc, settings::Key k, const char* const (&names)[4]) {
+    const settings::Spec& sp = settings::table::at(k);
+    if (sp.type != settings::Type::String) throw "key_row: names are for a String key";
+    int tokens = 0;
+    for (const char* c = sp.choices; *c; ++c)
+        if (*c != ' ' && (c == sp.choices || c[-1] == ' ')) ++tokens;
+    uint8_t n = 0;
+    while (n < 4 && names[n]) ++n;
+    if (n < 2 || tokens != n) throw "key_row: one name per choice of the key, 2 to 4";
+    Row r{label, desc, {names[0], names[1], names[2], names[3]}, n, 0, 0, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+          sp.applies == settings::Applies::AtStart, false};
+    r.key = k;
     return r;
 }
 

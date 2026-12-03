@@ -676,6 +676,18 @@ size_t records(View* out, size_t most) {
     return n;
 }
 
+int count(::Ctx* c, uint32_t item) {
+    const Selection sel = select(c);
+    size_t bad_slot = kSlots;
+    if (!item || !ready(sel, &bad_slot)) return -1;
+    Record r;
+    read_bag(sel.bag, &r);
+    int n = 0;
+    for (const uint64_t p : r.slot)
+        if (items::id_of(p) == item) n += static_cast<int>(items::count_of(p));
+    return n;
+}
+
 void reset() {
     if (st().loaded) flush(true);
     st() = State{};

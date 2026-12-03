@@ -25,11 +25,9 @@ using layout::kQuadGeometry;
 constexpr size_t kWorldY = 13;
 constexpr float kAuthoredHalfWidth = 960.f, kAuthoredHalfHeight = 540.f;
 
-// The game's scale of the authored 1920x1080 layout on this canvas (it fits the canvas), and a match at it: the game rounds each scaled
-// size to whole pixels (a scaled half height such as 668.25 is drawn 668.5), so a half size is within half a pixel of it.
-float layout_scale() {
-    return std::min(play_ui_canvas_width() / (kAuthoredHalfWidth * 2.f), play_ui_canvas_height() / (kAuthoredHalfHeight * 2.f));
-}
+// A match at the game's layout scale (play_ui_layout_scale): the game rounds each scaled size to whole pixels (a scaled half height such
+// as 668.25 is drawn 668.5), so a half size is within half a pixel of it.
+float layout_scale() { return play_ui_layout_scale(); }
 bool same(float v, float authored, float scale) { return std::fabs(v - authored * scale) <= 0.51f; }
 
 bool named(uint64_t pane, std::string_view name) {

@@ -202,10 +202,14 @@ void add_bsd_udp(ipc::Service& s) {
     auto socket = [](ipc::Request& req, ipc::Response& rsp) -> uint32_t {
         const int domain = req.arg<int32_t>(0), type = req.arg<int32_t>(4), proto = req.arg<int32_t>(8);
         coop_node* n = ldn_native_node();
+        // Co-op first: a datagram socket made while its ldn is up is the game's local play, which only the co-op module carries.
+        // Cloud Islands took every datagram socket before it, so with its switch on a visitor's join timed out after 15 s (#1137).
+        if (n && domain == kCoopFamily && (type & 0xFFFF) == kCoopDgram && coop_ldn_state(n) != COOP_LS_NONE) {
+            if (cloud::enabled()) NXLOG_I("net", "bsd Socket(%d, 0x%x, %d): co-op local play is up, so the co-op module's (not Cloud Islands')", domain, type, proto);
+            return bsd_ret(rsp, coop_r(coop_vnet_socket(n, domain, type, proto)));
+        }
         if (cloud::enabled() && domain == vsock::kAfInet && ((type & 0xFFFF) == vsock::kSockStream || (type & 0xFFFF) == vsock::kSockDgram))
             return bsd_ret(rsp, cloud::socket(domain, type, proto));
-        if (n && domain == kCoopFamily && (type & 0xFFFF) == kCoopDgram && coop_ldn_state(n) != COOP_LS_NONE)
-            return bsd_ret(rsp, coop_r(coop_vnet_socket(n, domain, type, proto)));
         return bsd_ret(rsp, vsock::stack().socket(domain, type, proto));
     };
     cmd(s, "bsd", 2, "Socket", socket);

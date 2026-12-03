@@ -8,12 +8,14 @@
 
 #include <atomic>
 
+#include "nxrt/log.h"
 #include "nxrt/memory.h"
 
 namespace nxrt::games::pkp::key_guide {
 
 namespace {
 
+constexpr const char* kTag = "pkp";
 constexpr uint64_t kFillSet = 0xec5de0;          // entry: (widget, set id): the widget takes a key guide set
 constexpr uint64_t kLayoutGuides = 0xec54a0;     // entry: (widget): places one part per entry
 constexpr uint64_t kPartFilled = 0xec69b4;       // inline: a part has its icon and text (x19 part, x21 row, w20 text slot, [x29 + 0x38] widget)
@@ -23,7 +25,7 @@ constexpr uint64_t kGuideTable = 0x1050;         // data table: key guides, {u16
 constexpr uint64_t kWidgetState = 0x90;          // i32: 1 or 2 while shown, 4 while it hides, 0 hidden
 constexpr uint64_t kWidgetEntries = 0xb0, kWidgetCount = 0xb8, kEntrySize = 0x360;
 constexpr uint32_t kIconSlot = 3;
-constexpr int kMaxClients = 4;
+constexpr int kMaxClients = 8;                   // title, sort, craft, save now, touch map: room for three more
 constexpr int kMaxWidgets = 4;                   // one widget per player
 
 using guest::ok;
@@ -121,7 +123,10 @@ void remove() {   // the registry has removed the hooks; the clients add themsel
 
 int add(const Client& c) {
     const int i = g.count.load(std::memory_order_relaxed);
-    if (i >= kMaxClients) return -1;
+    if (i >= kMaxClients) {   // the feature's key guide parts and clicks would silently do nothing
+        NXLOG_E(kTag, "key guide: client '%s' not registered, all %d slots are taken (raise kMaxClients)", c.name, kMaxClients);
+        return -1;
+    }
     g.slots[i].client = c;
     g.slots[i].layout.store(0, std::memory_order_relaxed);
     g.count.store(i + 1, std::memory_order_release);

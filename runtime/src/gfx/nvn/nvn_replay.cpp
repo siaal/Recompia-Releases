@@ -654,7 +654,9 @@ void replay_begin_submit(Frame& f) {
     RpScope rp_begin(kRpBegin);
     gpl_note_presents(counters().presents.load(std::memory_order_relaxed));   // [nvn] gpl_gate = time: frames flowing = play
     note_frame_for_loading();
-    gpl_latch_play(!replay_loading());   // [nvn] gpl_gate = state: play vs loading for the whole submission (a stall inside it cannot flip it)
+    const bool loading = replay_loading();
+    gpl_latch_play(!loading);   // [nvn] gpl_gate = state: play vs loading for the whole submission (a stall inside it cannot flip it)
+    mirror_note_loading(loading);   // the pool residency's detector: in-world time
     F = &f;
     { RpScope rp_(kRpTexPoll); ft::SplitScope sp_(ft::kSplSetup); tex_poll_cpu_writes(); }   // per call: see setup_coalesce_on (nvn_gpu_texture.cpp)
     if (extras::LowLatency* ll = extras::lowlat()) ll->submit_begin();     // RENDERSUBMIT_START of the frame (S14)
@@ -711,6 +713,7 @@ void replay_end_submit(Frame& f) {
     g_copies.end_submit(f.serial);
     g_q.end_submit();
     for (; g_dbg_depth > 0; --g_dbg_depth) vkCmdEndDebugUtilsLabelEXT(f.cb);   // labels cannot outlive their command buffer either
+    mirror_end_submit(f);     // [nvn] pool_residency: its prologue's barrier, and the granules its reads took bound before the submit
     if (rp_te) { g_rp.ns[kRpEnd] += ft::tsc() - rp_te; ++g_rp.n[kRpEnd]; }
     rp_flush();
     F = nullptr;

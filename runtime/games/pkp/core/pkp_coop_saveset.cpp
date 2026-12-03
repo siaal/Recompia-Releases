@@ -206,9 +206,23 @@ bool world_name(std::string_view rel, bool backup_too) {
     if (rel.size() < 5 || rel[3] != '/') return false;
     const std::string_view slot = rel.substr(0, 3), file = rel.substr(4);
     if (!iequal(slot, "G00") && !(backup_too && iequal(slot, "B00"))) return false;
-    if (iequal(file, "SCSHDAT.BIN")) return true;
     return file.size() == 12 && iequal(file.substr(0, 6), "STGDAT") && std::isdigit(static_cast<unsigned char>(file[6])) &&
            std::isdigit(static_cast<unsigned char>(file[7])) && iequal(file.substr(8), ".BIN");
+}
+
+bool album_name(std::string_view rel, bool backup_too) {
+    if (rel.size() < 5 || rel[3] != '/') return false;
+    const std::string_view slot = rel.substr(0, 3), file = rel.substr(4);
+    if (!iequal(slot, "G00") && !(backup_too && iequal(slot, "B00"))) return false;
+    return iequal(file, "SCSHDAT.BIN");
+}
+
+bool album(Seen* out) {
+    const stdfs::path p = paths().account / "G00" / "SCSHDAT.BIN";
+    std::error_code ec;
+    if (!stdfs::is_regular_file(p, ec)) return false;
+    *out = Seen{"G00/SCSHDAT.BIN", static_cast<uint64_t>(stdfs::file_size(p, ec)), unix_mtime(p)};
+    return true;
 }
 
 stdfs::path group_path() { return paths().save / kGroupFile; }

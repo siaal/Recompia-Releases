@@ -84,6 +84,10 @@ struct Slot {
     // use. `cb` is cbs[piece]. Earlier pieces are already on the queue (split_piece). The pool reset in acquire_slot resets them all.
     VkCommandBuffer cbs[kMaxPieces] = {};
     uint32_t piece = 0;
+    // Frame::prologue: runs before cb in the same submission (made on first use from `pool`); pre_used: begun in this submission (reset
+    // by acquire_slot), so it goes to the queue right before cb
+    VkCommandBuffer pre = VK_NULL_HANDLE;
+    bool pre_used = false;
     std::atomic<uint64_t> queued_ns{0};   // frame trace: when the submission's first command buffer was handed to vkQueueSubmit2 (0: unknown)
     std::vector<VkDescriptorPool> dpools;
     size_t dpool_cur = 0;
@@ -537,9 +541,18 @@ void flush_batch(Slot* piece, bool direct) {
         g->batch.clear();
         return;
     }
-    std::vector<VkCommandBufferSubmitInfo> cbi(g->batch.size() + (piece ? 1 : 0), VkCommandBufferSubmitInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO});
-    for (size_t i = 0; i < g->batch.size(); i++) cbi[i].commandBuffer = g->batch[i]->cb;
-    if (piece) cbi.back().commandBuffer = piece->cb;
+    std::vector<VkCommandBufferSubmitInfo> cbi;
+    cbi.reserve(g->batch.size() * 2 + 1);
+    const auto add_cb = [&cbi](VkCommandBuffer c) {
+        VkCommandBufferSubmitInfo i = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        i.commandBuffer = c;
+        cbi.push_back(i);
+    };
+    for (Slot* s : g->batch) {
+        if (s->pre_used) add_cb(s->pre);     // Frame::prologue: before the submission's own command buffer
+        add_cb(s->cb);
+    }
+    if (piece) add_cb(piece->cb);            // never with a prologue (Frame::prologue gives none while pieces are possible)
     const uint64_t serial = g->batch.empty() ? 0 : g->batch.back()->serial;
     std::vector<Slot*> stamp;
     if (timing::queued_wanted()) {
@@ -655,6 +668,7 @@ Slot* acquire_slot() {
     vkResetCommandPool(g->dev->device(), s.pool, 0);
     s.cb = s.cbs[0];
     s.piece = 0;
+    s.pre_used = false;      // the pool reset reset it too
     for (VkDescriptorPool p : s.dpools) vkResetDescriptorPool(g->dev->device(), p, 0);
     vk_gauge_descriptor_sets().sub(static_cast<int64_t>(s.sets_live));   // the reset freed them
     s.sets_live = 0;
@@ -671,6 +685,29 @@ Slot* acquire_slot() {
 }  // namespace
 
 // ---- Frame ---------------------------------------------------------------------------------------------------------------
+VkCommandBuffer Frame::prologue() {
+    Slot& s = *static_cast<Slot*>(slot);
+    if (s.pre_used) return s.pre;
+    // [nvn] gpu_split: a piece reaches the queue before the submission ends, so nothing recorded later could still run ahead of it
+    if (g->split_ticks || s.piece) return VK_NULL_HANDLE;
+    if (!s.pre) {
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = s.pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(g->dev->device(), &ai, &s.pre) != VK_SUCCESS) {
+            s.pre = VK_NULL_HANDLE;
+            return VK_NULL_HANDLE;
+        }
+        vk_gauge_command_buffers().add(1);
+    }
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(s.pre, &bi) != VK_SUCCESS) return VK_NULL_HANDLE;
+    s.pre_used = true;
+    return s.pre;
+}
+
 UploadAlloc Frame::upload_ring(VkDeviceSize size, VkDeviceSize align) {
     Slot& s = *static_cast<Slot*>(slot);
     if (align == 0) align = 16;
@@ -989,6 +1026,7 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     const uint64_t t_cb1 = ft::on() ? ft::now_ns() : 0;
     timing::end(s.cb, slot_i);
     vkEndCommandBuffer(s.cb);
+    if (s.pre_used) vkEndCommandBuffer(s.pre);   // Frame::prologue: goes to the queue right before s.cb
     if (!unsignalled) {
         s.serial = serial;
         s.work.seal(serial);
@@ -1008,11 +1046,13 @@ uint64_t submit_on_render_thread(const std::function<void(Frame&)>& record, uint
     }
     flush_batch();      // debug path: submitted on its own, after everything recorded before it, signalling nothing
     submit_drain();     // [nvn] submit_thread: ... and after the worker has submitted that
-    VkCommandBufferSubmitInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cbi.commandBuffer = s.cb;
+    VkCommandBufferSubmitInfo cbi[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
+    uint32_t ncbi = 0;
+    if (s.pre_used) cbi[ncbi++].commandBuffer = s.pre;     // Frame::prologue first
+    cbi[ncbi++].commandBuffer = s.cb;
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    si.commandBufferInfoCount = 1;
-    si.pCommandBufferInfos = &cbi;
+    si.commandBufferInfoCount = ncbi;
+    si.pCommandBufferInfos = cbi;
     VkResult r;
     {
         nxrt::HitchTimer ht(nxrt::kHpRenderSubmit);
@@ -1153,7 +1193,10 @@ bool take_batch_for_present(std::vector<VkCommandBuffer>* cmds, gfx::Renderer::S
         }
         g->taken.clear();
     }
-    for (Slot* s : g->batch) cmds->push_back(s->cb);
+    for (Slot* s : g->batch) {
+        if (s->pre_used) cmds->push_back(s->pre);     // Frame::prologue: before the submission's own command buffer
+        cmds->push_back(s->cb);
+    }
     if (!g->batch.empty()) value = g->batch.back()->serial;
     p->cmds = cmds->data();
     p->count = static_cast<uint32_t>(cmds->size());

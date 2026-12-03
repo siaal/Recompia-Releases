@@ -263,6 +263,12 @@ constexpr uint64_t kCharaStatusRoot = 0x3483b60; // **(main + this): the stage d
 constexpr uint64_t kCharaStatus = 0x835af0;      // + chara * kCharaStatusStride: m_position (vec4, w 1.0) at +0x10, m_id (u16, data id) at +0x24
 constexpr uint64_t kCharaStatusStride = 0x30;
 constexpr uint32_t kCharaCount = 1050;           // chara 0..1049 (the save's character arrays)
+// AIState (STGDAT), one record per chara (< kCharaCount): **(main + kCharaStatusRoot) + kAiState + chara * kAiStateSize. The NPC
+// command sink 0x29205c writes +0x40 the order kind and +0x78 its priority (a lower one is refused), 0x336214 the order's fields
+// +0x50..+0x74; this process's memory only, no message. The AI state tick 0x31bc10 (-> 0x31d05c, likely the one that carries the
+// order out) reads it and returns at once on a visitor (0x376c4) and, online, for an actor that is not IsMine (vt+0x478).
+// modding-docs coop-v2/ESCORT-WALK-RE.md
+constexpr uint64_t kAiState = 0x7b26e8, kAiStateSize = 0x1e0, kAiStateOrder = 0x40, kAiStatePriority = 0x78;
 
 // ---- m_CraftRefine: a character's item-making job, per chara (< kCharaCount), kCraftWorkSize bytes (VISITOR-SERVICES-RE) ----
 // Save root +: the own records (a host, offline), or a visitor's copy of the host's. Every reader selects on the visitor bit (and on
@@ -414,6 +420,219 @@ constexpr uint64_t kTitleNameMissing = 0xf71250;   // () -> bit 0: the player's 
 constexpr uint64_t kSaveFlags = 0xa0;
 constexpr uint8_t kSaveUncleanExit = 0x2;
 constexpr uint8_t kSaveFlagStory = 0x1;   // bit 0: story-line step action 9 sets it (L); a co-op group record field
+// ---- the open screens (ui/pkp_screens.cpp) ----
+// A player's open-screen stack: [[main+kUiOwner] + kUiStacks + 8 * player] -> {screen** data, u64 count}, the last entry on top (0
+// entries in the world: the world HUD is not on it; the title screen, class kClassTitle, is on it before the save loads). A screen or
+// widget object: +kUiId -> {u16 class, u32 instance}, +kUiChildren its children (kChildOf), +kUiSelectors -> {.., +kSelList selector**
+// data, +kSelListCount u64 count}. A selector: +kSelModel -> {entries, +8 i32 entry count}, +kSelColumns i32, +kSelIndex i32 the
+// selected index (row * columns + column).
+constexpr uint64_t kUiStacks = 0x10f8, kUiId = 0x38, kUiChildren = 0x48, kUiSelectors = 0x80, kSelList = 0x8, kSelListCount = 0x10;
+constexpr uint64_t kSelModel = 0x8, kSelModelCount = 0x8, kSelColumns = 0x78, kSelIndex = 0x98;
+// UI classes of the screens the touch code tells apart (the id record's u16 class).
+constexpr uint16_t kClassBag = 0x8d, kClassMainMenu = 0xba, kClassTalk = 0xa9, kClassRequests = 0xcb, kClassDlc = 0x16d, kClassTips = 0xdd;
+constexpr uint16_t kClassTitle = 0x65, kClassDex = 0xc3;
+constexpr uint16_t kClassPcTop = 0x10a;   // the PC's top page (its entry buttons)
+constexpr uint16_t kClassPhoto = 0xa2;         // photo mode: its own stack screen, no selector (a probe run)
+// ---- direct selection (ui/pkp_select.cpp) ----
+// A selector (above): +kSelCallback the changed callback fn(owner, arg) -> bool (true: play the move sound), +kSelOwner / +kSelArg its
+// arguments, u16 +kSelSound the move sound id, u8 +kSelNoInput nonzero while it takes no input. kSelSet(selector, index, as a move)
+// stores index and previous and scrolls to it (an index outside the model is not stored); it does not call the callback.
+constexpr uint64_t kSelCallback = 0x18, kSelOwner = 0x20, kSelArg = 0x28, kSelSound = 0x70, kSelNoInput = 0xa5;
+constexpr uint64_t kSelSet = 0xe993a0;
+constexpr uint64_t kPlaySound = 0x8f870;          // (player index, sound id), as the selector's input step plays the move sound
+// The bag screen: i32 +kBagState (1 browsing, 3 an item carried, 5 the page slide, 6 a dialog); u8 +kBagContainer the open
+// container's panel kind, 0 the bag alone (a storage box opens the same screen with its panel; ui/pkp_box_tabs.cpp reads it so).
+constexpr uint64_t kBagState = 0x160, kBagContainer = 0x168;
+constexpr int32_t kBagBrowsing = 1, kBagCarrying = 3, kBagPageSlide = 5;   // kBagState values
+// i32 +kBagGridFirst / +kBagGridLast and +kBagHandyFirst / +kBagHandyLast: selector 0's first and last index of the bag grid (the
+// shown page's slots: up to 30, fewer on a smaller bag or a short last page) and of the handy bag row (0..29 and 30..39 offline with
+// no container and a 40-slot bag). With no handy bag the build (main+0xfeea6c) stores -1 into both handy fields. Selector 1 is the
+// bag's L / R page selector, its index the page shown.
+constexpr uint64_t kBagGridFirst = 0x180, kBagGridLast = 0x184, kBagHandyFirst = 0x188, kBagHandyLast = 0x18c;
+constexpr int kBagPageSlots = 30, kHandySlots = 10;   // the grid's slots per page; the handy bag row's slots (the bag and the HUD pouch)
+// The main menu screen: i32 +kMenuInput 1 while it takes input; a node graph, 0x28 bytes a node {u32 id, node* up, down, left,
+// right}: +kMenuNodes -> the nodes, u64 +kMenuNodeCount, +kMenuCurrent / +kMenuPrevious the node pair its d-pad handlers write.
+// kMenuMoved(screen, direction) redraws cursor, highlight and title for the current node (direction matters on a page change only).
+constexpr uint64_t kMenuInput = 0xa4, kMenuNodes = 0xd8, kMenuNodeCount = 0xe0, kMenuCurrent = 0xf0, kMenuPrevious = 0xf8;
+constexpr uint64_t kMenuNodeSize = 0x28, kMenuMoved = 0xfc8208;
+// The talk window screen (choice boxes): kTalkChoices(screen) -> its choice list widget (child 0x4eb, class 0x27), selector 0 the
+// choices, i32 +kWidgetShown its state (kWidgetShowing, kWidgetStateShown while shown; the prompt list's states below). Its layout has
+// kChoiceParts parts (kLayChoices), one window per count 2..6 (6 the most a box holds): parts 0..4 are the bottom five rows,
+// bottom-aligned (count c shows parts 5 - c..4), part 5 is drawn one row above part 0 and only a 6-row box shows it (a phone log
+// 2026-12-01: part 5 at y 254..362 over part 0 at 345, a 91 px pitch). Proven for counts 2, 4, 5 and 6, inferred for 3.
+constexpr uint64_t kTalkChoices = 0xfdf514, kWidgetShown = 0x90;
+constexpr int32_t kWidgetShowing = 1, kWidgetStateShown = 2;
+constexpr int kChoiceParts = 6;
+// The Pokedex / Habitat Dex screen (kClassDex): selector 0 the category tabs (three). Its Pokedex list is the
+// child kDexList of class kClassDexList: the screen's tab change (main+0xf99920) and its other list code ask
+// kChildOf(screen + 0x48, 0x560) and check the class 0xbd (static RE; 0x55f is a second 0xbd child the screen refreshes with it, the
+// Habitat Dex lists are 0x561 / 0x565, class 0xb9). The list's selector 0 is the grid cursor (8 columns, set up by the list's init
+// main+0xf964c0); its changed callback main+0xf9669c redraws the cells (main+0xf973a0): cell k (0..55, element 0x335 + k, the pane
+// numbered k) shows entry (first row + shift) * columns + k, i32 +kSelFirstRow the first row shown, the shift (rows) by the selector's
+// i32 scroll state +kSelScroll: i32 kDexRowShift[state] for states below 12 but 3, -3 for 3 and 12, else 0 (states seen at rest: 9
+// after the open, run 2026-11-30).
+constexpr uint32_t kDexList = 0x560;
+constexpr uint16_t kClassDexList = 0xbd;
+constexpr uint64_t kSelScroll = 0x90, kSelFirstRow = 0xa0, kDexRowShift = 0x283ec94;
+// i32 +kSelRows: a list selector's visible rows (Pokedex 4, Habitat Dex 3, Tips 6, Settings 3; probe run 2026-11-30).
+constexpr uint64_t kSelRows = 0x7c;
+// The other child lists the touch map reads (kChildOf(screen + kUiChildren, id) and its class; probe run 2026-11-30, each one's
+// selector 0 the cursor and its d-pad moving it): the Habitat Dex grid (on kClassDex, 4 columns, 3 rows; 0x564 is a second 0xb9 that
+// takes no input), a Pokedex entry page's tabs (three: R moved it), the Tips topic list (on kClassTips, 6
+// rows), the Settings rows (on kClassSettings, 3 rows and a fourth half under the description strip).
+constexpr uint32_t kHabitatList = 0x565, kDexPage = 0x561, kTipsList = 0x2cd, kSettingsList = 0x159;
+constexpr uint16_t kClassHabitatList = 0xb9, kClassDexPage = 0xc4, kClassTipsList = 0xdb, kClassSettingsList = 0x5c;
+constexpr uint16_t kClassSettings = 0x62;      // Settings opened from the main menu (0x61 is the title's, not mapped)
+// The Habitat Dex details page (a habitat card opened, on kClassDex): child kHabitatDetails, class kClassHabitatDetails, selector 0 the
+// habitat's Pokemon (count up to 6, 2 columns, 3 rows; the Habitat grid 0x565 reads not shown meanwhile). Each is a round button
+// part kLayRoundButton (kHeadRoundButton, numbered 1 when selected, else 0; 216 px) in two columns, x 142 (left) and 1474 (right),
+// rows from y 204 at a 218 px pitch; index = row * 2 + column (a phone probe 2026-12-01, and a phone run's taps on them).
+constexpr uint32_t kHabitatDetails = 0x566, kLayRoundButton = 749005939u;
+constexpr uint16_t kClassHabitatDetails = 0xc6;
+constexpr float kRoundTop = 204.f, kRoundPitch = 218.f;
+// Daily challenges (kClassChallenges, pushed by the PC's top-left button): the cards are child kChallengeCards, class
+// kClassChallengeList (static RE 2026-11-30: the screen's code at main+0xf021ac.. asks kChildOf(screen + 0x48, 0x332) and checks 0x115).
+constexpr uint16_t kClassChallenges = 0x110, kClassChallengeList = 0x115;
+constexpr uint32_t kChallengeCards = 0x332;
+// The PC's Shop (pushed by its top-right button; the same screen layout as kClassChallenges): its item cards are child kShopList, class
+// kClassShopList (a phone probe 2026-12-01, kChildOf ids 0..0x7ff at a finger landing: selector 0 the cursor, count 177, 5 columns, 2
+// rows reported and a third in view, first row and scroll state as the Pokedex list's).
+constexpr uint16_t kClassShop = 0x111, kClassShopList = 0x10b;
+constexpr uint32_t kShopList = 0x32e;
+// The PC's item list (bottom row, middle button): its three rows are child
+// kPcItemsList, class kClassPcItemsList, selector 0 (count 3, 1 column; a phone probe 2026-12-01). Each row is a kNameButton [item] of
+// layout kLayPcItemsRow, 884 x 190 at x 128 (one column: a row's own x is its column), y kPcItemsTop + kPcItemsPitch * row.
+constexpr uint16_t kClassPcItems = 0x12d, kClassPcItemsList = 0x149;
+constexpr uint32_t kPcItemsList = 0x2e4, kLayPcItemsRow = 3777591150u;
+constexpr float kPcItemsTop = 207.f, kPcItemsPitch = 210.f;
+// The L / R header (layout kLayHeader, the Pokedex's, Settings', Tips'): its tab icons at the top are parts numbered by tab, their
+// names' stem (the name without its number) hashed FNV-1a 32 to kHeaderTabStem (pane dump of the Pokedex, run 2026-11-30: three
+// parts 200 x 90 at a 96 px pitch, centres x 864 / 960 / 1056, part n = the Pokedex's selector 0 index n).
+constexpr uint32_t kLayHeader = 1538580510u, kHeaderTabStem = 1461005959u;
+// The player's selected slot (the world HUD's handy bag cursor): u16 at save root + kSelectedSlot (player 1), kHandySlot0 + n the
+// handy bag row's slot n. kSetSlot(player character, slot) stores it; the HUD follows after kItemBarRefresh(player index, 1, 1).
+constexpr uint64_t kSelectedSlot = 0x13e0990, kSetSlot = 0x2e8678;
+constexpr uint32_t kHandySlot0 = 0x78;
+// ---- from a finger to a target (ui/pkp_touch_map.cpp) ----
+// Layout ids (stable across runs and devices) of the entry panes the touch map reads, with the entry pane names it numbers.
+constexpr uint32_t kLayBagGrid = 4084873301u;    // item slots (kStemItemSlot) numbered NN = 30 * page + slot
+constexpr uint32_t kLayBoxGrid = 2781949366u;    // the same slots 0..19 (2 rows of 10): an open storage box's own grid, above the bag
+// A standard storage box's slots: selector 0 indexes 0..19, so the bag grid starts at 20 (+kBagGridFirst; a probe run 2026-11-27 and the
+// a phone run 2026-11-30: count 60, bag slot k = 20 + k). A big box (three pages of 20) is the same: its selector 0 holds the shown
+// page's 20 slots (a phone probe 2026-12-01).
+constexpr int kBoxPageSlots = 20;
+constexpr uint32_t kLayDexList = 3762217574u;    // the Pokedex list (class 0xbd): its cells are cursor-flagged panes numbered k (kDexList)
+// The child lists' cells, fixed in place while the content scrolls through them, numbered k in reading order like the Pokedex's (probe
+// run 2026-11-30): the Habitat Dex cells kStemHabitatCard (0..11, 344 x 240 at a 322 x 240 pitch, the card's own part
+// marks the selected one), the Tips topics kStemTip (0..5, 732 x 120).
+constexpr uint32_t kLayHabitatList = 2589110226u, kLayTipsList = 3635617455u;
+// The challenge cards: one instance of the card part per card shown, no number (a phone run 2026-12-01, 80 challenges,
+// 3 columns, 2 rows in view and a third under the prompts): kHeadChallengeCard [item] the card, 608 x 344, at
+// x kChallengeLeft + kChallengeColPitch * column, y kChallengeTop + kChallengePitch * row at rest.
+constexpr uint32_t kLayChallengeCard = 1054866666u;
+constexpr float kChallengeLeft = 48.f, kChallengeTop = 210.f, kChallengeColPitch = 608.f, kChallengePitch = 368.f;
+// The Shop's cards: one instance of layout kLayShopCard per card shown, no number: kNameShopCard [item], 312 x 308, at x
+// kShopLeft + kShopColPitch * column, y kShopTop + kShopPitch * row at rest (a phone probe 2026-12-01: 196 / 804 x 183 at first row 0,
+// 196 x 182 / 500 at first row 4).
+constexpr uint32_t kLayShopCard = 859201789u;
+constexpr float kShopLeft = 196.f, kShopTop = 182.f, kShopColPitch = 304.f, kShopPitch = 318.f;
+// Panels drawn inside the PC's screen (static reading): the environment level details' comfort lines (0x11a, drawn only while the
+// details are open; the level badge of the details' own layout 2759345121 is drawn on the top page too; five lines 1386 x 128 at
+// x 267 from y 378, d-pad down / up scrolls them a line, a phone run 2026-12-01) and the checkbox popup 0x109. The PC's popup 0x100's
+// layout is not known: 3540116391, taken for it from the static reading, is the event badge on the Shop button (a phone probe
+// 2026-12-01), drawn on the PC's own page, so it is no panel.
+constexpr uint32_t kLayComfortLine = 1579343493u, kLayPcCheckbox = 3535661297u;
+constexpr float kComfortPitch = 128.f;   // a comfort line's height (static reading 1386 x 128): one step of the details' scroll
+// A push button part kHeadInputButton: a PC page's button (1363..1875 x 823..951, its
+// screen 0x127 has no selector; A confirms it; a phone probe 2026-12-01).
+constexpr uint32_t kLayInputButton = 2103664201u;
+// The Shop item detail's (screen 0x10f) one button, buy: part layout kLayShopBuyButton (class 0x10e), kHeadBuyButton
+// 774..1146 x 743..863 with a Confirm (A) prompt (a phone probe 2026-12-01).
+constexpr uint32_t kLayShopBuyButton = 90529354u;
+// Settings rows: one instance of the row part per row shown, no number: kNameSettingsRow the row (1424 x 180), rows at y kSettingsTop +
+// kSettingsPitch * slot at rest; a 2 to 4 value row has a strip of layout kLaySettingsValues inside it: kStemSettingsValue value k
+// left to right, kNameValueCursor on the current value (probe run 2026-11-30).
+constexpr uint32_t kLaySettingsRow = 2408049848u, kLaySettingsValues = 628456233u;
+constexpr float kSettingsTop = 172.f, kSettingsPitch = 190.f;
+constexpr float kSettingsLeft = 248.f, kSettingsRight = 1672.f;   // the rows' x range (kNameSettingsRow 248..1672, same probe)
+// A Pokedex entry page's tab strip: kStemDexPageTab k (60 x 60 at a 92 px pitch) over tab k's icon (probe run 2026-11-30).
+constexpr uint32_t kLayDexPageTabs = 2602808363u;
+constexpr uint32_t kLayHandyRow = 2043459221u;   // the same slots 0..9: the bag's handy bag row and the world HUD's quick pouch
+constexpr uint32_t kLayMainMenu = 2816112205u;   // kStemMainMenuNode N, N = the node
+constexpr uint32_t kLayChoices = 936515796u;     // kStemChoicePart N, six parts (kChoiceParts): index as touch_map's choice_index
+constexpr uint32_t kLayRequests = 1923091978u;   // kStemRequestCard N, N = selector 0's index
+constexpr uint32_t kLayDlc = 2862752903u;        // kStemDlcTile N (selector 0), kStemDlcButton M (selector 1 = M + 1)
+// The PC (kClassPcTop): its buttons are parts of layout kLayPcTopRow (the top row, two: selector 1's
+// columns) and kLayPcBottomRow (the bottom row, three: selector 2's), one kNamePcTopRow / kNamePcBottomRow [item] per
+// instance; selector 0 is the row (a probe run 2026-11-27).
+constexpr uint32_t kLayPcTopRow = 993504250u, kLayPcBottomRow = 1550248833u;
+// The bag's carried stack (an item picked up with Swap): its own layout, kNameFrame its root, a tile,
+// kNameDragIcon, kNameDragCount the count; drawn above the right of the cursor's slot (a phone run 2026-11-30).
+constexpr uint32_t kLayDragItem = 3437266175u;
+// Photo mode's round buttons: kNameButton [item] instances, five: Y (frame), X (selfie), A (the shutter), left to right, each with a glyph
+// pane, and two small ones beside Y and X with none. The glyph panes all have one name (kHeadKeyGlyphWide; the game sets each
+// one's sprite), so the button is the instance's place (a phone run 2026-11-30); the drawn disc is kNamePhotoDisc (Y, X) or kNamePhotoShutterDisc (A).
+// The zoom bar's ZL / ZR glyphs are panes of another layout, named alike.
+constexpr uint32_t kLayPhotoButtons = 1366979507u;
+// The key guide action of the world's put-away prompt (B), shown while an item is in hand.
+constexpr uint16_t kActionPutAway = 26;
+// The bag's drop prompt (+): drops the selected stack at the player's feet, no picker or confirm (a desktop test 2026-12-01). The storage
+// box's prompt sets have none (a phone shot 2026-12-01).
+constexpr uint16_t kActionDrop = 136;
+// The world's interaction cross (the A / Y / X bubble beside a resident, Leave at the house exit; key guide cross 0x83): layout 291948134,
+// kNameFrame its body (the large key and the three faint ones), kHeadCrossBackdrop + <set> its backdrop under the key and
+// the text. Only the shown set's panes are drawn (a probe run 2026-11-27).
+constexpr uint32_t kLayBubbleCross = 291948134u;
+constexpr uint32_t kLayMoveHud = 1387503661u;    // the world HUD's move wheel, bottom right: kNameMoveCentre = its centre (ZR, use the move)
+// Pane names the touch map matches, hashed FNV-1a 32 (ui/pkp_menu_picture.h): kName* the whole name, kStem* the name without its
+// trailing number (the number is the part's), kHead* its first `len` bytes (pane dumps and probe runs 2026-11-27 .. 2026-12-01).
+struct NameHead { uint32_t hash; size_t len; };
+constexpr uint32_t kNameFrame = 32807288u;           // a part's frame (its root): as wide as the longest text the part may hold
+constexpr uint32_t kNameButton = 155426747u;         // a part's button pane (a PC item list row; the photo buttons' instances)
+constexpr uint32_t kNameMoveCentre = 3510864501u;    // the move wheel's centre (kLayMoveHud)
+constexpr uint32_t kNamePcTopRow = 2569326287u, kNamePcBottomRow = 2384772478u;   // the PC's buttons, per row part
+constexpr uint32_t kNameShopCard = 859770681u;       // a Shop card (kLayShopCard)
+constexpr uint32_t kNameSettingsRow = 4286629693u;   // a Settings row's frame (kLaySettingsRow)
+constexpr uint32_t kNameValueCursor = 2748116859u;   // the marker on a Settings value strip's current value (kLaySettingsValues)
+constexpr uint32_t kNameGaugeBar = 2718253064u, kNameGaugeKnob = 1981676328u;   // a Settings slider's bar and knob
+constexpr uint32_t kNameDexPageL = 3235539828u, kNameDexPageR = 2614182138u;   // a Pokedex entry page's own L / R
+constexpr uint32_t kNameHeaderL = 2914723992u, kNameHeaderR = 3149610658u;     // the L / R header's page buttons
+constexpr uint32_t kNameKeyGuidePill0 = 2964010325u; // a key guide part's pill, instance 0 (a prompt's backdrop, never an entry)
+constexpr uint32_t kNameDragIcon = 831974634u, kNameDragCount = 887662785u;   // the carried stack's icon and count text (kLayDragItem)
+constexpr uint32_t kNamePhotoDisc = 3386197382u, kNamePhotoShutterDisc = 364106635u;   // a photo button's drawn disc (Y, X; the shutter A)
+constexpr uint32_t kStemItemSlot = 923379525u;       // an item slot: bag grid, storage box grid, handy bag row, HUD pouch
+constexpr uint32_t kStemMainMenuNode = 2111442524u;  // a main menu icon (kLayMainMenu), N = the node
+constexpr uint32_t kStemChoicePart = 1626259655u;    // a choice part (kLayChoices), N = 0..5 (kChoiceParts)
+constexpr uint32_t kStemRequestCard = 544788199u;    // a Requests card (kLayRequests), N = selector 0's index
+constexpr uint32_t kStemDlcTile = 245124790u, kStemDlcButton = 4196290977u;   // DLC: a tile (selector 0 N), a button (selector 1 N + 1)
+constexpr uint32_t kStemHabitatCard = 1847529947u, kStemTip = 37125696u;      // a Habitat Dex cell, a Tips topic (numbered k)
+constexpr uint32_t kStemDexPageTab = 479005959u;     // a Pokedex entry page's tab hit area (kLayDexPageTabs), k = the tab
+constexpr uint32_t kStemSettingsValue = 188509788u;  // a Settings value strip's value k, left to right (kLaySettingsValues)
+constexpr NameHead kHeadGroup = {3241650433u, 5};          // a grouping pane (no drawn entry of its own)
+constexpr NameHead kHeadRoundButton = {1620731481u, 15};   // a habitat's round Pokemon button (kLayRoundButton)
+constexpr NameHead kHeadChallengeCard = {155605183u, 19};  // a challenge card (kLayChallengeCard)
+constexpr NameHead kHeadBagPage = {524510031u, 18};        // the bag's own L / R page buttons (left half L, right half R)
+constexpr NameHead kHeadBoxPage = {3569542384u, 27}, kHeadBoxPageInner = {2954084914u, 24};   // a big box's own L / R (kLayBoxGrid)
+constexpr NameHead kHeadKeyGuidePill = {2350543010u, 21};  // a key guide part's pill, drawn kPillMargin inside its pane
+constexpr NameHead kHeadKeyGlyph = {3013365931u, 9}, kHeadKeyGlyphWide = {2280016886u, 11};   // a button glyph (two part families)
+constexpr NameHead kHeadKey = {3561374648u, 8};            // any key pane of a key guide part
+constexpr NameHead kHeadCrossBackdrop = {1755638872u, 32}; // the interaction cross's backdrop under the key and the text (+ its set)
+constexpr NameHead kHeadInputButton = {2406722854u, 15};   // a push button part's button (kLayInputButton)
+constexpr NameHead kHeadBuyButton = {2896524413u, 14};     // the Shop item detail's button (kLayShopBuyButton)
+constexpr NameHead kHeadChoiceWindow = {893618954u, 16};   // a choice box's window, one per count 2..6 (kLayChoices)
+constexpr NameHead kHeadTalkArrow = {2442164028u, 14};     // the talk window's advance arrow
+// ---- the world's prompt list held shown (ui/pkp_touch_guide.cpp) ----
+// The bottom-left prompt list (Bag, Menu, ...) is the UI object of class kClassPromptList in the kUiOwner list: entry -> holder ->
+// {widget** data, u64 count}, data[player]; vtable main+kPromptListVtable. i32 +kWidgetShown its state: 1 showing (in-animation),
+// 2 shown, 3 hiding (out-animation), 4 hidden (main+0xeaeea0), 0 before its first show. Its frame update (main+0xf62efc) hides it
+// while kHudAllows(player) is false or the player's state lacks the "guide may show" bit (walking, acting), and while its timer f32
+// +kPromptListTimer (seconds, reloaded from data, about 4.2, while that holds) runs down after; then it calls kWidgetShow(widget)
+// (it asks the widget's vtable slot 0x30 first; plays the in-animation +0x20, or with none jumps to 2). kWidgetPlayer(widget +
+// kWidgetPlayerArg) -> the player index the update passes to kHudAllows (true while class 0x8c's widget is up and active).
+constexpr uint16_t kClassPromptList = 0x73;
+constexpr uint64_t kPromptListVtable = 0x3338368, kPromptListTimer = 0xa4;
+constexpr uint64_t kWidgetShow = 0xe75028, kHudAllows = 0xab7448, kWidgetPlayer = 0xa6fd58, kWidgetPlayerArg = 0x30;
+
 // ---- gimmick ownership, the tester log (pkp_coop_owner.cpp) ----
 constexpr uint64_t kPlacedObjects = 0x35616f0;      // [main+]: the placed-object manager (its map at +0x46d0)
 constexpr uint64_t kPlacedObjectAt = 0x753200;      // (manager, x, y, z) -> the placed object at the cell, 0 when none

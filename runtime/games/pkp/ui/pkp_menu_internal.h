@@ -6,6 +6,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <deque>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -14,6 +17,7 @@
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 #include "play_game.h"
+#include "ui/pkp_menu_picture.h"
 
 namespace nxrt::games::pkp::menu_detail {
 
@@ -44,34 +48,13 @@ using layout::kPaneNameLen;
 using layout::kPaneParent;
 using layout::kPaneWorld;
 constexpr size_t kPaneTag = 184, kPaneSize = 240, kPaneFlags = 260, kPaneAnchor = 268, kPaneIndex = 270, kPaneAlpha = 275;
-constexpr float kCanvasW = 1920.f, kCanvasH = 1080.f;
+using menu_picture::kCanvasH;
+using menu_picture::kCanvasW;
 constexpr size_t kMaxLayouts = 256, kMaxPanes = 4096;
 
-struct Pane {
-    uint64_t ptr = 0;
-    uint32_t lay_id = 0, lay_sub = 0;
-    int lay = -1;                      // index into the frame's layouts
-    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // canvas pixels, y down
-    float z = 0;
-    uint8_t alpha = 0;
-    uint32_t flags = 0;
-    bool item = false, cursor = false, slider = false;
-    char name[48] = {};
-    float cx() const { return (x0 + x1) * 0.5f; }
-    float cy() const { return (y0 + y1) * 0.5f; }
-    float area() const { return (x1 - x0) * (y1 - y0); }
-    bool contains(float x, float y) const { return x >= x0 && x <= x1 && y >= y0 && y <= y1; }
-    float dist(float x, float y) const {
-        const float dx = std::max({x0 - x, 0.f, x - x1}), dy = std::max({y0 - y, 0.f, y - y1});
-        return std::sqrt(dx * dx + dy * dy);
-    }
-};
-
-struct Layout {
-    uint64_t ptr = 0;
-    uint32_t id = 0, sub = 0;
-    int panes = 0, visible = 0;
-};
+using menu_picture::Layout;
+using menu_picture::Pane;
+using menu_picture::same_list;
 
 struct State {
     uint64_t base = mem::kMainBase;
@@ -93,6 +76,8 @@ struct State {
     // in-game menus (menu_in_game): a layout with the game's cursor on an entry while the game is in play
     bool ig_enabled = false;
     bool ig_up = false;                // the in-game menu is up (debounced)
+    bool ig_left = false;              // play was left (in_game false): the next poll waits ig_hold_until first
+    uint32_t ig_hold_until = 0;        // g_frame before which a closed in-game menu is not polled (one "lately" window after play returns)
     int ig_tick = 0, ig_hits = 0, ig_miss = 0;
     bool frame_scanned = false;        // menu_frame scanned this frame (the next poll reuses its result)
     bool frame_present = false;
@@ -113,6 +98,27 @@ struct State {
     char hover_name[48] = {}, focus_name[48] = {};
     // page readability cache (one VirtualQuery per page and scan)
     std::unordered_map<uint64_t, bool> pages;
+    // The kept picture (pkp_menu_picture.h; keep_picture, after each touch_scan). screen_epoch counts screen_changed calls (any
+    // thread); kept_epoch is the epoch the kept picture was taken in.
+    bool keep = false;
+    menu_picture::Picture kept;
+    std::deque<std::pair<std::chrono::steady_clock::time_point, size_t>> scan_counts;   // the last 150 ms of scans
+    std::atomic<uint32_t> screen_epoch{0};
+    // g_frame when the top screen last changed (screen_changed, the game thread): a layout or pane last drawn before it is not drawn
+    // lately, so a scan's 100 ms never reaches back over a screen change (a tap just after the bag closed hit the dead bag's entries)
+    std::atomic<uint32_t> screen_frame{0};
+    uint64_t top_screen = 0;           // game_frame (the game thread): player 1's top screen, for the change test
+    int top_kind = -1;
+    std::chrono::steady_clock::time_point rate_at{};   // frame_tick: the loop rate's window (start, g_frame then)
+    uint32_t rate_frame = 0;
+    uint32_t kept_epoch = 0;
+    std::chrono::steady_clock::time_point scanned_at{};
+#if NXRT_TESTTOOLS
+    bool scan_paused = false;     // menu_picture::set_test_paused: touch_scan keeps no new picture
+#endif
+    // drawn_layouts(), written with the kept picture under kept_lays_m
+    std::mutex kept_lays_m;
+    std::shared_ptr<const std::vector<uint64_t>> kept_lays = std::make_shared<const std::vector<uint64_t>>();
 };
 
 State& st();
@@ -124,6 +130,7 @@ bool rect_from(const float* m, float m14, uint32_t size, uint8_t anchor, Pane* o
 bool log_ok(bool force = false);
 extern bool g_trace_pick;
 void scan();
+void touch_scan();   // main thread, once per play-mode frame (menu_frame), with keep on: a scan every 40 ms, then keep_picture
 void log_layouts();
 
 // ---- the layouts the game draws (pkp_menu_draw.cpp) ----
@@ -135,6 +142,9 @@ constexpr DrawSite kDrawSites[] = {
 extern std::atomic<uint32_t> g_frame;
 extern std::atomic<uint64_t> g_draw_calls;
 extern std::atomic<uint64_t> g_pane_table_full;
+constexpr uint32_t kDrawnFrames = 3;   // the floor of g_drawn_frames
+extern uint32_t g_drawn_frames;   // drawn_recent / pane_record: drawn within this many play-mode frames (the last 100 ms, frame_tick)
+void frame_tick();                // once per play-mode frame (menu_in_game): g_frame + 1, g_drawn_frames from the measured loop rate
 bool drawn_recent(uint64_t lay);
 bool draw_hooks_live();
 enum { kNoRecord = 0, kStale = 1, kFresh = 2 };

@@ -67,6 +67,9 @@ struct Preset {
     int fps_cap;         // [display] fps_limit (-1 = the display's refresh rate)
     gfx::ShadowQuality shadows;   // [display] shadow_quality
     extras::AaMode aa;            // [upscale] aa
+    // At most these shadows run on a card with 4 GB of video memory or less (play::small_video_memory, [display] vram_cap) while the
+    // preset is in force. The settings keep the preset's own value (the launcher writes the same rows); the live shadow scale is capped.
+    gfx::ShadowQuality small_vram_shadows = gfx::ShadowQuality::Extreme;
 };
 // switch2 = the console's picture; the PC presets raise the texture sharpness. The device presets (#122) also pick a render scale and a
 // frame limit for the machine (100 = 1920 x 1080). Upscalers stay off; fog ([pkp] fog_strength) and the view distance are the console's.
@@ -77,7 +80,8 @@ constexpr Preset kPresets[] = {
     {"steamdeck", 0.0, 4, true, 75, 40, gfx::ShadowQuality::Default, extras::AaMode::Off},    // 1440 x 810 for the 1280 x 800 screen; 40 fps. The preset does not set vsync: with vsync off (the default) the limiter runs at 40 on its own clock whatever the refresh rate. Only with vsync on does the cap snap ([display] fps_snap): 40 where the refresh is a multiple (80 Hz OLED / 40 Hz LCD in Steam's Performance menu), else the next divisor down (30 at 90 Hz and at 60 Hz)
     {"legion_go_s", 0.0, 8, true, 80, 60, gfx::ShadowQuality::Default, extras::AaMode::Off},  // 1536 x 864 for the 1920 x 1200 screen, 60 fps
     {"laptop", 0.0, 4, true, 75, 60, gfx::ShadowQuality::Default, extras::AaMode::Off},       // integrated / entry graphics: fewer pixels, 60 fps
-    {"desktop", -0.5, 16, true, 0, 60, gfx::ShadowQuality::VeryHigh, extras::AaMode::SmaaHigh},     // a dedicated GPU: the window's size (at least 1080p), 60 fps (the console's rate)
+    // a dedicated GPU: the window's size (at least 1080p), 60 fps (the console's rate); High shadows on a 4 GB card (3x maps run it out of memory)
+    {"desktop", -0.5, 16, true, 0, 60, gfx::ShadowQuality::VeryHigh, extras::AaMode::SmaaHigh, gfx::ShadowQuality::High},
 };
 
 const Preset* find_preset(const std::string& n) {
@@ -323,16 +327,36 @@ int lod_obj(::Ctx* c, int site, int reg) {
 int hook_lod_obj(::Ctx* c, uint64_t, void*) { return lod_obj(c, kSiteObj, 11); }
 int hook_lod_obj_b(::Ctx* c, uint64_t, void*) { return lod_obj(c, kSiteObjB, 0); }
 
-void apply() {
+// The preset in force ([pkp] quality_preset, else the settings' own) on a card with 4 GB or less: its live shadows at most
+// small_vram_shadows. Runs after play_display's tuning set the scale from the settings.
+void cap_small_vram(const play::Settings& set) {
+    const State& s = st();
+    const Preset* p = s.ini_preset ? s.ini_preset : find_preset(set.display.quality_preset);
+    if (!p) return;
+    const gfx::ShadowQuality q = s.ini_preset ? p->shadows : set.display.shadow_quality;
+    if (q <= p->small_vram_shadows || !play::small_video_memory(set.display)) return;
+    gfx::tuning().shadow_scale.store(gfx::shadow_scale_of(p->small_vram_shadows));
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        NXLOG_I(kTag, "quality: preset %s on a card with 4 GB of video memory or less: shadows run at %.0fx instead of %.0fx ([display] vram_cap = 0 "
+                "or another shadow quality turns it off)", p->name, static_cast<double>(gfx::shadow_scale_of(p->small_vram_shadows)),
+                static_cast<double>(gfx::shadow_scale_of(q)));
+    }
+}
+
+void apply(const play::Settings& set) {
     State& s = st();
-    if (!s.ini_preset) return;
-    // after play_display's sampler tuning (play.cpp: display_tuning runs before the game's settings_changed)
-    gfx::tuning().lod_bias.store(static_cast<float>(s.ini_preset->lod_bias));
-    gfx::tuning().anisotropy.store(s.ini_preset->anisotropy);
-    gfx::tuning().shadow_scale.store(gfx::shadow_scale_of(s.ini_preset->shadows));
-    extras::Settings x = extras::settings();   // the live anti-aliasing: the settings file keeps what the page set, the preset in the ini wins
-    x.upscale.aa = s.ini_preset->aa;
-    extras::set_settings(x);
+    if (s.ini_preset) {
+        // after play_display's sampler tuning (play.cpp: display_tuning runs before the game's settings_changed)
+        gfx::tuning().lod_bias.store(static_cast<float>(s.ini_preset->lod_bias));
+        gfx::tuning().anisotropy.store(s.ini_preset->anisotropy);
+        gfx::tuning().shadow_scale.store(gfx::shadow_scale_of(s.ini_preset->shadows));
+        extras::Settings x = extras::settings();   // the live anti-aliasing: the settings file keeps what the page set, the preset in the ini wins
+        x.upscale.aa = s.ini_preset->aa;
+        extras::set_settings(x);
+    }
+    cap_small_vram(set);
 }
 
 }  // namespace
@@ -366,7 +390,7 @@ void install(const FeatureInstall& in) {
         s.ini_preset = find_preset(n);
         if (!s.ini_preset) NXLOG_W(kTag, "quality: [pkp] quality_preset '%s' is not switch2, high, ultra, steamdeck, legion_go_s, laptop or desktop: ignored", n.c_str());
     }
-    apply();
+    apply(set);
     {
         const double fog = settings::get_double(settings::Key::FogStrength);
         gfx::Tuning& t = gfx::tuning();
@@ -407,7 +431,7 @@ void install(const FeatureInstall& in) {
 
 void remove() { st().installed = false; }   // the registry has removed the hooks
 
-void settings_changed(const play::Settings&) { apply(); }
+void settings_changed(const play::Settings& s) { apply(s); }
 
 // [pkp] scene_upscaler (a phone's Upscaler row, live): handed to the back end every frame (one relaxed store). Phones only: elsewhere
 // [gfx] scene_upscale stays in charge.

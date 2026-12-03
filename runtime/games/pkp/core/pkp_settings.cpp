@@ -19,7 +19,8 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-std::atomic<uint64_t> g_misread{0};   // one bit per key used through the wrong getter or setter, logged once
+std::atomic<uint64_t> g_misread{0};      // one bit per key used through the wrong getter or setter, logged once
+std::atomic<uint32_t> g_generation{0};   // generation(): every set_* that put a value in force
 
 bool typed(const Spec& sp, Type t) {
     if (sp.type == t) return true;
@@ -53,6 +54,7 @@ bool store(const Spec& sp, const std::string& text) {
         return false;
     }
     config_set(kSection, sp.name, text.c_str());
+    g_generation.fetch_add(1, std::memory_order_relaxed);   // in force now, saved or not
     const char* ini = game::info().game_ini;
     if (!*ini) err = "the game names no ini file";
     else if (ini_file_set_value(ini, kSection, sp.name, text, &err)) return true;
@@ -91,6 +93,8 @@ std::string get_str(Key k) {
 }
 
 bool is_set(Key k) { return config_has(kSection, spec(k).name); }
+
+uint32_t generation() { return g_generation.load(std::memory_order_relaxed); }
 
 bool set_bool(Key k, bool v) {
     const Spec& sp = spec(k);

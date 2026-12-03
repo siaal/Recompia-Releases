@@ -3,6 +3,9 @@ package org.recompia.pkp.overlay
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.recompia.pkp.Paths
+import org.recompia.pkp.ui.Ini
+import org.recompia.pkp.ui.SettingsModel
 
 /**
  * The overlay's settings, in the SharedPreferences file [FILE] (the app's Settings page writes them, the in-game menu writes
@@ -18,7 +21,7 @@ object OverlayPrefs {
     const val HAPTICS = "overlay_haptics"        // boolean, default true
     const val AUTOHIDE = "overlay_autohide"      // boolean, default true: hide while a physical gamepad is connected
     const val CAMERA_DRAG = "overlay_camera_drag"                  // boolean, default true: drag on free screen space turns the camera
-    const val CAMERA_SENSITIVITY = "overlay_camera_sensitivity"    // int 10..900 (percent), default 200 (players found 100 too slow)
+    const val CAMERA_SENSITIVITY = "overlay_camera_sensitivity"    // int 10..300 (percent), default 200 (players found 100 too slow)
     const val CAMERA_INVERT_Y = "overlay_camera_invert_y"          // boolean, default false
     const val CAMERA_INVERT_X = "overlay_camera_invert_x"          // boolean, default false
     const val LAYOUT_FILE = "overlay_layout"
@@ -37,13 +40,26 @@ object OverlayPrefs {
     fun haptics(p: SharedPreferences) = p.getBoolean(HAPTICS, true)
     fun autohide(p: SharedPreferences) = p.getBoolean(AUTOHIDE, true)
     fun cameraDrag(p: SharedPreferences) = p.getBoolean(CAMERA_DRAG, true)
-    const val CAMERA_SENSITIVITY_MAX = 900
+    const val CAMERA_SENSITIVITY_MAX = 300
     fun cameraSensitivity(p: SharedPreferences) = p.getInt(CAMERA_SENSITIVITY, 200).coerceIn(10, CAMERA_SENSITIVITY_MAX)
     fun cameraInvertY(p: SharedPreferences) = p.getBoolean(CAMERA_INVERT_Y, false)
     fun cameraInvertX(p: SharedPreferences) = p.getBoolean(CAMERA_INVERT_X, false)
 
+    /**
+     * Copies pkp.ini's `[pkp] touch_camera_speed / touch_camera_invert_x / _y` (the game's own Settings rows write them) into
+     * [CAMERA_SENSITIVITY] / [CAMERA_INVERT_X] / [CAMERA_INVERT_Y]: the ini wins, a missing key keeps the pref.
+     */
+    fun syncCameraFromIni(p: SharedPreferences) {
+        val ini = Ini.load(Paths.pkpIni)
+        val e = p.edit()
+        ini.get("pkp", "touch_camera_speed")?.trim()?.toIntOrNull()?.let { e.putInt(CAMERA_SENSITIVITY, it.coerceIn(10, CAMERA_SENSITIVITY_MAX)) }
+        ini.get("pkp", "touch_camera_invert_x")?.let { e.putBoolean(CAMERA_INVERT_X, SettingsModel.truthy(it)) }
+        ini.get("pkp", "touch_camera_invert_y")?.let { e.putBoolean(CAMERA_INVERT_Y, SettingsModel.truthy(it)) }
+        e.apply()
+    }
+
     /** The layout's controls: the saved ones ("id:x,y,scale;..."), every other control at its default. */
-    fun loadLayout(p: SharedPreferences, layout: OverlayLayout, default: (OverlayControl) -> Pair<Double, Double>): List<OverlayControlData> {
+    fun loadLayout(p: SharedPreferences, layout: OverlayLayout, default: (OverlayControl) -> OverlayControlData): List<OverlayControlData> {
         val saved = HashMap<OverlayControl, OverlayControlData>()
         p.getString(layout.prefKey, null)?.split(';')?.forEach { entry ->
             val (id, values) = entry.split(':').takeIf { it.size == 2 } ?: return@forEach
@@ -52,13 +68,15 @@ object OverlayPrefs {
             if (v.size == 3) saved[c] = OverlayControlData(c, v[0].coerceIn(0.0, 1.0), v[1].coerceIn(0.0, 1.0), v[2].toFloat().coerceIn(0.5f, 2f))
         }
         return OverlayControl.entries.map { c ->
-            saved[c] ?: default(c).let { (x, y) -> OverlayControlData(c, x, y, 1f) }
+            saved[c] ?: default(c)
         }
     }
 
-    fun saveLayout(p: SharedPreferences, layout: OverlayLayout, controls: List<OverlayControlData>) {
-        val s = controls.joinToString(";") { "${it.control.id}:%.4f,%.4f,%.2f".format(java.util.Locale.ROOT, it.x, it.y, it.individualScale) }
-        p.edit().putString(layout.prefKey, s).apply()
+    /** Saves one control the player moved or scaled; the other saved controls stay, unsaved ones keep following their default. */
+    fun saveControl(p: SharedPreferences, layout: OverlayLayout, d: OverlayControlData) {
+        val kept = p.getString(layout.prefKey, null)?.split(';')?.filter { it.isNotEmpty() && it.substringBefore(':') != d.control.id }.orEmpty()
+        val entry = "${d.control.id}:%.4f,%.4f,%.2f".format(java.util.Locale.ROOT, d.x, d.y, d.individualScale)
+        p.edit().putString(layout.prefKey, (kept + entry).joinToString(";")).apply()
     }
 
     fun resetLayout(p: SharedPreferences, layout: OverlayLayout) {

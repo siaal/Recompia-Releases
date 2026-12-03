@@ -8,7 +8,13 @@
 // B00/ (the game's backup copy of it) and S00/:
 //   G00/STGDATnn.BIN  one per stage: the island's world (buildings, placed objects, the stage characters, storage boxes, photo slots).
 //                     Its m_player (data 0x10..0x3f, the save owner's position) is per player but cannot be split from the file.
-//   G00/SCSHDAT.BIN   the photos the STGDAT photo slots point into: travels with the STGDAT.
+//                     A photo put up on the island is copied into it (0x11007bc -> 0x610d14: a 1/3 size image, at most 0x6400
+//                     bytes, into one of 40 stage photo slots at m_saveStage R+0x1232b40), so the world needs no other file.
+//   G00/SCSHDAT.BIN   NOT the group's: the player's photo album (save root R+0x1718bb0): 187 photos of 0x3e800 bytes each and
+//                     their records at R+0x1719770 (0x28 each: the image, the date, the item and its variant / colours, the kind
+//                     bits +0x21). The 3D printer's references are the album's kind 1 (20 of them, 0x10ff380 builds the list from
+//                     the records alone), so a copy of the host's album gave every member the host's references and dropped the
+//                     member's own. It stays each player's own, like CMNDAT (album_name).
 //   G00/CMNDAT.BIN    NOT the group's: it holds the story and the residents' relations, but in the same file the player's look
 //                     (m_CharacterCreate), name, Life Coins (layout::kSaveMoney), challenge claims, the Ordered Items / Gifts boxes
 //                     and the bags. A member's take-out must reach disk in it (build/takeout.md). It stays each player's own; its story
@@ -27,7 +33,7 @@
 
 namespace nxrt::games::pkp::coop::saveset {
 
-constexpr size_t kMaxFiles = 128;                       // world files in one copy (stages + the photos + the group file); the
+constexpr size_t kMaxFiles = 128;                       // world files in one copy (the stages + the group file); the
                                                         // copy's messages count them in a u8 (census C-101: 32 left big worlds
                                                         // with no copy at all)
 constexpr size_t kMaxName = 40;                         // "G00/STGDAT01.BIN" is 16
@@ -62,9 +68,13 @@ struct Snapshot {
     int64_t newest = 0;   // the newest file time (unix seconds)
 };
 
-// rel ('/' separated, relative to the account folder) is a world file: "G00/" (or "B00/" with backup_too) then "STGDATnn.BIN" or
-// "SCSHDAT.BIN", any case.
+// rel ('/' separated, relative to the account folder) is a world file: "G00/" (or "B00/" with backup_too) then "STGDATnn.BIN",
+// any case.
 bool world_name(std::string_view rel, bool backup_too);
+// rel is the player's own photo album: "G00/" (or "B00/" with backup_too) then "SCSHDAT.BIN", any case. Never a world file.
+bool album_name(std::string_view rel, bool backup_too);
+// The album in G00/ as it is on disk; false when there is none.
+bool album(Seen* out);
 // The group-state file's name in a copy's file list, and its place: <save dir>/group.bin (a received one: incoming/group.bin).
 constexpr const char* kGroupFile = "group.bin";
 std::filesystem::path group_path();

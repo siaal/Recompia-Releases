@@ -189,10 +189,8 @@ std::string settings_path() {
 // (a 4 GB laptop card on a 4K screen runs out of memory at 3840x2160). Only an unset size: render_width / render_height or a
 // render_scale in the settings win, and [display] vram_cap = 0 turns it off. NXRT_VK_VRAM_MB pretends another amount (tests). The window
 // size is lowered here, keeping its shape, so every path of the game's render setup sees the capped size.
-static void cap_default_size(const DisplaySettings& d, gfx::Device* dev, int* ww, int* wh) {
-    if (!d.vram_cap) return;
-    if (d.render_width > 0 && d.render_height > 0) return;
-    if (d.render_scale > 0) return;
+// The device's video memory (its largest device-local heap; NXRT_VK_VRAM_MB pretends another amount), 0 when unknown.
+static uint64_t video_memory_bytes(gfx::Device* dev) {
     uint64_t vram = 0;
     const char* e = std::getenv("NXRT_VK_VRAM_MB");
     if (e && *e) {
@@ -203,7 +201,20 @@ static void cap_default_size(const DisplaySettings& d, gfx::Device* dev, int* ww
         for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
             if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max<uint64_t>(vram, mp.memoryHeaps[i].size);
     }
-    if (vram == 0 || vram > (4608ull << 20)) return;   // unknown, or more than 4 GB (a 4 GB card reports about 4096 MB)
+    return vram;
+}
+
+// 4 GB or less (a 4 GB card reports about 4096 MB); unknown is not small
+static bool is_small(uint64_t vram) { return vram != 0 && vram <= (4608ull << 20); }
+
+bool small_video_memory(const DisplaySettings& d) { return d.vram_cap && is_small(video_memory_bytes(g().device)); }
+
+static void cap_default_size(const DisplaySettings& d, gfx::Device* dev, int* ww, int* wh) {
+    if (!d.vram_cap) return;
+    if (d.render_width > 0 && d.render_height > 0) return;
+    if (d.render_scale > 0) return;
+    const uint64_t vram = video_memory_bytes(dev);
+    if (!is_small(vram)) return;
     const int w0 = *ww, h0 = *wh;
     if (h0 > 1440 || w0 > 2560) {
         const double f = std::min(1440.0 / std::max(h0, 1), 2560.0 / std::max(w0, 1));
@@ -224,6 +235,10 @@ bool start(const StartOptions& opt) {
     apply_frame_cap(st.settings);                      // the display's refresh rate is known now (vsync cap)
     kernel::sched_set_process_priority(st.window);     // a person is playing: keep the frame out of the background load
     st.pump_thread = std::this_thread::get_id();
+    // Headless runs with the scripted fingers (test tooling): SDL's events and pads with no window, so a virtual pad (play_vpad.h)
+    // connects as in a window (update_hook pumps an initialised platform)
+    if (!st.window && tt::fingers_on()) platform::init();
+    st.touch_known = platform::direct_touch_present() || tt::fingers_on();   // the scripted fingers stand for a touch screen
     st.engine = std::make_unique<Engine>(st.settings);
     st.engine->set_context(Ctx::Menu, now_ns());
     st.source_owner = std::make_unique<PlaySource>(st.engine.get());

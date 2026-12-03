@@ -22,6 +22,28 @@
 
 namespace nxrt::play {
 
+// A finger on the touch screen, for a game's own touch gestures (GameHost::fingers).
+struct Finger {
+    uint64_t id = 0;             // unique while the finger is down
+    float u = 0, v = 0;          // on the game's picture, 0..1 (v down); past that range beside the picture
+    float down_u = 0, down_v = 0;  // where it landed (a finger that moved before the first call reports both: at 20 fps a swipe
+                                   // from the screen's edge was first seen 0.016 further in)
+    float aspect = 16.f / 9.f;   // the picture's width / height on screen (a distance in u times this is in picture heights)
+    uint64_t down_ns = 0;        // when it landed (the clock of GamePlay::frame's caller, FrameLimiter::now_ns)
+    uint64_t up_ns = 0;          // when it lifted (same clock); 0 while down and for a canceled finger
+    bool down = true;            // false: it lifted or was canceled since the last call (reported once, at its last place)
+    // With down false: it did not lift, it was released for it (a focus loss, the F1 menu or a prompt opened, the system canceled the
+    // touch). Never a tap: the finger may still be on the glass, and how long it was down is not known.
+    bool canceled = false;
+};
+
+// The input devices play mode sees (GameHost::input_devices).
+struct InputDevices {
+    uint32_t epoch = 0;   // moves at every pad added or removed and once when `touch` turns true: a change since the last look
+    uint8_t pads = 0;     // the open pads this window plays (virtual or physical, as the pad polling reads them)
+    bool touch = false;   // a touch screen is known: the platform lists one, or a finger landed (latched)
+};
+
 // What play mode offers the game module. Main thread (the thread the game's frame update and input hooks run on) unless noted.
 class GameHost {
 public:
@@ -48,6 +70,19 @@ public:
     virtual bool capture_result(InputId*) { return false; }
     virtual void cancel_capture() {}
     virtual bool reserved_key(const InputId&) const { return false; }   // the settings page's own key (F1): never a binding
+    // Touch gestures of the game's own. fingers: every finger down now, and once each finger lifted since the last call; returns how many
+    // (none while the F1 menu or a prompt holds the input; fingers are collected only from the first call on). touch_output: what the
+    // gestures press until the next call, like a pad held by the fingers: the sticks (-1..1, + = right and up) and one bit per held
+    // action (1 << Act). pulse: one short press of an action.
+    virtual size_t fingers(Finger*, size_t) { return 0; }
+    virtual void touch_output(float, float, float, float, uint64_t) {}
+    virtual void pulse(Act) {}
+    // A short vibration of the device (touch feedback): 1 light, 2 firmer. Does nothing where there is no vibrator; never blocks.
+    virtual void haptic(int) {}
+    virtual InputDevices input_devices() const { return {}; }
+    // A message to the app that hosts the runtime (any thread; does not wait). Android: command 0x8100 + what with the value, to the
+    // activity's UI thread; elsewhere only the log line.
+    virtual void app_message(uint32_t, int32_t) {}
 };
 
 // The game's answer at one frame boundary.
@@ -92,6 +127,9 @@ struct GamePlay {
     // Once per frame before the context is decided: true while one of the game's menus is up although the game is in play (it keeps calling
     // its input function under an in-game menu). Play mode then treats the frame as a menu: menu context, the pointer, no mouse capture or look.
     bool (*menu_in_game)(bool in_game) = nullptr;
+    // The system's back (Android's back gesture or button, which SDL reports as the AC Back key), at its press: the button it stands
+    // for now (one press of it, and the key goes no further), or Act::None: the key is an ordinary key, as without a game answer.
+    Act (*system_back)() = nullptr;
     void (*status)(GameStatus* out) = nullptr;
     // The game's part of the [play] log_status line, appended after the base fields.
     void (*status_text)(char* buf, size_t n) = nullptr;

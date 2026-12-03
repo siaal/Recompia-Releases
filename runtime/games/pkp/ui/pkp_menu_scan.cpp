@@ -2,6 +2,7 @@
 // Game layer, the mouse in the game's menus: the scan of the layouts the UI manager's pools hold and their visible panes (split out of
 // pkp_menu.cpp).
 #include "ui/pkp_menu_internal.h"
+#include "input/pkp_play.h"
 
 #include <algorithm>
 #include <atomic>
@@ -76,15 +77,19 @@ void classify(Pane& p, const char* tag) {
 // One pane's rectangle on the canvas (the anchor rule of DoPaneHitTest's box, 0x2645000): the pane's origin is its left / centre / right
 // edge by the anchor's high nibble (0 / 1 / 2) and its top / middle / bottom by the low nibble; x and y axes from the world matrix.
 // The rectangle from the world matrix's X axis (m0, m1), Y axis (m4, m5) and translation (m12, m13), the size and the anchor: the corners the
-// pane draws build (0x7101f53010: the same anchor offsets, then the matrix, then the UI camera).
+// pane draws build (0x7101f53010: the same anchor offsets, then the matrix, then the UI camera). The matrix holds the game's layout
+// scale (play_ui_layout_scale: 0.896 on a 21:9 phone screen), so offsets from the centre are divided by it: the rectangle is in
+// authored canvas pixels, the space every reader maps fingers and the overlay into (menu_picture::to_canvas / from_canvas). Without it
+// a 21:9 cover screen read every pane pulled toward the centre (HUD pouch slot 0 at 472,822..587,937 for 416,855..544,983).
 bool rect_from(const float* m, float m14, uint32_t size, uint8_t anchor, Pane* out) {
     const float w = static_cast<float>(size & 0xffff), h = static_cast<float>(size >> 16);
     if (w <= 0.f || h <= 0.f) return false;
     const int ah = anchor >> 4, av = anchor & 0xf;
     const float ox = ah == 0 ? w * 0.5f : (ah == 2 ? -w * 0.5f : 0.f);
     const float oy = av == 0 ? -h * 0.5f : (av == 2 ? h * 0.5f : 0.f);
-    const float cx = m[12] + m[0] * ox + m[4] * oy, cy = m[13] + m[1] * ox + m[5] * oy;
-    const float hx = (std::fabs(m[0]) * w + std::fabs(m[4]) * h) * 0.5f, hy = (std::fabs(m[1]) * w + std::fabs(m[5]) * h) * 0.5f;
+    const float k = 1.f / play_ui_layout_scale();
+    const float cx = (m[12] + m[0] * ox + m[4] * oy) * k, cy = (m[13] + m[1] * ox + m[5] * oy) * k;
+    const float hx = (std::fabs(m[0]) * w + std::fabs(m[4]) * h) * 0.5f * k, hy = (std::fabs(m[1]) * w + std::fabs(m[5]) * h) * 0.5f * k;
     out->x0 = kCanvasW * 0.5f + cx - hx;
     out->x1 = kCanvasW * 0.5f + cx + hx;
     out->y0 = kCanvasH * 0.5f - cy - hy;
@@ -225,6 +230,48 @@ bool pool_entries(uint64_t mgr, uint64_t pool, const char* name, uint64_t* data,
     return true;
 }
 
+// touch_scan's scan becomes the kept picture when it is complete (pkp_menu_picture.h). The menu pointer's own scans do not count.
+void keep_picture() {
+    State& s = st();
+    constexpr auto kWindow = std::chrono::milliseconds(150);
+    const auto now = std::chrono::steady_clock::now();
+    const uint32_t epoch = s.screen_epoch.load(std::memory_order_acquire);
+    if (s.panes.empty()) return;   // no UI drawn lately: not a picture
+    if (epoch != s.kept_epoch) s.scan_counts.clear();
+    while (!s.scan_counts.empty() && now - s.scan_counts.front().first > kWindow) s.scan_counts.pop_front();
+    s.scan_counts.emplace_back(now, s.panes.size());
+    size_t most = 0;
+    for (const auto& c : s.scan_counts) most = std::max(most, c.second);
+    if (s.panes.size() * 5 < most * 4) return;
+    s.kept.panes = s.panes;
+    s.kept.layouts = s.layouts;
+    s.kept.at = now;
+    s.kept_epoch = epoch;
+    auto lays = std::make_shared<std::vector<uint64_t>>();
+    for (const Pane& p : s.kept.panes)
+        if (p.lay >= 0 && static_cast<size_t>(p.lay) < s.kept.layouts.size()) lays->push_back(s.kept.layouts[static_cast<size_t>(p.lay)].ptr);
+    std::sort(lays->begin(), lays->end());
+    lays->erase(std::unique(lays->begin(), lays->end()), lays->end());
+    std::lock_guard<std::mutex> lock(s.kept_lays_m);
+    s.kept_lays = std::move(lays);
+}
+
+// Every 40 ms (about 25 scans a second, every frame at 24 fps), whether or not the menu pointer scans too. "Drawn lately" is the last
+// 100 ms of play-mode frames (frame_tick), as for the pointer's scans.
+void touch_scan() {
+    State& s = st();
+    constexpr auto kTouchScanMs = std::chrono::milliseconds(40);
+    const auto now = std::chrono::steady_clock::now();
+#if NXRT_TESTTOOLS
+    if (s.scan_paused) return;
+#endif
+    if (!s.keep || !s.installed || now - s.scanned_at < kTouchScanMs) return;
+    s.scanned_at = now;
+    s.pages.clear();
+    scan();
+    keep_picture();
+}
+
 // Walks every screen layout the UI manager's pools hold and collects the visible panes.
 void scan() {
     State& s = st();
@@ -361,3 +408,33 @@ void log_layouts() {
 }
 
 }  // namespace nxrt::games::pkp::menu_detail
+
+namespace nxrt::games::pkp::menu_picture {
+
+void keep(bool on) { menu_detail::st().keep = on; }
+
+void screen_changed() {
+    menu_detail::State& s = menu_detail::st();
+    s.screen_frame.store(menu_detail::g_frame.load(std::memory_order_relaxed), std::memory_order_release);
+    s.screen_epoch.fetch_add(1, std::memory_order_release);
+}
+
+const Picture& picture() { return menu_detail::st().kept; }
+
+int age_ms() {
+    const menu_detail::State& s = menu_detail::st();
+    if (s.kept_epoch != s.screen_epoch.load(std::memory_order_acquire) || s.kept.at == std::chrono::steady_clock::time_point{}) return -1;
+    return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - s.kept.at).count());
+}
+
+std::shared_ptr<const std::vector<uint64_t>> drawn_layouts() {
+    menu_detail::State& s = menu_detail::st();
+    std::lock_guard<std::mutex> lock(s.kept_lays_m);
+    return s.kept_lays;
+}
+
+#if NXRT_TESTTOOLS
+void set_test_paused(bool paused) { menu_detail::st().scan_paused = paused; }
+#endif
+
+}  // namespace nxrt::games::pkp::menu_picture

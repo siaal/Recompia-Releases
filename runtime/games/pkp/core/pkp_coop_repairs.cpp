@@ -185,6 +185,7 @@ void on_stage_data() {
 void tick(::Ctx* c, bool in_game) {
     State& s = st();
     if (!c) return;
+    purchases::repair::tick(c, in_game);   // the one-time shop rows (pkp_coop_purchase_repair.cpp): its own area-entry edge
     const uint8_t here = session::area_stage();
     const bool settled = session::area_settled(in_game);
     if (settled && !s.settled) {
@@ -204,8 +205,14 @@ void tick(::Ctx* c, bool in_game) {
 }
 
 // The session opened or closed: the next frame's settled area is a new edge, so the session-only repair (the den) runs too.
-void on_session_change() { st() = State{}; }
+void on_session_change() {
+    st() = State{};
+    purchases::repair::recheck();
+}
 
-void reset() { st() = State{}; }
+void reset() {
+    st() = State{};
+    purchases::repair::reset();
+}
 
 }  // namespace nxrt::games::pkp::coop::repairs

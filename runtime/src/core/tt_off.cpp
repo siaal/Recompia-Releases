@@ -13,5 +13,7 @@ void end_run(int, const char*, const std::string&) {}
 void set_screenshot_flush(void (*)()) {}
 void set_mouse_sink(MouseSinkFn) {}
 void set_key_sink(KeySinkFn) {}
+bool fingers_on() { return false; }
+size_t poll_fingers(FingerCmd*, size_t) { return 0; }
 
 }  // namespace nxrt::tt

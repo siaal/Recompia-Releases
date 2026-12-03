@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play mode: what the game module (GameHost) and the settings page (UiHost) get from play mode.
 #include "play_state.h"
+#include "../../os/os_app_message.h"
 
 namespace nxrt::play {
 using namespace detail;
@@ -75,6 +76,50 @@ public:
     bool capture_result(InputId* out) override { return capture_take(out); }
     void cancel_capture() override { capture_cancel(); }
     bool reserved_key(const InputId& id) const override { return key_reserved(id); }
+    size_t fingers(Finger* out, size_t max) override {
+        G& st = g();
+        st.fingers_wanted = true;   // from now on the events collect fingers (play_events.cpp)
+        if (st.overlay && st.overlay->blocks_game())
+            for (G::FingerRaw& f : st.fingers)
+                if (f.down) f.down = false, f.canceled = true;
+        const mm::Rect r = mm::picture_rect(frame_geometry());
+        if (!(r.w > 0 && r.h > 0)) return 0;
+        size_t n = 0;
+        // a lifted finger leaves the list only once it was reported; those past `max` wait for the next call
+        for (size_t i = 0; i < st.fingers.size() && n < max;) {
+            const G::FingerRaw& f = st.fingers[i];
+            Finger& o = out[n++];
+            o.id = f.id;
+            o.u = static_cast<float>((f.x - r.x) / r.w);
+            o.v = static_cast<float>((f.y - r.y) / r.h);
+            o.down_u = static_cast<float>((f.x0 - r.x) / r.w);
+            o.down_v = static_cast<float>((f.y0 - r.y) / r.h);
+            o.aspect = static_cast<float>(r.w / r.h);
+            o.down_ns = f.down_ns;
+            o.up_ns = f.up_ns;
+            o.down = f.down;
+            o.canceled = f.canceled;
+            if (f.down) ++i;
+            else st.fingers.erase(st.fingers.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        return n;
+    }
+    void touch_output(float lx, float ly, float rx, float ry, uint64_t held) override {
+        if (g().engine) g().engine->set_touch(lx, ly, rx, ry, held);
+    }
+    void pulse(Act a) override {
+        if (g().engine) g().engine->pulse(a, now_ns());
+    }
+    void haptic(int strength) override { platform::haptic(strength); }
+    InputDevices input_devices() const override {
+        G& st = g();
+        input::GamepadInfo infos[8];
+        return {st.device_epoch, static_cast<uint8_t>(own_pads(infos, 8)), st.touch_known};
+    }
+    void app_message(uint32_t what, int32_t value) override {
+        NXLOG_I(kTag, "app message 0x%x %d", static_cast<unsigned>(0x8100 + what), static_cast<int>(value));   // the command the app gets
+        os::app::message(static_cast<int>(0x8100 + what), value);
+    }
 };
 GameHostImpl g_game_host;
 

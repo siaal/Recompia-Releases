@@ -72,13 +72,10 @@ public:
 // The constexpr Row tables (pkp_options_rows.cpp): a row of play-mode Settings (Row::get / Row::set) or of a [pkp] key (Row::key).
 class StaticTab : public TabModel {
 public:
-    explicit StaticTab(RowList r, void (*on_open)() = nullptr) : rows_(r.rows), count_(r.count), on_open_(on_open) {
-        // rows with a shown() predicate that says no are left out (a copy of the others); a table without such rows is used in place
-        if (std::none_of(r.rows, r.rows + r.count, [](const Row& x) { return x.shown && !x.shown(); })) return;
-        for (int i = 0; i < r.count; ++i)
-            if (!r.rows[i].shown || r.rows[i].shown()) shown_.push_back(r.rows[i]);
-        rows_ = shown_.data();
-        count_ = static_cast<int>(shown_.size());
+    explicit StaticTab(RowList r, void (*on_open)() = nullptr)
+        : all_(r), filtered_(std::any_of(r.rows, r.rows + r.count, [](const Row& x) { return x.shown != nullptr; })), rows_(r.rows), count_(r.count),
+          on_open_(on_open) {
+        pick_rows();
     }
 
     int count() const override { return count_; }
@@ -95,6 +92,20 @@ public:
     void preview(int i, int pos) override;
 
 protected:
+    // Rows with a shown() predicate that says no are left out (a copy of the others). Asked when the tab is made and again at every
+    // open (a predicate may read what is known only once the game runs: a touch screen). A table with no shown() row is used in place
+    // and never touched here, so a subclass that sets its own row count (the Items tab) keeps it.
+    void pick_rows() {
+        if (!filtered_) return;
+        shown_.clear();
+        for (int i = 0; i < all_.count; ++i)
+            if (!all_.rows[i].shown || all_.rows[i].shown()) shown_.push_back(all_.rows[i]);
+        rows_ = shown_.data();
+        count_ = static_cast<int>(shown_.size());
+    }
+
+    RowList all_;
+    bool filtered_;   // a row of all_ has a shown() predicate
     const Row* rows_;
     int count_;
     void (*on_open_)();

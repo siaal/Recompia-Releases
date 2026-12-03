@@ -203,6 +203,8 @@ bool running(Record* out) {
     return true;
 }
 
+uint64_t running_record() { return st().running; }
+
 int on_record_queued(::Ctx* c) {
     if (!link::in_session() || !link::is_authority()) return 0;
     State& s = st();

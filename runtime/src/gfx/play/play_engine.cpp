@@ -220,6 +220,12 @@ void Engine::set_aux_sticks(float lx, float ly, float rx, float ry) {
     aux_[0] = lx; aux_[1] = ly; aux_[2] = rx; aux_[3] = ry;
 }
 
+void Engine::set_touch(float lx, float ly, float rx, float ry, uint64_t held) {
+    std::lock_guard<std::mutex> lk(mu_);
+    touch_[0] = lx; touch_[1] = ly; touch_[2] = rx; touch_[3] = ry;
+    touch_held_ = held;
+}
+
 void Engine::pulse(Act a, uint64_t now, int ms) {
     std::lock_guard<std::mutex> lk(mu_);
     const uint64_t p = static_cast<uint64_t>(ms > 0 ? ms : st_.timing.pulse_ms) * kMs;
@@ -252,7 +258,7 @@ EngineOut Engine::output(uint64_t now) {
     for (int b : cur_)
         if (binding_active(b, now)) on[static_cast<int>(st_.bindings[b].act)] = true;
     for (int a = 1; a < kActCount; ++a) {
-        if (on[a]) add(st_.out[a]);
+        if (on[a] || (touch_held_ >> a & 1)) add(st_.out[a]);
     }
     bool retired = false;
     for (auto it = sels_.begin(); it != sels_.end();) {
@@ -264,7 +270,7 @@ EngineOut Engine::output(uint64_t now) {
         if (!sels_.front().seen) sels_.front().seen_frame = frame_;
         sels_.front().seen = true;
     }
-    lx += aux_[0]; ly += aux_[1]; rx += aux_[2]; ry += aux_[3];
+    lx += aux_[0] + touch_[0]; ly += aux_[1] + touch_[1]; rx += aux_[2] + touch_[2]; ry += aux_[3] + touch_[3];
     clamp_stick(lx, ly);
     clamp_stick(rx, ry);
     o.lx = lx; o.ly = ly; o.rx = rx; o.ry = ry;

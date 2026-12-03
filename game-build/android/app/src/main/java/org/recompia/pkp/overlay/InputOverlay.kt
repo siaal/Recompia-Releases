@@ -55,11 +55,26 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
             invalidate()
         }
 
+    /** The runtime's touch mode (TouchOverlay.MODE_*); set from the runtime's messages. */
+    var touchMode = TouchOverlay.MODE_OFF
+        set(value) {
+            val old = field
+            if (old != value) {
+                freeFingers.cancelAll()
+                cameraDrag.release()
+            }
+            field = value
+            // The default layout differs between off and the touch modes.
+            if ((old == TouchOverlay.MODE_OFF) != (value == TouchOverlay.MODE_OFF)) refreshControls()
+            invalidate()
+        }
     var onMenu: (() -> Unit)? = null
 
     private val cameraDrag = CameraDrag(sink, { resources.displayMetrics.density }) {
         overlayJoysticks.any { it.joystick == OverlayStick.RIGHT && it.trackId != -1 }
     }
+
+    private val freeFingers = FreeFingers(::ownedByControl)
 
     private var inEditMode = false
     private var selected: OverlayControlData? = null
@@ -161,8 +176,10 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         }
         if (menu != null && (menu.trackId != -1 || isDown(event))) shouldUpdateView = handleMenu(menu, event) || shouldUpdateView
         // a finger on no control (and not on the menu button) drags the camera; a short tap there goes to the game instead
-        cameraDrag.onTouch(event, ::ownedByControl)
-        forwardTap(event)
+        if (touchMode == TouchOverlay.MODE_OFF) {
+            cameraDrag.onTouch(event, ::ownedByControl)
+            forwardTap(event)
+        } else freeFingers.onTouch(event, width, height)
 
         if (pressed) playHaptics()
         if (shouldUpdateView) invalidate()
@@ -268,6 +285,7 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         }
         menuButton?.setTracked(-1)
         cameraDrag.release()
+        freeFingers.cancelAll()
         invalidate()
     }
 
@@ -307,8 +325,8 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
                     dataOf(d)?.let {
                         it.x = ((b.exactCenterX() - safe.left) / max(1, safe.width())).toDouble().coerceIn(0.0, 1.0)
                         it.y = ((b.exactCenterY() - safe.top) / max(1, safe.height())).toDouble().coerceIn(0.0, 1.0)
+                        OverlayPrefs.saveControl(layoutPrefs, layout, it)
                     }
-                    OverlayPrefs.saveLayout(layoutPrefs, layout, controlData)
                     refreshControls()
                 }
             }
@@ -350,7 +368,7 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
     fun scaleSelected(factor: Float): Boolean {
         val sel = selected ?: return false
         sel.individualScale = (sel.individualScale * factor).coerceIn(0.5f, 2f)
-        OverlayPrefs.saveLayout(layoutPrefs, layout, controlData)
+        OverlayPrefs.saveControl(layoutPrefs, layout, sel)
         refreshControls()
         return true
     }
@@ -377,7 +395,9 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         val unit = min(min(safe.width(), safe.height()).toFloat(), 400f * density)
         val base = unit * OverlayPrefs.scale(prefs) / 100f
         val selId = selected?.control
-        controlData = OverlayPrefs.loadLayout(layoutPrefs, layout) { it.defaultPosition(safe.width(), safe.height(), unit) }
+        controlData = OverlayPrefs.loadLayout(layoutPrefs, layout) {
+            it.defaultData(safe.width(), safe.height(), unit, touchMode != TouchOverlay.MODE_OFF && layout == OverlayLayout.Cover)
+        }
         selected = controlData.firstOrNull { it.control == selId }
         cameraDrag.enabled = OverlayPrefs.cameraDrag(prefs)
         cameraDrag.sensitivity = OverlayPrefs.cameraSensitivity(prefs) / 100f

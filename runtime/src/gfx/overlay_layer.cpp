@@ -17,11 +17,11 @@ public:
     void line(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness) override {
         dl_->AddLine(ImVec2(x_ + x0, y_ + y0), ImVec2(x_ + x1, y_ + y1), im_color(rgba), thickness * scale_);
     }
-    void rect(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness) override {
-        dl_->AddRect(ImVec2(x_ + x0, y_ + y0), ImVec2(x_ + x1, y_ + y1), im_color(rgba), 0.f, 0, thickness * scale_);
+    void rect(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness, float radius) override {
+        dl_->AddRect(ImVec2(x_ + x0, y_ + y0), ImVec2(x_ + x1, y_ + y1), im_color(rgba), radius, 0, thickness * scale_);
     }
-    void fill(float x0, float y0, float x1, float y1, uint32_t rgba) override {
-        dl_->AddRectFilled(ImVec2(x_ + x0, y_ + y0), ImVec2(x_ + x1, y_ + y1), im_color(rgba));
+    void fill(float x0, float y0, float x1, float y1, uint32_t rgba, float radius) override {
+        dl_->AddRectFilled(ImVec2(x_ + x0, y_ + y0), ImVec2(x_ + x1, y_ + y1), im_color(rgba), radius);
     }
     void text(float x, float y, uint32_t rgba, const char* s) override { dl_->AddText(ImVec2(x_ + x, y_ + y), im_color(rgba), s); }
     float text_width(const char* s) const override { return ImGui::CalcTextSize(s).x; }

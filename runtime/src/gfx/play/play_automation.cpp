@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play mode: test automation sinks (scripted pointer and keys, virtual pad, screenshot) and the self-test's window onto play mode.
 #include "play_state.h"
+#include "nxrt/qpc.h"
 
 namespace nxrt::play {
 using namespace detail;
@@ -50,6 +51,68 @@ bool key_sink(const char* name, bool down) {
     }
     input::queue_push(e);
     return true;
+}
+
+// Scripted fingers: each command becomes the events a touch screen makes, at the picture point it names (window pixels through the
+// picture rectangle, so a point means the same on any window shape). Finger 0 also moves and clicks the pointer, as SDL does for the first
+// finger of a touch screen, and those mouse events carry kFlagTouch as the platform layer marks SDL's (touch_route.h). A cancel ('c')
+// has no point: its event and the button release carry none. A mouse command ('M') is a real mouse's left click there: motion, down, up,
+// flags 0.
+void test_fingers() {
+    const mm::Rect r = mm::picture_rect(frame_geometry());
+    tt::FingerCmd cmd[32];
+    for (size_t n; (n = tt::poll_fingers(cmd, std::size(cmd))) > 0;) {
+        for (size_t i = 0; i < n; ++i) {
+            const tt::FingerCmd& c = cmd[i];
+            const float x = static_cast<float>(r.x + c.u * r.w), y = static_cast<float>(r.y + c.v * r.h);
+            if (c.kind == 'M') {
+                input::Event m;
+                m.type = input::EventType::MouseMotion;
+                m.u.motion.x = x;
+                m.u.motion.y = y;
+                input::queue_push(m);
+                for (const auto t : {input::EventType::MouseButtonDown, input::EventType::MouseButtonUp}) {
+                    input::Event b;
+                    b.type = t;
+                    b.u.button = {1, 1, x, y};
+                    input::queue_push(b);
+                }
+                continue;
+            }
+            input::Event e;
+            e.type = c.kind == 'd'   ? input::EventType::FingerDown
+                     : c.kind == 'u' ? input::EventType::FingerUp
+                     : c.kind == 'c' ? input::EventType::FingerCancel
+                                     : input::EventType::FingerMotion;
+            e.u.finger = {c.id, x, y};
+            if (c.t_ns) {   // the line's arrival on the events' clock (SDL_GetTicksNS), as a touch screen's event carries its own time
+                const uint64_t ticks = SDL_GetTicksNS(), age = qpc::now_ns() - std::min(qpc::now_ns(), c.t_ns);
+                e.timestamp_ns = ticks > age ? ticks - age : 0;
+            }
+            input::queue_push(e);
+            if (c.id != 0) continue;
+            if (c.kind == 'c') {   // no point of its own: the button is let go where the finger was
+                input::Event b;
+                b.type = input::EventType::MouseButtonUp;
+                b.flags = input::kFlagTouch;
+                b.u.button = {1, 1, 0.f, 0.f};
+                input::queue_push(b);
+                continue;
+            }
+            input::Event m;
+            m.type = input::EventType::MouseMotion;
+            m.flags = input::kFlagTouch;
+            m.u.motion.x = x;
+            m.u.motion.y = y;
+            input::queue_push(m);
+            if (c.kind == 'm') continue;
+            input::Event b;
+            b.type = c.kind == 'd' ? input::EventType::MouseButtonDown : input::EventType::MouseButtonUp;
+            b.flags = input::kFlagTouch;
+            b.u.button = {1, 1, x, y};
+            input::queue_push(b);
+        }
+    }
 }
 
 // The screenshot provider (nxrt/screenshot.h; @shot in a script, a mod's screenshot): the renderer writes the next presented frame as a PNG.

@@ -29,8 +29,10 @@ pub const DEFAULT_BLOCKS: u64 = 99_012;
 /// The game build's generated sources and objects, deleted when it links (pkp_build.py). Not measured: "a few GB" in the
 /// Set up text. It is freed before the shaders start, so only the larger of the two counts.
 pub const BUILD_BYTES: u64 = 6 * GB;
-/// Less physical memory than this: warn (README: 16 GB; Windows reports about 15.7 GiB on a 16 GB PC).
-pub const RAM_WARN_BYTES: u64 = 15 * GB;
+/// Less physical memory than this: warn. The game is made for 16 GB, but a 16 GB machine with an integrated GPU reports less,
+/// since the GPU's share is taken off the top: the Steam Deck shows about 14.5 GiB (#1128), a 16 GB laptop with a 2-4 GB GPU
+/// share 12-14 GiB. Below 12 GiB the machine is a 12 GB or smaller one.
+pub const RAM_WARN_BYTES: u64 = 12 * GB;
 /// Intel's microcode with the Vmin-shift fix for 13th/14th generation CPUs.
 pub const FIXED_MICROCODE: u32 = 0x12B;
 
@@ -245,7 +247,7 @@ pub fn evaluate(f: &Facts) -> Report {
             "ram",
             Level::Warn,
             "Less than 16 GB of RAM",
-            format!("This PC has {}. The game wants 16 GB. Setup still works, but the build runs fewer compiles at once and takes longer.", gb(r)),
+            format!("This PC has {}. The game is made for 16 GB. Setup still works, but Set up and the game can run short of memory: close other programs while they run.", gb(r)),
         ),
         Some(r) => push("ram", Level::Ok, "Memory", format!("{} of RAM.", gb(r))),
         None => push("ram", Level::Warn, "Memory unknown", "Could not read the amount of RAM.".into()),

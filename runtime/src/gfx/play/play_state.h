@@ -110,6 +110,14 @@ struct G {
     std::atomic<uint64_t> last_pi_frame{0};       // value of `frames` at the last ProcessInput (the game is playing while it keeps being called)
     bool overlay_was_visible = false;
     float mouse_x = 0, mouse_y = 0;
+    // window pixels (x0, y0: where it landed); up_ns 0 until it lifts
+    struct FingerRaw { uint64_t id; float x, y, x0, y0; uint64_t down_ns, up_ns; bool down; bool canceled = false; };
+    std::vector<FingerRaw> fingers;      // the fingers on the touch screen, and those lifted since the game last asked (GameHost::fingers)
+    bool fingers_wanted = false;         // the game asked for fingers once (GameHost::fingers): only then are they collected
+    bool fingers_dropped = false;        // a finger was dropped while the overlay owned input (logged once per episode)
+    uint32_t device_epoch = 0;           // GameHost::input_devices: moves at every pad added / removed and when touch_known turns true
+    bool touch_known = false;            // a touch screen is known (listed at start, the test fingers, or a finger landed); latched
+    bool deck_hint_logged = false;       // the Steam Deck mouse-for-touch hint was logged (play_events.cpp, once per run)
     bool mouse1 = false;
     uint32_t jc2_buttons = 0;            // host mouse buttons as nn::hid::MouseButton bits, for the Joy-Con 2 mouse (hid jc2_mouse.h)
     float jc2_wheel_x = 0, jc2_wheel_y = 0;   // wheel notches since the last feed
@@ -194,11 +202,15 @@ void apply_window_mute();          // the sound is off: [audio] mute_unfocused w
 void keyboard_service();
 void pre_frame(void*);
 int update_hook(::Ctx*, uint64_t, void*);
+// The window, the picture and its aspect now (the menu pointer's and the fingers' arithmetic). A headless run with scripted fingers has
+// no window: its size is then the headless picture's ([boot] headless_width / headless_height).
+mm::Geometry frame_geometry();
 
 // play_automation.cpp
 bool key_sink(const char* name, bool down);
 int key_scancode_by_name(const char* name);   // play_events.cpp: for nxrt/key_state.h
 bool screenshot_provider(const char* path, bool bare, void*);   // nxrt/screenshot.h: registered at start whenever there is a renderer
+void test_fingers();   // the test tooling's scripted fingers (nxrt/tt.h poll_fingers) as a touch screen's events; main thread, once a frame
 
 // play_hosts.cpp
 GameHost& game_host();

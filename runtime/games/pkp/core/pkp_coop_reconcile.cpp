@@ -21,6 +21,8 @@
 //   W  a walk that never arrived. A listed polled record that waits on "record R1 ran" (leaf 0x1) and on a character in a box (leaf
 //      0xd52), where R1 is spent and its action is the walk (0xdc3, the contents command 0x12cb40 -> 0x11a544): the walk is issued
 //      again with R1's own words (a walk issued while the character was held as an escort, or ended by a talk on the way, stays lost).
+//   T  a spent record's story talk not in place (shape_talks; the saves of 0.22.2 and older, where a member's run never made its
+//      0x7da on the authority). Its action list is read with pkp_contents_actions.h (all lengths), not the table below.
 //
 // When: once per area entry, kAfter seconds after the area settled (the contents' arming and the spawns ran), at a safe moment (no
 // talk, group move, event or stage-change request, the scheduler can take a notice), and only on the acting authority. Every
@@ -29,6 +31,7 @@
 // id or action pointer does not match its content file's header is skipped and counted, never acted on.
 // An action list is read with the lengths of the actions the scan needs (actions.md section 0) and stops at the first id it does not
 // know (0xbcc's length differs per file): a scene after an unknown action is not seen.
+#include "core/pkp_contents_actions.h"
 #include "core/pkp_contents_lists.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
@@ -38,6 +41,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -57,6 +61,8 @@ constexpr size_t kWalkMax = 4;             // walks issued per scan
 constexpr size_t kAskedMax = 64;           // scenes asked for in this area entry, kept at most
 constexpr uint64_t kLeafBytes = 32;        // a lone leaf's bytes read
 constexpr uint64_t kPolledLists = 3;       // the scheduler's polled lists (SC + 0x786b8, lists 0..2)
+constexpr uint32_t kActTalk = 0x7da;       // [0x7da, data id, scene]: a character's story talk (0x12b634)
+constexpr uint32_t kActRequestByte = 0xbc1;   // [0xbc1, request, a, b]: a request's state step
 
 // An action's length in words (the id included), 0 when the scan does not know it (actions.md section 0).
 uint32_t action_words(uint32_t id) {
@@ -78,6 +84,7 @@ struct Action {
 
 // One pool record of an active entry, read.
 struct Rec {
+    uint64_t addr = 0;   // the pool record
     uint16_t content = 0;
     uint32_t id = 0, mode = 0;
     bool spent = false;
@@ -155,6 +162,7 @@ bool read_record(uint64_t sc, uint64_t addr, uint32_t index, uint16_t content, u
         guest::rd<uint32_t>(addr) != index)
         return false;
     out = Rec{};
+    out.addr = addr;
     out.content = content;
     out.id = guest::rd<uint32_t>(addr + layout::kContentsRecId);
     out.mode = guest::rd<uint32_t>(addr + layout::kContentsRecMode);
@@ -450,17 +458,166 @@ void shape_walks(::Ctx* c, uint64_t sc, const Pool& p, size_t& detected) {
     }
 }
 
-// One scan: the three shapes.
+// T, one content's spent records [from, to) of the pool (sorted by content): what each one's run leaves in place.
+struct Ran {
+    uint32_t id = 0;
+    std::vector<uint32_t> after;                         // records of this content its condition waits on (leaf 0x1)
+    std::vector<std::pair<uint16_t, uint16_t>> talks;    // its 0x7da steps (character, scene), in order
+    std::vector<uint64_t> requests;                      // its 0xbc1 steps (the words), only logged
+};
+
+// b ran after a: b's condition waits on a, directly or through records between (depth-bounded).
+bool ran_after(const std::vector<Ran>& rs, size_t b, uint32_t a, int depth = 0) {
+    if (depth > 16) return false;
+    for (const uint32_t d : rs[b].after) {
+        if (d == a) return true;
+        for (size_t k = 0; k < rs.size(); ++k)
+            if (rs[k].id == d && ran_after(rs, k, a, depth + 1)) return true;
+    }
+    return false;
+}
+
+// A record's last talk step for this character, or -1.
+int last_talk(const Ran& r, uint16_t who) {
+    int scene = -1;
+    for (const auto& [w, s] : r.talks)
+        if (w == who) scene = s;
+    return scene;
+}
+
+std::string ids_text(const std::vector<uint32_t>& ids) {
+    std::string t;
+    for (const uint32_t id : ids) t += journal::fmt(t.empty() ? "%u" : ", %u", id);
+    return t;
+}
+
+void talks_of_content(::Ctx* c, uint64_t sc, const Pool& p, size_t from, size_t to, size_t& found, size_t& repaired) {
+    const uint16_t content = p.recs[from].content;
+    std::vector<Ran> rs;
+    for (size_t i = from; i < to; ++i) {
+        const Rec& r = p.recs[i];
+        if (!r.spent) continue;   // a record not run is never applied
+        Ran ran;
+        ran.id = r.id;
+        uint32_t stop = 0;
+        const contentsactions::Walk w = contentsactions::each_action(sc, r.addr, [&](uint64_t at, uint32_t id, uint32_t) {
+            if (id == kActTalk)
+                ran.talks.emplace_back(static_cast<uint16_t>(guest::rd<uint32_t>(at + 4)),
+                                       static_cast<uint16_t>(guest::rd<uint32_t>(at + 8)));
+            else if (id == kActRequestByte)
+                ran.requests.push_back(at);
+            return false;
+        }, &stop);
+        if (w != contentsactions::Walk::Ended) {
+            // One unread record could hold the talk step that came last: the whole content is left as it is.
+            NXLOG_I(kTag, "Co-op reconcile: save repair: content %u record %u's action list %s; this content's story talks are not "
+                    "looked at", content, r.id, w == contentsactions::Walk::Unknown ? journal::fmt("stops at 0x%x (no known length)", stop).c_str()
+                                                                                     : "could not be read");
+            return;
+        }
+        const uint64_t cond = guest::rd<uint64_t>(r.addr + layout::kContentsRecCond);
+        contentslists::each_leaf(cond, layout::kCondRecordRan, kLeafBytes, [&](uint64_t at, uint64_t left) {
+            if (left >= 12) ran.after.push_back(guest::rd<uint32_t>(at + 8));
+            return false;
+        });
+        rs.push_back(std::move(ran));
+    }
+    std::vector<uint16_t> whos;
+    for (const Ran& r : rs)
+        for (const auto& [w, s] : r.talks)
+            if (std::find(whos.begin(), whos.end(), w) == whos.end()) whos.push_back(w);
+    for (const uint16_t who : whos) {
+        uint16_t scene = 0, by = 0;
+        if (!skits::story_talk(who, &scene, &by) || by != content || scene == 0) continue;   // not this content's talk now
+        // The last steps: records with a step for who that no other spent record with one ran after.
+        std::vector<uint32_t> finals, setters;
+        int final_scene = -1;
+        bool agree = true;
+        for (size_t i = 0; i < rs.size(); ++i) {
+            const int s = last_talk(rs[i], who);
+            if (s < 0) continue;
+            bool superseded = false;
+            for (size_t k = 0; k < rs.size() && !superseded; ++k)
+                superseded = k != i && last_talk(rs[k], who) >= 0 && ran_after(rs, k, rs[i].id);
+            if (!superseded) {
+                finals.push_back(rs[i].id);
+                if (final_scene >= 0 && final_scene != s) agree = false;
+                final_scene = s;
+            }
+        }
+        for (const Ran& r : rs)
+            for (const auto& [w, s] : r.talks)
+                if (w == who && s == scene && std::find(setters.begin(), setters.end(), r.id) == setters.end()) setters.push_back(r.id);
+        if (final_scene < 0 || (agree && final_scene == scene)) continue;   // in place: nothing to do, on every load
+        ++found;
+        journal::Rec rec(journal::Area::Sync, "save repair");
+        rec.in("shape T: content %u character %u talks scene %u (content %u); spent records with its talk steps: last %s (scene%s %d), "
+               "scene %u set by %s", content, who, scene, by, ids_text(finals).c_str(), agree ? "" : "s differ, last read", final_scene,
+               scene, setters.empty() ? "none of them" : ids_text(setters).c_str());
+        // Every record that set the scene now held must have a later spent record that set another: else this talk is not stale.
+        bool stale = !setters.empty() && agree;
+        for (const uint32_t s : setters) {
+            bool before_a_final = false;
+            for (size_t k = 0; k < rs.size() && !before_a_final; ++k)
+                before_a_final = std::find(finals.begin(), finals.end(), rs[k].id) != finals.end() && ran_after(rs, k, s);
+            stale = stale && before_a_final;
+        }
+        // The same records' request steps belong to the requests' sync (pkp_coop_requests.cpp): what they asked and what is here.
+        for (const Ran& r : rs)
+            if (std::find(finals.begin(), finals.end(), r.id) != finals.end())
+                for (const uint64_t at : r.requests) {
+                    const uint32_t q = guest::rd<uint32_t>(at + 4);
+                    NXLOG_I(kTag, "Co-op reconcile: save repair: content %u record %u (spent) also has request step 0xbc1 [request %u, %u, "
+                            "%u]; request %u is at state %u here: left to the requests' sync, not changed", content, r.id, q,
+                            guest::rd<uint32_t>(at + 8), guest::rd<uint32_t>(at + 12), q, requests::request_state(q));
+                }
+        const uint64_t key = key_of('T', content, who);
+        if (!agree)
+            rec.refused("the last records do not agree on the talk: not repaired");
+        else if (!stale)
+            rec.refused("the scene held is not one a spent record's later step replaced: not repaired");
+        else if (acted(key))
+            rec.refused("already repaired this session: not again");
+        else {
+            mark(key);
+            const bool ok = skits::set_story_talk(c, who, static_cast<uint16_t>(final_scene), content);
+            uint16_t now = 0, now_by = 0;
+            skits::story_talk(who, &now, &now_by);
+            ++repaired;
+            rec.out("record %s's talk step made: character %u scene %u -> %u (content %u)", ids_text(finals).c_str(), who, scene, now,
+                    now_by)
+                .expect("the talk at the last spent record's scene")
+                .ok(ok && now == final_scene);
+        }
+    }
+}
+
+// T: a spent record's story talk (0x7da) not in place in this save (0.22.2 and older: a member ran the record, the authority's copy
+// was spent and never made its talk; ESCORT-WALK-RE.md 7). The game's own state only: the record's progress (spent: it ran, here or
+// on a member: the claims' spend leaves the same), the talk record's scene and content, the content's record order from the
+// conditions (leaf 0x1 "record R ran"). A talk is set to the last spent record's step only when the scene it holds now was set by
+// a spent record of the same content that a later spent record replaced; a talk already there changes nothing.
+void shape_talks(::Ctx* c, uint64_t sc, const Pool& p, size_t& found, size_t& repaired) {
+    for (size_t i = 0; i < p.recs.size();) {
+        size_t j = i;
+        while (j < p.recs.size() && p.recs[j].content == p.recs[i].content) ++j;
+        talks_of_content(c, sc, p, i, j, found, repaired);
+        i = j;
+    }
+}
+
+// One scan: the four shapes.
 void scan(::Ctx* c, uint64_t sc) {
     const Pool pool = read_pool(sc);
-    size_t scenes = 0, notices = 0, posted = 0, walks = 0;
+    size_t scenes = 0, notices = 0, posted = 0, walks = 0, talks = 0, talks_made = 0;
     shape_scenes(c, pool, scenes);
     shape_notices(c, sc, notices, posted);
     shape_walks(c, sc, pool, walks);
+    shape_talks(c, sc, pool, talks, talks_made);
     NXLOG_I(kTag,
             "Co-op reconcile: read %zu records in %u active entries (%u not read: not as the layout says); stuck: %zu scenes, %zu "
-            "notices (%zu posted), %zu walks",
-            pool.recs.size(), pool.entries, pool.unread, scenes, notices, posted, walks);
+            "notices (%zu posted), %zu walks, %zu story talks (%zu repaired)",
+            pool.recs.size(), pool.entries, pool.unread, scenes, notices, posted, walks, talks, talks_made);
 }
 
 }  // namespace

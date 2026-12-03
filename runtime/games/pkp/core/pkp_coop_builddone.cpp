@@ -27,6 +27,16 @@
 // here (finished(), below) and posts this same game notice again.
 // A queued notice still waiting kWaitLog after its commit gets one line naming what holds it, and is given up kWaitMax after it
 // (refuse "builddone.notice_given_up"; census A-048: it was bounded only by a stage change).
+//
+// The construction watch (logs only; modding-docs coop-v2/BUILD-KIT-TIMER-RE.md). A build under construction (+0x51 7..0xb) is
+// ticked by vt+0x870 = 0x86adb0 from the building update 0x859540. Its progress +0x38 follows the clock (start time record +0x10
+// here) up to the total vt+0x5b0, before any gate, so the kit's countdown runs out on its own; the scaffold step +0x57 only
+// advances past the gates: an autosave step (*(*(main+0x3483b58)+0x3bb5e0) in 1..5), for the special kinds (row +0x40 in
+// 5/6/10/14) a stage-change request and a structure job of the GM+0xc0 queue still pending for that structure, and for a step past
+// 0 record +0x20 != 0 or record flags +0x1b bit 2. 0x859540 rewrites record +0x20 every tick from vt+0x6e8 = 0x86e704: the
+// character id at record +0x08 resolved to its actor, the byte +0x10 of that actor's work part (+0x2cc8), which the creature's work
+// AI sets only where IsMine holds (0x33a368). With the step held, the countdown stays at its last minute. One line per build when
+// any of those values changes, and every kWatchEvery while it is under construction, so a stalled build in a report names its gate.
 #include "core/pkp_contents_lists.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_refuse.h"
@@ -59,9 +69,27 @@ struct Done {
     double at;
     bool told = false;   // its kWaitLog line was written
 };
+// ---- the construction watch (the offsets: BUILD-KIT-TIMER-RE.md; record offsets from layout::kBuildRecords) ----
+constexpr double kWatchEvery = 10.0;
+constexpr double kWatchPass = 1.0;
+constexpr int kWorkLast = 0xb;                                   // +0x51 kInWorkFirst..kWorkLast: under construction
+constexpr uint64_t kObjProgress = 0x38, kObjStepTimer = 0x40, kObjStep = 0x57;
+constexpr uint64_t kVtTotal = 0x5b0, kVtSteps = 0x658, kVtWorker = 0x6e8;
+constexpr uint64_t kRecWorkerId = 0x08, kRecStart = 0x10, kRecFlags = 0x1b, kRecWorking = 0x20;
+constexpr uint64_t kGmRoot = 0x3483b58;                          // **(main + this): the GM the tick reads
+constexpr uint64_t kGmAutosave = 0x3bb5e0, kGmJobs = 0xc0;       // GM +: u32 autosave step (1..5 holds the tick), the job queue
+constexpr uint64_t kJobsState = 0x10820, kJobsStart = 0x10f40, kJobsCount = 0x10f48;
+
+struct Watch {
+    uint64_t key = 0;     // the values compared for a change
+    double at = -1e9;     // its last line
+};
+
 struct State {
     std::vector<Done> commits;     // seen at the commit site, the sender not checked yet
     std::vector<Done> waiting;     // a member's, waiting until intents::post_block clears
+    Watch watch[layout::kBuildRecordCount];
+    double watch_pass = -1e9;      // the watch's last pass (it calls the game's getters: kWatchPass apart, not every frame)
 };
 State& st() {
     static State s;
@@ -169,6 +197,86 @@ void post(::Ctx* c, uint8_t here) {
     r.out("posted 0x136308; kind 23 list: %u -> %u records", a, b);
 }
 
+uint64_t vcall(::Ctx* c, uint64_t obj, uint64_t slot) {
+    const uint64_t vt = guest::rd<uint64_t>(obj);
+    if (!guest::ok(vt + slot, 8)) return 0;
+    const uint64_t fn = guest::rd<uint64_t>(vt + slot);
+    return fn ? guest::call(c, fn, obj) : 0;
+}
+
+float vcall_f(::Ctx* c, uint64_t obj, uint64_t slot) {
+    const uint64_t vt = guest::rd<uint64_t>(obj);
+    if (!guest::ok(vt + slot, 8)) return -1.0f;
+    const uint64_t fn = guest::rd<uint64_t>(vt + slot);
+    if (!fn) return -1.0f;
+    ::Ctx after = *c;
+    guest::call_nf<1, 0>(c, fn, {obj}, {}, &after);
+    return after.v[0].f[0];
+}
+
+// The construction watch: every active build record whose building is under construction.
+void watch(::Ctx* c) {
+    State& s = st();
+    const double now = qpc::seconds();
+    if (now - s.watch_pass < kWatchPass) return;
+    s.watch_pass = now;
+    const uint64_t data = guest::deref(guest::deref(base() + layout::kCharaStatusRoot));
+    if (!data || !guest::ok(data + layout::kBuildRecords, layout::kBuildRecordCount * layout::kBuildRecordSize)) return;
+    const uint64_t gm = guest::deref(guest::deref(base() + kGmRoot));
+    const uint32_t autosave = gm && guest::ok(gm + kGmAutosave, 4) ? guest::rd<uint32_t>(gm + kGmAutosave) : 0xffffffffu;
+    const uint64_t jobs = gm && guest::ok(gm + kGmJobs, 8) ? guest::rd<uint64_t>(gm + kGmJobs) : 0;
+    const bool jobs_ok = jobs && guest::ok(jobs + kJobsState, 4) && guest::ok(jobs + kJobsStart, 4) && guest::ok(jobs + kJobsCount, 4);
+    const uint32_t jstate = jobs_ok ? guest::rd<uint32_t>(jobs + kJobsState) : 0xffffffffu;
+    const uint32_t jstart = jobs_ok ? guest::rd<uint32_t>(jobs + kJobsStart) : 0xffffffffu;
+    const uint32_t jcount = jobs_ok ? guest::rd<uint32_t>(jobs + kJobsCount) : 0xffffffffu;
+    for (uint32_t slot = 0; slot < layout::kBuildRecordCount; ++slot) {
+        Watch& w = s.watch[slot];
+        const uint64_t rec = data + layout::kBuildRecords + slot * layout::kBuildRecordSize;
+        const uint64_t obj = (guest::rd<uint8_t>(rec + layout::kBuildRecordActive) & 1)
+                                 ? guest::call(c, base() + layout::kPlacedObjectByKey, rec) : 0;
+        if (!guest::ok(obj, kObjStep + 1)) {
+            w = Watch{};
+            continue;
+        }
+        const int state = guest::rd<int8_t>(obj + layout::kBuildState);
+        if (state < kInWorkFirst || state > kWorkLast || guest::rd<uint8_t>(obj + layout::kBuildSlot) != slot) {
+            if (w.key) journal::Rec(journal::Area::Sync, "build watch").in("slot %u", slot).out("left construction: state %d", state);
+            w = Watch{};
+            continue;
+        }
+        const uint8_t step = guest::rd<uint8_t>(obj + kObjStep);
+        const uint32_t steps = static_cast<uint32_t>(vcall(c, obj, kVtSteps));
+        const int type = static_cast<int8_t>(vcall(c, obj, layout::kBuildTypeSlot));
+        const bool worker = (vcall(c, obj, kVtWorker) & 1) != 0;
+        const float progress = guest::rd<float>(obj + kObjProgress), total = vcall_f(c, obj, kVtTotal);
+        const uint16_t worker_id = guest::rd<uint16_t>(rec + kRecWorkerId);
+        const uint8_t working = guest::rd<uint8_t>(rec + kRecWorking), flags = guest::rd<uint8_t>(rec + kRecFlags);
+        const bool timed_out = total > 0.0f && progress >= total;
+        const uint64_t key = 1 | (uint64_t{static_cast<uint8_t>(state)} << 1) | (uint64_t{step} << 9) | (uint64_t{steps & 0xff} << 17) |
+                             (uint64_t{working != 0} << 25) | (uint64_t{worker} << 26) | (static_cast<uint64_t>((flags >> 2) & 1) << 27) |
+                             (uint64_t{autosave - 1 < 5} << 28) | (uint64_t{jcount != 0} << 29) | (uint64_t{jstate & 0xff} << 30) |
+                             (uint64_t{timed_out} << 38) | (uint64_t{worker_id} << 39);
+        if (key == w.key && now - w.at < kWatchEvery) continue;
+        const bool changed = key != w.key;
+        w.key = key;
+        w.at = now;
+        journal::Rec r(journal::Area::Sync, "build watch");
+        r.in("slot %u type %d state %d step %u/%u progress %.0f/%.0f s step-timer %.2f start %.0f flags 0x%02x", slot, type, state,
+             static_cast<unsigned>(step), steps, static_cast<double>(progress), static_cast<double>(total),
+             static_cast<double>(guest::rd<float>(obj + kObjStepTimer)), static_cast<double>(guest::rd<float>(rec + kRecStart)),
+             static_cast<unsigned>(flags));
+        r.out("%s: worker character %u, its work byte %d, record +0x20 %u; autosave step %u; job queue count %u state %u start %u",
+              changed ? "changed" : "unchanged", static_cast<unsigned>(worker_id), worker ? 1 : 0, static_cast<unsigned>(working),
+              autosave, jcount, jstate, jstart);
+        if (timed_out && step != 0 && step < steps && !working && !((flags >> 2) & 1))
+            r.note("the step is held: the timer ran out, step past 0, record +0x20 is 0 and flags bit 2 is clear (0x86adb0 returns)");
+        else if (timed_out && step < steps && autosave - 1 < 5)
+            r.note("the step is held by the autosave step");
+        else if (timed_out && step < steps && jcount != 0)
+            r.note("the timer ran out with %u structure jobs queued (a special kind waits for its own job to leave the queue)", jcount);
+    }
+}
+
 }  // namespace
 
 bool completed(::Ctx* c, uint8_t building) {
@@ -203,6 +311,7 @@ void tick(::Ctx* c, bool) {
     const uint8_t here = session::area_stage();
     resolve(c);
     post(c, here);
+    watch(c);
 }
 
 void on_session_change() { st() = State{}; }

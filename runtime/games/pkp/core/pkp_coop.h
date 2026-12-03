@@ -115,8 +115,12 @@ struct CoopLaunch {
 // 40: members run their own story records under a claim the authority grants, and scene routing is gone (wire version 29). 39: generic notice.
 // 43: a member keeps its own waiting tip and its records' hint-group bits, which reach the authority (StoryRecordBits, wire version 32);
 // a build without it would write the authority's tip id and hint bits back over a member's own. 42: a member's story talk.
+// 44: what a member's own record orders a character to do (walk, place, pose, join) is made on the authority (Intent words, kind 12,
+// wire version 33); a build without it would leave a creature that leads a member standing still. 43: story record bits.
+// 45: the photo album (SCSHDAT, the 3D printer's references) is each player's own, not part of the group's save copy (wire version
+// 34); a build without it would offer its album in a copy this one refuses, or move a member's album aside. 44: story orders.
 // The launcher knows the "Recompia co-op rules" prefix.
-inline constexpr const char* kCoopRules = "Recompia co-op rules 43";
+inline constexpr const char* kCoopRules = "Recompia co-op rules 45";
 
 // Pure: the launch's co-op facts from the settings' text. False when a value is missing or malformed, with the reason in *why.
 bool coop_launch_parse(const std::string& role, const std::string& group, const std::string& member, CoopLaunch* out, const char** why);

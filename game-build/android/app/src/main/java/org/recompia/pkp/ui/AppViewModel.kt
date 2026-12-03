@@ -23,6 +23,7 @@ import org.recompia.pkp.build.Copier
 import org.recompia.pkp.build.JobKind
 import org.recompia.pkp.build.RunState
 import org.recompia.pkp.build.ShaderCache
+import org.recompia.pkp.overlay.OverlayPrefs
 import java.io.File
 
 /** Where the game stands, for Home's Play button. */
@@ -227,7 +228,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Log.w(Paths.TAG, "pkp.ini or controls.ini could not be read: the phone defaults are not applied this time")
             return@synchronized
         }
-        val changed = PhoneDefaults.apply(ini, controls, Paths.dataRoot.path, facts)
+        val changed = PhoneDefaults.apply(ini, controls, Paths.dataRoot.path, facts, OverlayPrefs.of(ctx).let {
+            PhoneDefaults.TouchCamera(OverlayPrefs.cameraSensitivity(it), OverlayPrefs.cameraInvertX(it), OverlayPrefs.cameraInvertY(it))
+        })
         ini.save(Paths.pkpIni)
         if (changed) controls.save(Paths.controlsIni)
     }

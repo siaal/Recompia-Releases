@@ -33,10 +33,17 @@
 //       record is held kHold seconds and then takes the authority's value.
 //   The authority applies a member's change through the setter only while its own record still holds the member's scene before
 //   it (another change made here since wins: refused, with both scenes in the line), the professor's only in the member's area.
+//   The look misses a run's steps that end where they began, and a run before this member's first look (a join: its records match
+//   a frame after the entry, before it can walk): its base is then the run's own result, and the authority's older scene is set
+//   back over it (0.22.2: a creature kept its "follow me" talk after the record that clears it ran on the member). So the authority
+//   makes a member's run's story talks itself too (member_ran, from the claims' spend of its copy): every 0x7da of the record, in
+//   its order, through the setter, as its own run would have; the member's forwarded change then finds it there already (Done).
 //   The game's own writers do not all go through 0x3ad540 (action 0x7da's 0x3b2570 makes the same writes itself), so the member
 //   finds its change by comparing, not by a hook.
 //   A value the setter did not leave in this save (stuck) is tried again every kStuckRetry seconds, kStuckTries tries in all; then
 //   it is given up (refuse "skits.stuck_given_up", naming the character) until the authority's value changes (census C-113).
+#include "core/pkp_contents_actions.h"
+#include "core/pkp_contents_lists.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_claims.h"
 #include "core/pkp_coop_refuse.h"
@@ -47,6 +54,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "nxrt/log.h"
@@ -67,6 +75,8 @@ constexpr uint64_t kScene = 0x1a;                // u16
 constexpr uint64_t kContent = 0x1c;              // u16
 constexpr uint64_t kSetter = 0x3ad540;           // (data id, scene, content): the game's own story-talk setter
 constexpr uint16_t kProfessor = 0x2c;
+constexpr uint32_t kActTalk = 0x7da;             // contents action [0x7da, data id, scene]: set a character's story talk
+constexpr uint32_t kActTimedTalk = 0x7df;        // its timed form (0x12b780 -> 0x3b2a44)
 constexpr uint16_t kSceneMax = layout::kPlaySceneMax;   // a valid scene: 1..0xbb7 (0x3ad540's own bound)
 constexpr uint16_t kIds = 0x416;                 // data ids 1..0x415 have a record of their own (0x3b2278's bound)
 constexpr size_t kPerMessage = 256;
@@ -387,6 +397,71 @@ void tick(::Ctx* c, bool in_game) {
     }
     send(in_game);
     take(c, in_game);
+}
+
+bool story_talk(uint16_t id, uint16_t* scene, uint16_t* content) {
+    if (id == kProfessor || session::area_stage() == layout::kStageCloudIsland) return false;
+    const uint64_t at = record_of(save_root(), id);
+    if (!at) return false;
+    const Talk t = read_talk(at);
+    *scene = t.scene;
+    *content = t.valid() ? t.content : 0;
+    return true;
+}
+
+bool set_story_talk(::Ctx* c, uint16_t id, uint16_t scene, uint16_t content) {
+    if (!c || scene > kSceneMax || id == kProfessor || session::area_stage() == layout::kStageCloudIsland) return false;
+    const uint64_t at = record_of(save_root(), id);
+    if (!at) return false;
+    guest::call(c, base() + kSetter, id, scene, content);
+    return guest::rd<uint16_t>(at + kScene) == scene;
+}
+
+void member_ran(::Ctx* c, uint64_t sc, uint64_t rec, const std::string& name, int from) {
+    if (!c || !link::is_authority()) return;
+    const uint16_t content = contentslists::content_id(sc, guest::rd<uint32_t>(rec + layout::kContentsRecEntry));
+    struct Step {
+        uint16_t who, scene;
+    };
+    std::vector<Step> steps;
+    unsigned timed = 0, seen = 0;
+    uint32_t stop = 0;
+    const contentsactions::Walk w = contentsactions::each_action(sc, rec, [&](uint64_t at, uint32_t id, uint32_t) {
+        ++seen;
+        if (id == kActTimedTalk) {
+            ++timed;
+            NXLOG_W(kTag, "Co-op skits: record %s (ran on n%d) has a timed story talk 0x7df for character %u (scene %u): not made here "
+                    "(its timer form is not read; the member's own look forwards it)", name.c_str(), from, guest::rd<uint32_t>(at + 4),
+                    guest::rd<uint32_t>(at + 8) & 0xffff);
+        } else if (id == kActTalk) {
+            steps.push_back(Step{static_cast<uint16_t>(guest::rd<uint32_t>(at + 4)), static_cast<uint16_t>(guest::rd<uint32_t>(at + 8))});
+        }
+        return false;
+    }, &stop);
+    if (w != contentsactions::Walk::Ended) {
+        // A part of the list could leave this save on a step the run went past: nothing is made, the member's look forwards it.
+        if (!steps.empty() || timed)
+            NXLOG_W(kTag, "Co-op skits: record %s ran on n%d: its action list %s after %u actions; its %zu story talks are not made here",
+                    name.c_str(), from, w == contentsactions::Walk::Unknown ? journal::fmt("stopped at 0x%x (no known length)", stop).c_str()
+                                                                            : "could not be read",
+                    seen, steps.size());
+        return;
+    }
+    for (const Step& t : steps) {
+        uint16_t scene = 0, had = 0;
+        if (!story_talk(t.who, &scene, &had)) {   // as apply_intent: those wait for the member's forward
+            NXLOG_I(kTag, "Co-op skits: record %s (ran on n%d) story talk for character %u scene %u: %s: left to the member's forward",
+                    name.c_str(), from, t.who, t.scene,
+                    t.who == kProfessor ? "the professor's (stage data)" : "no talk record here, or on Cloud Island");
+            continue;
+        }
+        const bool ok = set_story_talk(c, t.who, t.scene, content);
+        uint16_t now_scene = 0, now_content = 0;
+        story_talk(t.who, &now_scene, &now_content);
+        NXLOG_I(kTag, "Co-op skits: record %s ran on n%d: its story talk for character %u made here too, scene %u (content %u) -> %u "
+                "(content %u)%s", name.c_str(), from, t.who, scene, had, now_scene, now_content,
+                ok ? "" : " (the setter did not leave the record's scene)");
+    }
 }
 
 void on_session_change() { st() = State{}; }

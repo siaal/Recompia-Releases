@@ -53,16 +53,8 @@ enum class OverlayControl(
     COMBINED_DPAD("combined_dpad", 0.25f, Edge.Start, 0.70, false, 0.20),
     MENU("menu", 0.07f, Edge.Center, 0.0, true, 0.06);
 
-    /** The default centre as fractions of a safe area of [w] x [h] pixels, with [base] pixels per base unit. */
-    fun defaultPosition(w: Int, h: Int, base: Float): Pair<Double, Double> {
-        val px = when (this.h) {
-            Edge.Start -> dx * base
-            Edge.Center -> w / 2.0 + dx * base
-            Edge.End -> w - dx * base
-        }
-        val py = if (fromTop) dy * base else h - dy * base
-        return (px / w).coerceIn(0.0, 1.0) to (py / h).coerceIn(0.0, 1.0)
-    }
+    /** Today's default anchor. */
+    val standard get() = Anchor(h, dx, fromTop, dy)
 
     companion object {
         fun from(id: String): OverlayControl? = entries.firstOrNull { it.id == id }
@@ -71,3 +63,37 @@ enum class OverlayControl(
 
 /** Where one control sits in one layout: centre as fractions of the safe area, and its own size factor. */
 data class OverlayControlData(val control: OverlayControl, var x: Double, var y: Double, var individualScale: Float)
+
+/** A default centre: [dx] from edge [h] of the safe area horizontally, [dy] from the top or bottom, in base units; [scale] is the control's default size factor. */
+data class Anchor(val h: Edge, val dx: Double, val fromTop: Boolean, val dy: Double, val scale: Float = 1f)
+
+/**
+ * Anchors for the touch modes on the Cover layout (aspect >= 1.6): the game's own touch spots (prompt list, pouch and handy row,
+ * move HUD along the lower right) stay free, so the pad sits left and above them. Controls not listed keep their standard anchor.
+ */
+private val HYBRID = mapOf(
+    OverlayControl.STICK_L to Anchor(Edge.Start, 0.27, false, 0.50),
+    OverlayControl.COMBINED_DPAD to Anchor(Edge.Start, 0.60, false, 0.50),
+    OverlayControl.BUTTON_STICK_L to Anchor(Edge.Start, 0.60, false, 0.80),
+    OverlayControl.BUTTON_MINUS to Anchor(Edge.Center, -0.20, true, 0.06),
+    OverlayControl.BUTTON_PLUS to Anchor(Edge.Center, 0.20, true, 0.06),
+    OverlayControl.BUTTON_X to Anchor(Edge.End, 0.365, false, 0.62),
+    OverlayControl.BUTTON_Y to Anchor(Edge.End, 0.47, false, 0.52),
+    OverlayControl.BUTTON_A to Anchor(Edge.End, 0.26, false, 0.52),
+    OverlayControl.BUTTON_B to Anchor(Edge.End, 0.365, false, 0.42),
+    OverlayControl.STICK_R to Anchor(Edge.End, 0.15, false, 0.17, 0.70f),
+)
+
+val OverlayControl.hybrid: Anchor get() = HYBRID[this] ?: standard
+
+/** The default placement as fractions of a safe area of [w] x [h] pixels, with [base] pixels per base unit; the standard anchor at scale 1 unless [hybrid]. */
+fun OverlayControl.defaultData(w: Int, h: Int, base: Float, hybrid: Boolean): OverlayControlData {
+    val a = if (hybrid) this.hybrid else standard
+    val px = when (a.h) {
+        Edge.Start -> a.dx * base
+        Edge.Center -> w / 2.0 + a.dx * base
+        Edge.End -> w - a.dx * base
+    }
+    val py = if (a.fromTop) a.dy * base else h - a.dy * base
+    return OverlayControlData(this, (px / w).coerceIn(0.0, 1.0), (py / h).coerceIn(0.0, 1.0), a.scale)
+}

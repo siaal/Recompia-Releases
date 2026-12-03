@@ -332,9 +332,24 @@ BOOL GetLogicalProcessorInformationEx(int relationship, SYSTEM_LOGICAL_PROCESSOR
     // place_on_few_cores() exists for (#694). That fallback only runs when the core count is below the console's six, so the
     // entry count being inflated kept it from ever running. A CPU with a core per entry (6 cores, 12 threads) landed on six
     // distinct ones by numbering alone, so only the smaller CPUs were affected.
-    struct SiblingGroup { DWORD_PTR mask; long first; };
+    // speed: a big.LITTLE (Android, ARM Linux) or hybrid core's rank, read for the group's lowest CPU: cpu_capacity (the scheduler's
+    // relative compute capacity, which counts the core type), else cpufreq's cpuinfo_max_freq; 0 = unknown. Without it every core ranked
+    // equal and sched.cpp took the lowest numbers, leaving out the fastest core of a phone (cpu7 at 3.4 GHz on a Snapdragon 8 Gen 3).
+    struct SiblingGroup { DWORD_PTR mask; long first; long speed; };
     std::vector<SiblingGroup> groups;
 #if defined(__linux__)
+    const auto read_long = [](const char* fmt, long cpu) {
+        char path[96], buf[32] = {};
+        std::snprintf(path, sizeof path, fmt, cpu);
+        long v = 0;
+        if (std::FILE* f = std::fopen(path, "rb")) {
+            if (std::fgets(buf, sizeof buf, f)) v = std::strtol(buf, nullptr, 10);
+            std::fclose(f);
+        }
+        return v > 0 ? v : 0;
+    };
+    bool by_capacity = true;   // one source for every core: capacity and kHz do not compare
+    for (long i = 0; i < cores && by_capacity; ++i) by_capacity = read_long("/sys/devices/system/cpu/cpu%ld/cpu_capacity", i) > 0;
     for (long i = 0; i < cores; ++i) {
         // thread_siblings_list is "0,6" or a range such as "0-5": its first number is the group's lowest CPU, which keys the group.
         char path[96], buf[128] = {};
@@ -349,11 +364,19 @@ BOOL GetLogicalProcessorInformationEx(int relationship, SYSTEM_LOGICAL_PROCESSOR
         bool merged = false;
         for (SiblingGroup& g : groups)
             if (g.first == lowest) { g.mask |= own; merged = true; break; }
-        if (!merged) groups.push_back({own, lowest});
+        if (!merged)
+            groups.push_back({own, lowest,
+                              read_long(by_capacity ? "/sys/devices/system/cpu/cpu%ld/cpu_capacity" : "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", lowest)});
     }
 #endif
     if (groups.empty())      // no topology to read (macOS, or a kernel without sysfs): every logical CPU its own entry, as before
-        for (long i = 0; i < cores; ++i) groups.push_back({static_cast<DWORD_PTR>(1) << i, i});
+        for (long i = 0; i < cores; ++i) groups.push_back({static_cast<DWORD_PTR>(1) << i, i, 0});
+    // EfficiencyClass from the speeds: the rank of the group's speed among the distinct ones (0 = slowest); none known: the order above
+    std::vector<long> speeds;
+    for (const SiblingGroup& g : groups)
+        if (g.speed > 0) speeds.push_back(g.speed);
+    std::sort(speeds.begin(), speeds.end());
+    speeds.erase(std::unique(speeds.begin(), speeds.end()), speeds.end());
     std::stable_sort(groups.begin(), groups.end(), [](const SiblingGroup& a, const SiblingGroup& b) { return a.first < b.first; });
     const DWORD need = entry * static_cast<DWORD>(groups.size());
     if (!buffer || *len < need) {
@@ -366,7 +389,8 @@ BOOL GetLogicalProcessorInformationEx(int relationship, SYSTEM_LOGICAL_PROCESSOR
         std::memset(out, 0, entry);
         out->Relationship = RelationProcessorCore;
         out->Size = entry;
-        out->Processor.EfficiencyClass = groups[k].first < performance ? 1 : 0;
+        out->Processor.EfficiencyClass = speeds.size() > 1 ? static_cast<BYTE>(std::lower_bound(speeds.begin(), speeds.end(), groups[k].speed) - speeds.begin())
+                                                           : groups[k].first < performance ? 1 : 0;
         out->Processor.GroupCount = 1;
         out->Processor.GroupMask[0].Mask = groups[k].mask;
         out = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(reinterpret_cast<unsigned char*>(out) + entry);

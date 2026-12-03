@@ -65,8 +65,11 @@ object PhoneDefaults {
         return Math.round(pct).toInt().coerceIn(15, 100).toString()
     }
 
+    /** The overlay prefs' touch camera values (OverlayPrefs), seeded into pkp.ini once. */
+    data class TouchCamera(val speed: Int = 200, val invertX: Boolean = false, val invertY: Boolean = false)
+
     /** [root]: the data root (absolute). Returns whether controls.ini changed (pkp.ini is always saved by the caller). */
-    fun apply(ini: Ini, controls: Ini, root: String, f: Facts): Boolean {
+    fun apply(ini: Ini, controls: Ini, root: String, f: Facts, cam: TouchCamera = TouchCamera()): Boolean {
         fun missing(s: String, k: String, v: String) { if (ini.get(s, k).isNullOrBlank()) ini.set(s, k, v) }
         fun raise(s: String, k: String, old: String, v: String) { if (ini.get(s, k)?.trim() == old) ini.set(s, k, v) }
         missing("fs", "save_dir", "save")
@@ -87,6 +90,10 @@ object PhoneDefaults {
         missing("nvn", "compute_shadows", "false")   // checked by eye on a phone: about 1.5 ms of GPU time and 21 MB of copies less per frame
         missing("prompts", "dir", "$root/assets/prompts")   // the icon pack the app copies there: PlayStation and Xbox glyphs
         missing("pkp", "scene_upscaler", "1")   // SGSR (0 off, 1 SGSR, 2 bicubic): the phone default checked by eye
+        // the touch camera numbers the overlay prefs held before the game read them from the ini (percent, 1 = inverted)
+        missing("pkp", "touch_camera_speed", cam.speed.toString())
+        missing("pkp", "touch_camera_invert_x", if (cam.invertX) "1" else "0")
+        missing("pkp", "touch_camera_invert_y", if (cam.invertY) "1" else "0")
         if (lowMemory(f)) {
             // Low memory profile (8 GB phones, measured on a Tensor G2 / Mali-G710): a file-backed game heap in the cache folder (its
             // free space is checked again at every start: GameActivity falls back to the zram heap below HEAP_FILE_FREE_BYTES)

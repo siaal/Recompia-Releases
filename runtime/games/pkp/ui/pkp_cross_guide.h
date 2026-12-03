@@ -7,9 +7,14 @@
 #pragma once
 
 #include "core/pkp_feature.h"
+#include "play_types.h"
 
 namespace nxrt::games::pkp {
 
 extern const Feature kCrossGuideFeature;
+// Any thread: the game's button for the cross's action, from the set the game last stored (A, Y or X; before this module's change of
+// set for a pad's places), Act::None before the first fill. The cross is refilled every frame while it shows; read it while it is
+// drawn (touch: a tap on the cross presses it).
+play::Act cross_button();
 
 }  // namespace nxrt::games::pkp

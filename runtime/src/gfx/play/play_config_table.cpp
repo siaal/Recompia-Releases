@@ -293,7 +293,7 @@ const SettingDef kTable[] = {
     {ROW("display", "height", Int), WHOLE(display.height), .lo = 320, .hi = 16384, .doc = "Windowed client height, remembered."},
     {ROW("display", "keep_aspect", Bool), FLAG(display.keep_aspect), .doc = "Letterbox instead of stretching."},
     {ROW("display", "vram_cap", Bool), FLAG(display.vram_cap),
-     .doc = "On a GPU with 4 GB of video memory or less, a render size that is not set is kept to 2560x1440."},
+     .doc = "On a GPU with 4 GB of video memory or less, a render size that is not set is kept to 2560x1440, and the Desktop PC preset's shadows run at High."},
     {ROW("display", "render_scale", Int), WHOLE(display.render_scale), .lo = 25, .hi = 400, .auto_word = "auto", .auto_at = 0,
      .doc = "Internal resolution in percent of the window (100 = the window's size, more is sharper and slower); auto = the "
             "console's own resolution, upscaled to the window; ignored with a fixed size. Next start."},
@@ -415,6 +415,7 @@ const SettingDef kTable[] = {
     {ROW("pad", "alt_orbit", Retired)},
     {ROW("upscale", "xess_dll", Retired)}, {ROW("upscale", "frame_generation", Retired)},
     {ROW("display", "view_distance", Retired)},   // #249: the view distance is the console's
+    {ROW("display", "pool_residency", Retired)},  // read only at start: the launcher's [nvn] pool_residency (in pkp.ini) replaced the in-game row
     {ROW("fps", "thermal", Retired)},   // the heat and load lines are part of [fps] detail 2 (Full) on a phone
 };
 

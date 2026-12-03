@@ -23,6 +23,9 @@
 //
 // A visitor's search that finds nothing (the host not up yet) is made again every kSearchWait, not on the growing backoff: a search costs
 // nothing, and a visitor started before the host would otherwise wait up to kMaxWait after the host is up.
+// Searches that keep finding nothing leave the visitor playing in its own world with no curtain (the curtain needs a found session), so
+// from kNoHostAfter a notice says the host was not found, again every kNoHostEvery, with a log line naming the usual causes (#1132: a
+// friend on another build or mods is hidden from the scan, an own relay the friend cannot reach gives no room list). Found: it goes.
 // The curtain (pkp_coop_curtain.cpp) covers a visitor's travel: from the join request until it can walk in the host's world (at most
 // kArrivalCover after the session is up: a dialog of the game's may wait for A there, so a hint says so from kHintAfter), and again
 // around the warp, which waits for the cover to be opaque (at most kWarpWait). When the session ends it covers the trip home until the
@@ -41,6 +44,7 @@
 #include <string>
 
 #include "nxrt/log.h"
+#include "nxrt/notices.h"
 #include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::session {
@@ -56,6 +60,8 @@ constexpr uint32_t kSmSearched = 1u << 4;
 
 constexpr double kFirstWait = 3.0, kMaxWait = 30.0;      // backoff between tries
 constexpr double kSearchWait = 2.0;                      // between a visitor's searches that found nothing
+constexpr double kNoHostAfter = 20.0, kNoHostEvery = 60.0, kNoHostShown = 12.0;   // the no-host notice: first, repeat, on screen
+constexpr const char* kNoHostNotice = "coop.session";
 constexpr double kArrivalCover = 16.0, kHintAfter = 6.0, kWarpWait = 1.0, kWarpHold = 0.6, kLeaveCover = 6.0;
 constexpr double kOpenTimeout = 30.0, kSearchTimeout = 15.0, kJoinTimeout = 30.0;
 
@@ -96,6 +102,9 @@ struct State {
     double stage_since = 0.0;
     int fallback_stage = -1;   // the stage whose settling by the stability fallback (not play mode) was logged
     double blocked_since = 0.0;   // the next try is due and the session manager idle, but the player cannot walk: since when (0: not)
+    // A visitor's searches that found no session, since the last one that did (no_host).
+    double unfound_since = 0.0, no_host_said = 0.0;   // 0: none / not said yet
+    unsigned unfound = 0;
 };
 State& st() {
     static State s;
@@ -135,12 +144,41 @@ void start(::Ctx* c, State& s, uint64_t sm, double now) {
     s.started = now;
 }
 
+// A visitor's search that found no session (or did not finish): from kNoHostAfter the notice and a summary line, every kNoHostEvery.
+void no_host(State& s, double now) {
+    if (s.unfound++ == 0) s.unfound_since = now;
+    const double waited = now - s.unfound_since;
+    if (waited < kNoHostAfter || (s.no_host_said != 0.0 && now - s.no_host_said < kNoHostEvery)) return;
+    s.no_host_said = now;
+    notices::post(kNoHostNotice, strings::get(base(), strings::Str::CoopNoHostYet), kNoHostShown);
+    NXLOG_W(kTag,
+            "Co-op session (visit): no host found in %.0f s (%u searches; this game is in its own world). Usual causes: the host's game is "
+            "not running or not in its world yet, the host is on another Recompia build or other gameplay mods (hidden from the scan: see "
+            "the 'coop: mp:' and 'coop: compat:' lines), or this PC cannot reach the group's relay (an own relay on the creator's PC needs "
+            "the same network or VPN, or an open port)",
+            waited, s.unfound);
+}
+
+// A visitor's search found a session: the no-host notice goes, and how long it took is logged once it was said.
+void host_found(State& s, double now) {
+    if (s.no_host_said != 0.0) {
+        notices::post(kNoHostNotice, "", 0.0);
+        NXLOG_I(kTag, "Co-op session (visit): found the host after %.0f s (%u searches with none)", now - s.unfound_since, s.unfound);
+    }
+    s.unfound = 0;
+    s.unfound_since = s.no_host_said = 0.0;
+}
+
 // A finished search: joins the first result (the relay room holds only this group's session), or searches again later.
 void searched(::Ctx* c, State& s, uint64_t sm, double now) {
     const uint32_t results = guest::rd<uint32_t>(sm + kSmResults);
     const bool found = (guest::rd<uint32_t>(sm + kSmFlags) & kSmSearched) && results != 0;
     drop::on_search(found);   // a member that lost its session and finds none closes (pkp_coop_drop.cpp)
-    if (!found) return retry_later(s, now, "no session found yet", false);
+    if (!found) {
+        no_host(s, now);
+        return retry_later(s, now, "no session found yet", false);
+    }
+    host_found(s, now);
     if (!(guest::call(c, base() + kJoin, 0) & 1)) return retry_later(s, now, "the session manager refused to join");
     s.step = Step::Joining;
     s.started = now;
@@ -297,6 +335,7 @@ void tick(::Ctx* c, bool in_game) {
             s.up_at = now;
             if (s.leaving) curtain::lift();
             s.leaving = false;
+            host_found(s, now);   // a session the game joined some other way still takes the notice away
         }
         s.step = Step::Up;
         s.backoff = kFirstWait;
@@ -351,7 +390,10 @@ void tick(::Ctx* c, bool in_game) {
             return;
         case Step::Searching:
             if (idle) searched(c, s, sm, now);
-            else if (now - s.started > kSearchTimeout) retry_later(s, now, "the search did not finish");
+            else if (now - s.started > kSearchTimeout) {
+                no_host(s, now);
+                retry_later(s, now, "the search did not finish");
+            }
             return;
         case Step::Joining:
             if (!in_game) s.loaded = true;

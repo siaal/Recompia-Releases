@@ -313,6 +313,14 @@ void watch_work(State& s, double t, bool session_start) {
         const bool changed = !same_job(now, was);
         if (changed && (has_job(now) || has_job(was)) && lines++ < kWorkLinesMax)
             NXLOG_I(kTag, "Co-op trace: work %s", work_line(i, now).c_str());
+        // The job's two edges a talk depends on: finished (end set: the next talk offers the take) and collected (taken rose, or a
+        // finished job's record cleared: the take's event 0xe7a gave the items).
+        if (changed && has_job(now) && now.end && !was.end)
+            NXLOG_I(kTag, "Co-op trace: work of chara %u is ready to collect (made %u, taken %u, recipe %u, %s)", i, now.made, now.taken,
+                    now.recipe, whose);
+        if (changed && has_job(was) && was.end && (now.taken > was.taken || !has_job(now)))
+            NXLOG_I(kTag, "Co-op trace: work of chara %u collected (taken %u -> %u of %u made%s, %s)", i, was.taken, now.taken, was.made,
+                    has_job(now) ? "" : ", record cleared", whose);
         if (changed || now.timer != was.timer) {
             now.timer_since = t;
         } else {

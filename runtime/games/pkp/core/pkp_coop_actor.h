@@ -92,6 +92,7 @@ struct Record {
     uint16_t content = 0;
 };
 bool running(Record* out);
+uint64_t running_record();   // that record's address (on every process; 0: none since the frame's tick)
 
 // The ledger's domains (RE-Q1-Q25 Q1: the leaves of the contents evaluator; a quest's state, an ability and a scene's played bit
 // are read by no leaf, so nothing credits them).

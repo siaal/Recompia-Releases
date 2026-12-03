@@ -23,6 +23,8 @@ enum class EventType : uint8_t {
     WindowFocusGained, WindowFocusLost,
     WindowMinimized, WindowRestored,
     WindowFullscreenChanged,      // window: size in pixels; flags bit0 = now fullscreen
+    FingerDown, FingerUp, FingerMotion,   // finger: id (SDL finger id, unique while it is down), x, y in window pixels
+    FingerCancel,                 // finger: the system took the touch back (SDL_EVENT_FINGER_CANCELED): released, never a lift
 };
 
 // kFlagTouch (mouse motion and buttons): SDL made this mouse event from a finger on a touch screen (its mouse id is SDL_TOUCH_MOUSEID).
@@ -43,6 +45,7 @@ struct Event {
         struct { uint32_t id; uint8_t button; } gpbutton;
         struct { uint32_t id; uint8_t axis; int16_t value; } gpaxis;
         struct { int32_t w, h; } window;
+        struct { uint64_t id; float x, y; } finger;
     } u = {};
 };
 

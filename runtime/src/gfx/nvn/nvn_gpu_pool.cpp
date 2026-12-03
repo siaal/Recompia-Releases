@@ -33,6 +33,8 @@
 #include "nvn_thread.h"
 #include "nvn_mirror_cap.h"
 #include "nvn_gpu_pool_internal.h"
+#include "nvn_pool_residency.h"
+#include "nvn_pool_residency_detect.h"
 #include "../../os/os_android_ahb.h"
 
 namespace nxrt::nvn::be {
@@ -1159,6 +1161,9 @@ int64_t arm_budget_ns() {
     return ns;
 }
 
+}  // namespace
+
+namespace pool_detail {
 bool arm_in_budget() {
     const int64_t b = arm_budget_ns();
     if (!b || g_arm_spent_ns < b) return true;
@@ -1172,6 +1177,9 @@ bool arm_timed(mem::ww::Region* r, uint64_t first, uint64_t count) {
     g_arm_spent_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     return ok;
 }
+}  // namespace pool_detail
+
+namespace {
 
 std::atomic<int64_t> g_st_dev_binds{0}, g_st_host_binds{0}, g_st_copied{0}, g_st_hot{0};
 // statistics for the summary line (render thread): binds by use (to the copy / to the pool / not eligible), pages made stale by GPU writes by use
@@ -1217,6 +1225,12 @@ MirrorCap mirror_budget() {
     const gfx::DeviceFeatures& ft = device().features();
     const bool supported = ft.sparse_binding && ft.sparse_residency_buffer && ft.sparse_queue;
     c.sparse = mirror_sparse(c, discrete, supported, allowed);
+    // [nvn] pool_residency: sparse copies on any card it runs on (it checked discrete, supported and allowed), whatever the fixed cap says
+    if (residency_wants_sparse()) {
+        c.sparse = true;
+        if (!c.bytes) c.chunk_bytes = kMirrorChunkSmall;
+        NXLOG_I(kTag, "pool copies: the pool residency replaces this cap with the driver's memory budget (nvn_pool_residency.cpp)");
+    }
     const char* not_sparse = "";      // a small cap that keeps its chunks: why (a large cap or no copies say nothing, as before)
     if (!c.sparse && c.bytes && c.bytes < kMirrorLargeCap)
         not_sparse = !allowed ? " ([nvn] mirror_sparse = off)" : !discrete ? " (not a discrete GPU)" : " (no sparse buffer binding on this device)";
@@ -1237,7 +1251,8 @@ const MirrorCap& mirror_cfg() {
 }  // namespace
 
 namespace pool_detail {
-uint64_t mirror_cap_bytes() { return mirror_cfg().bytes; }
+// [nvn] pool_residency: the driver's memory budget instead of the fixed cap (nvn_pool_residency.h)
+uint64_t mirror_cap_bytes() { return residency_on() ? residency_cap_bytes() : mirror_cfg().bytes; }
 uint64_t chunk_bytes() { return mirror_cfg().chunk_bytes; }
 }  // namespace pool_detail
 
@@ -1254,14 +1269,18 @@ void bit_put(std::vector<uint64_t>& v, uint64_t i, bool on) {
 }
 }  // namespace pool_detail
 
-namespace {
-
+namespace pool_detail {
 bool page_valid(const Mirror& m, uint64_t p) { return mem::ww::page_valid(m.ww, p); }
+}  // namespace pool_detail
+
+namespace {
 void out_register(Mirror* m);
 bool new_servable(const Mirror& m, uint64_t first, uint64_t last);
 
 bool range_valid(const Mirror& m, uint64_t first, uint64_t count) { return mem::ww::all_valid(m.ww, first, count); }
+}  // namespace
 
+namespace pool_detail {
 Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp) {
     if (pg->mirror || pg->mirror_tried) return pg->mirror;
     pg->mirror_tried = true;
@@ -1314,6 +1333,9 @@ Mirror* mirror_for(PoolGpu* pg, MemoryPool* mp) {
     g_mirrors.push_back(pg->mirror);
     return pg->mirror;
 }
+}  // namespace pool_detail
+
+namespace {
 
 // The CPU wrote these pages since their copy: they wait for the next draw that wants them. A copy the CPU overwrote before any draw read it
 // was wasted (data the game writes for one frame, a ring buffer): after kHotHits of those in a row the page is hot and stays in the pool for
@@ -1329,26 +1351,46 @@ void absorb_writes(Mirror& m, uint32_t now) {
         ft::split_add(ft::kCntWwWords, mem::ww::take_stats().words - w0);
     }
     m.st_written += static_cast<int64_t>(g_written_tmp.size());
+    // [nvn] pool_residency: its own hot rule (nvn_pool_residency.h residency_hot_rule), so pages the game rewrites every few frames stop
+    // faulting; the copies' rule below otherwise
+    const bool res = residency_on();
+    const ResidencyHotRule rr = res ? residency_hot_rule() : ResidencyHotRule{};
+    const uint32_t window = res ? rr.gap : kHotWindow;
+    const uint8_t hits = res ? rr.hits : kHotHits;
+    const bool window_on = res || hot_used_on();
     for (uint64_t p : g_written_tmp) {
         const size_t i = static_cast<size_t>(p);
         bit_put(m.want, p, false);
         if (m.copied_at[i] == 0) continue;                     // never copied: nothing was wasted
-        const bool soon = hot_used_on() && now - m.copied_at[i] <= kHotWindow;   // rewritten right after its copy: per-frame data
+        const uint32_t age = now - m.copied_at[i];
+        const bool soon = window_on && age <= window;          // rewritten right after its copy: per-frame data
+        if (res) residency_note_rewrite(m, p, age);
         if (bit_get(m.used, p) && !soon) {
             m.score[i] = 0;
             m.backoff[i] = 0;
             continue;
         }
-        if (++m.score[i] >= kHotHits) {
+        if (++m.score[i] >= hits) {
+            if (res) residency_note_hot(m, p);
             if (m.hot_until[i] <= now) g_st_hot.fetch_add(1, std::memory_order_relaxed);
-            m.hot_until[i] = now + (kHotHold << m.backoff[i]);
-            if (m.backoff[i] < kHotMaxShift) ++m.backoff[i];
+            if (res) {
+                m.hot_until[i] = now + rr.hold;
+            } else {
+                m.hot_until[i] = now + (kHotHold << m.backoff[i]);
+                if (m.backoff[i] < kHotMaxShift) ++m.backoff[i];
+            }
             m.score[i] = 0;
         }
     }
 }
 
+}  // namespace
+
+namespace pool_detail {
 bool new_get(const Mirror& m, uint64_t p) { return (m.gpu_new[static_cast<size_t>(p >> 6)].load(std::memory_order_acquire) >> (p & 63)) & 1; }
+}  // namespace pool_detail
+
+namespace {
 
 bool copyable(const Mirror& m, uint64_t i, uint32_t now) {
     return bit_get(m.want, i) && !page_valid(m, i) && !new_get(m, i) && m.hot_until[static_cast<size_t>(i)] <= now && !mem::ww::page_banned(m.ww, i);
@@ -1364,6 +1406,8 @@ void log_summary(uint32_t now) {
             valid += page_valid(*m, p) ? 1 : 0;
             hot += m->hot_until[static_cast<size_t>(p)] > now ? 1 : 0;
         }
+    if (detect_active())      // the pool residency's detector (log only): host-memory reads, hot pages, the cap used up
+        detect_note_pool(g_st_dev_binds.load(), g_st_host_binds.load(), hot * kPageBytes, g_released_n, sparse_live() && sparse_starved());
     char sp[224] = "";
     if (sparse_live()) sparse_log(sp, sizeof sp);   // sparse copies: granules bound now, and the binds of this period (since the last summary)
     NXLOG_I(kTag, "pool mirrors: %zu, %llu MiB, valid %llu MiB, hot %llu KiB; binds to mirrors %lld, to pools %lld; copied %lld MiB; write faults %llu; "
@@ -1562,6 +1606,12 @@ BufRef resolve_read(uint64_t gpu_address, uint64_t size, int use) {
     BufRef out = resolve_in_pool(gpu_address, size, &mp, &pg, &poff);
     if (!g_mirror_on) return out;
     if (!out.ok || !pg || !size) { g_use_skip[use % 3]++; g_skip_why[0]++; return out; }
+    // [nvn] pool_residency: served from the copy at once (nvn_pool_residency.cpp); a read it leaves goes through the copies' logic below
+    if (residency_on() && residency_read(pg, mp, poff, size, use, &out)) {
+        g_st_dev_binds.fetch_add(1, std::memory_order_relaxed);
+        g_use_dev[use % 3]++;
+        return out;
+    }
     MirrorWindow w;
     const int why = mirror_window(pg, mp, poff, size, &w);
     if (why && why != kWinBinding) { g_use_skip[use % 3]++; g_skip_why[why]++; return out; }
@@ -1695,6 +1745,7 @@ bool note_gpu_write(uint64_t gpu_address, uint64_t size, int use) {
     for (uint64_t p = first; p <= last && !stale; ++p) stale = page_valid(m, p);
     mem::ww::invalidate(m.ww, first, last - first + 1);
     for (uint64_t p = first; p <= last; ++p) bit_put(m.want, p, false);
+    if (residency_on()) residency_note_gpu_write(m, first, last);
     return stale;
 }
 
@@ -1710,6 +1761,7 @@ void mirror_begin_submit(Frame& f, bool on) {
     }
     const uint32_t now = presents_now();
     log_summary(now);
+    if (residency_on()) residency_begin_submit(f);   // [nvn] pool_residency: its reads copy into this submission's prologue
     if (sparse_live()) sparse_poll(false);    // granules whose bind has run serve this submission's copies and draws
     uint64_t budget = kCopyBudget;
     bool barrier_done = false;
@@ -1795,6 +1847,14 @@ void mirror_begin_submit(Frame& f, bool on) {
         if (gpass_on()) gpass_stamp(f, "mirror", 0);      // GPU pass profiler: the copies of this submission
     }
     if (sparse_live()) sparse_submit();       // the granules asked for so far: used by a later submission, once bound
+}
+
+void mirror_end_submit(Frame& f) {
+    if (residency_on()) residency_end_submit(f);
+}
+
+void mirror_note_loading(bool loading) {
+    if (detect_active()) detect_note_submit(loading);
 }
 
 void mirror_destroy(PoolGpu* p) {

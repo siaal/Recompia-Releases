@@ -7,10 +7,12 @@
 // 0x7101f72780) and a nonzero effective alpha (+0x113 = +275); the visible ones then emit their primitives through the draw context (x1).
 // Pooled layouts are never handed to the draw, so "a pane of this layout went through a draw this frame" is the drawn test. The hooks sit
 // on each draw's flag store (pane in x0, x21 for 0x7101f77fe0); pane +216 is its layout (the draw reads [pane+0xd8]+0x2e0, the layout's
-// renderer, as 0x7101f56180 does). The scan then keeps only layouts drawn in the last kDrawnFrames frames.
+// renderer, as 0x7101f56180 does). The scan then keeps only layouts drawn lately (g_drawn_frames, see frame_tick).
 #include "ui/pkp_menu_internal.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -19,12 +21,36 @@
 namespace nxrt::games::pkp::menu_detail {
 
 constexpr size_t kPaneLayout = 216;
-constexpr uint32_t kDrawnFrames = 3;
+uint32_t g_drawn_frames = kDrawnFrames;      // what "lately" means for every scan, in play-mode frames (main thread; frame_tick sets it)
 constexpr size_t kDrawnSlots = 4096;
 std::atomic<uint64_t> g_drawn_key[kDrawnSlots];
 std::atomic<uint32_t> g_drawn_frame[kDrawnSlots];
 std::atomic<uint32_t> g_frame{1};             // play mode frames (menu_in_game runs once per frame)
 std::atomic<uint64_t> g_draw_calls{0};
+
+// "Drawn lately" is the play-mode frames of the last 100 ms (two game frames at 24 fps), not a fixed count: play mode runs a frame per
+// pass of its loop, not per game frame (60 to 760 a second on a headless desktop against 24 to 60 game frames), and the bag draws parts
+// of itself on alternate game frames. A fixed 3 frames lasted 4 to 50 ms, so at a fast loop the menu pointer's scan found no layout
+// between two game frames on about a third of its frames (the main menu's click then pressed A "on ''"). The rate is measured over
+// windows of 100 ms; the first window, or one after a pause of a second or more, keeps the plain bar.
+void frame_tick() {
+    constexpr double kLatelyMs = 100.0;
+    State& s = st();
+    const uint32_t f = g_frame.fetch_add(1, std::memory_order_relaxed) + 1;
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - s.rate_at).count();
+    if (ms < kLatelyMs) return;
+    const double per_ms = ms < 1000.0 ? (f - s.rate_frame) / ms : 0.0;
+    g_drawn_frames = std::max(kDrawnFrames, static_cast<uint32_t>(std::min(per_ms * kLatelyMs, 10000.0)));
+    s.rate_at = now;
+    s.rate_frame = f;
+}
+
+// Drawn at frame f, after the frame the top screen last changed in (frames wrap: the difference's sign). That frame itself does not
+// count: the old screen's last draw can land in it.
+bool since_screen_change(uint32_t f) {
+    return static_cast<int32_t>(f - st().screen_frame.load(std::memory_order_acquire)) > 0;
+}
 
 size_t drawn_slot(uint64_t lay) { return static_cast<size_t>((lay >> 4) * 0x9e3779b97f4a7c15ull >> 52) & (kDrawnSlots - 1); }
 
@@ -37,14 +63,16 @@ void drawn_mark(uint64_t lay, uint32_t frame) {
     }
 }
 
-// The layout went through a pane draw in the last kDrawnFrames frames.
+// The layout went through a pane draw in the last g_drawn_frames frames, since the last screen change.
 bool drawn_recent(uint64_t lay) {
     const uint32_t now = g_frame.load(std::memory_order_relaxed);
     size_t h = drawn_slot(lay);
     for (int k = 0; k < 32; ++k, h = (h + 1) & (kDrawnSlots - 1)) {
         const uint64_t key = g_drawn_key[h].load(std::memory_order_relaxed);
         if (key == 0) return false;
-        if (key == lay) return now - g_drawn_frame[h].load(std::memory_order_relaxed) <= kDrawnFrames;
+        if (key != lay) continue;
+        const uint32_t f = g_drawn_frame[h].load(std::memory_order_relaxed);
+        return now - f <= g_drawn_frames && since_screen_change(f);
     }
     return false;
 }
@@ -85,7 +113,7 @@ bool pane_mark(uint64_t pane, uint32_t frame) {
     return false;
 }
 
-// The pane's draw record: kNoRecord, kStale (drawn, but more than kDrawnFrames frames ago; *age set) or kFresh (*out = its drawn rectangle).
+// The pane's draw record: kNoRecord, kStale (drawn, but more than g_drawn_frames frames ago or before the last screen change; *age set) or kFresh (*out = its drawn rectangle).
 int pane_record(uint64_t pane, Pane* out, uint32_t* age) {
     const uint32_t now = g_frame.load(std::memory_order_relaxed);
     size_t h = pane_slot(pane);
@@ -97,7 +125,7 @@ int pane_record(uint64_t pane, Pane* out, uint32_t* age) {
         const uint32_t f = d.frame.load(std::memory_order_acquire);
         if (f == 0) return kNoRecord;
         *age = now - f;
-        if (*age > kDrawnFrames) return kStale;
+        if (*age > g_drawn_frames || !since_screen_change(f)) return kStale;
         float m[16];
         std::memcpy(m, d.m, sizeof m);
         for (float v : m)

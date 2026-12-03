@@ -432,6 +432,7 @@ static float attachment_scale(const Texture& t) {
         // the guest made them (0.5: half the size per side). Multiplies the shadow quality's scale.
         static const float trim = static_cast<float>(std::clamp(nxrt::config_get_double("gfx", "shadow_map_scale", 1.0), 0.25, 1.0));
         const float ss = gfx::tuning().shadow_scale.load(std::memory_order_relaxed) * trim;   // live: tex_scale_wanted differs from the image's scale, the next pass remakes it
+        gfx::tuning().shadow_map_scale.store(ss, std::memory_order_relaxed);   // the performance report's settings line
         static int logged = 0;
         if (logged++ < 8) NXLOG_I(kTag, "shadow map candidate: texture %u %s %ux%u (shadow scale %.2f: rendered at %ux%u)", t.id, t.fmt->name, t.b.width, t.b.height, ss,
                                  static_cast<unsigned>(t.b.width * ss), static_cast<unsigned>(t.b.height * ss));

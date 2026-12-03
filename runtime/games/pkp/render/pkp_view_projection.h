@@ -35,6 +35,9 @@ struct Clip {
 Clip to_clip(const View& v, const float p[3]);
 // Clip space to picture pixels (w x h, top left 0, 0). The caller keeps w above kNear.
 void to_picture(const View& v, const Clip& c, float w, float h, float* px, float* py);
+// The ray through picture point pu, pv (0..1, v down): its origin (the view's projection centre) and unit direction. False when the
+// view cannot be inverted (a degenerate matrix or look-at). Any thread (it reads only v).
+bool picture_ray(const View& v, float pu, float pv, float origin[3], float dir[3]);
 inline constexpr float kNear = 1.f;   // world units: points closer to the eye plane than this are clipped
 
 }  // namespace nxrt::games::pkp::view_projection

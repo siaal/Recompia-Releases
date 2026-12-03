@@ -249,8 +249,11 @@ enum class Site : uintptr_t {
     StoryRelease,     // the scripted release before it: an escort that follows nobody is released too
     PartyRequest,     // the host's RequestPartyNPC handler: a member's leave of a creature another player leads is refused, so a
                       // teammate's leave only ever takes its own follower
+    // ---- a member's story orders (pkp_coop_orders.cpp) ----
+    StoryOrder,       // a contents action that orders a character (walk, place, pose, join): on a member, one of a record of its
+                      // own claims is made on the authority, where the character's AI runs
     // ---- a creature's talk record flag a member's talk arms (pkp_coop_talkrec.cpp) ----
-    TalkRecArmed,     // script callback 195's set of the talk record's +0x10: a member's is set in the authority's record too
+    TalkRecArmed,    // script callback 195's set of the talk record's +0x10: a member's is set in the authority's record too
     // ---- the Star Piece swap in a member's talk (pkp_coop_talk.cpp) ----
     TalkSwapParent,   // script callback slot 119's parent term: a member's is the group's record of the creature, as for the host
     // ---- the contents notices (pkp_coop_feed.cpp) ----
@@ -504,6 +507,21 @@ constexpr CoopSite kSites[] = {
     {{0x2a1f44, kPacibsp, true}, Site::StoryRelease},       // x0 = &the creature's actor id
     {{0x2a1ed4, 0xf0018f09u, true}, Site::StoryFollow},      // adrp x9, 0x3484000 (x0 = &the creature's actor id, w1 the flag)
     {{0x5519bc, kPacibsp, true}, Site::PartyRequest},        // x0 = the message, w21 = the sender's member index (0x547980)
+    // a member's story orders (pkp_coop_orders.cpp): the order actions of the contents interpreter 0x12f690, x0 = the action's words
+    {{0x12b29c, kPacibsp, true}, Site::StoryOrder},          // 0x4b1
+    {{0x12c98c, kPacibsp, true}, Site::StoryOrder},          // 0xdb4
+    {{0x12caf4, 0xb9400408u, true}, Site::StoryOrder},       // 0xdb7: ldr w8, [x0, #4]
+    {{0x12cb40, 0xb9400408u, true}, Site::StoryOrder},       // 0xdc3: ldr w8, [x0, #4]
+    {{0x12cb70, 0xaa0003e8u, true}, Site::StoryOrder},       // 0xdc4: mov x8, x0
+    {{0x12cba0, kPacibsp, true}, Site::StoryOrder},          // 0xdc6
+    {{0x12cd54, 0xb9400408u, true}, Site::StoryOrder},       // 0xdca: ldr w8, [x0, #4]
+    {{0x12cd88, 0xb9400408u, true}, Site::StoryOrder},       // 0xdcd: ldr w8, [x0, #4]
+    {{0x12cdc4, kPacibsp, true}, Site::StoryOrder},          // 0xdd0
+    {{0x12ce90, 0xb9400400u, true}, Site::StoryOrder},       // 0xdd4: ldr w0, [x0, #4]
+    {{0x12cfb0, 0xb9400401u, true}, Site::StoryOrder},       // 0xded: ldr w1, [x0, #4]
+    {{0x12d09c, 0xb9400401u, true}, Site::StoryOrder},       // 0xdf4: ldr w1, [x0, #4]
+    {{0x12d558, 0xaa0003e8u, true}, Site::StoryOrder},       // 0xdf6: mov x8, x0
+    {{0x12d6dc, kPacibsp, true}, Site::StoryOrder},          // 0xe02
     // a creature's talk record flag a member's talk arms (pkp_coop_talkrec.cpp)
     {{0x4ae7e8, 0x940b4132u, false}, Site::TalkRecArmed},    // bl 0x77ecb0 (after strb w9, [x8, #0x10] off Cloud Island; w23 = chara)
     // the Star Piece swap in a member's talk (pkp_coop_talk.cpp)
@@ -691,6 +709,7 @@ int hook(::Ctx* c, uint64_t addr, void* user) {
         case Site::StoryLeave: return coop::follow::on_story_leave(c);
         case Site::StoryRelease: return coop::follow::on_story_release(c);
         case Site::PartyRequest: return coop::follow::on_party_request(c);
+        case Site::StoryOrder: return coop::orders::on_action(c, addr - st().base);
         case Site::TalkRecArmed: return coop::talkrec::on_armed(c);
         case Site::TalkSwapParent: return coop::talk::on_swap_parent(c);
         case Site::ContentsNotice: return coop::feed::on_notice(c);
@@ -910,6 +929,7 @@ void remove() {   // the registry has removed the hooks
     coop::repairs::reset();
     coop::follow::reset();
     coop::carry::reset();
+    coop::offer::reset();
     coop::savecopy::reset();
     coop::stage::reset();
     coop::drop::reset();

@@ -53,7 +53,19 @@
 //   - a kit is placed next to its buyer (census B-S06): the buyer's cell and stage (the game's 0x84f64 on its own player, read when it
 //     bought a place-class entry) travel with the purchase and sit in the log, and the host's replay of it arms that cell for the
 //     one grant call (pkp_coop_purchase_world.cpp) when the buyer stood in the kit's stage; otherwise the game's own cell (the
-//     host's player) as before;
+//     host's player) as before. The game tries that one cell only, so a buyer's cell it refused (a wall, the counter, a chunk the
+//     host has not loaded) is refused again on every retry: after one refusal the kit's later tries use the game's own cell (before,
+//     such a kit was tried at the refused cell for good and never appeared);
+//   - a kit is given once: a replay whose kit (an object of its object id, or of the building it becomes) already stands in the
+//     stage, or whose building was built (in the kit's home area), is done without a grant; one counts as placed when a cabinet
+//     record was taken or a building object appeared (pkp_coop_purchase_world.cpp kit_scan). One still not placed after kTries
+//     answered 1 is skipped as before; the one-time rows' repair puts its row back on sale when no kit stands;
+//   - this player's own buy of a one-time row (stock-limited, not a daily row) is checked once it had kCheckAfter to land: a bag item
+//     in the bag (its count grew by the count bought), a recipe known, every recipe of a recipe set known. One that did not land is
+//     given again here by the game's own grant (kTries, kRetryAfter apart), logged; a kit is the host world's (a member's is the
+//     log's; the authority's own is looked at by the one-time rows' repair, pkp_coop_purchase_repair.cpp);
+//   - a member whose game is in the host's world but whose channel is not up yet (link::Standing::Joining) logs its purchase too: it
+//     waits in `unsent` until the channel is up;
 //   - a kit that waited for its area or was refused for kParkAfter is parked (census B-W17: it held the mark, and every purchase
 //     more than kWindow after it was never applied): it moves out of the window into the parked list of this save (below), the mark
 //     moves over it, and it is still tried whenever its area is reached (one parked give per safe moment, before the window's). At
@@ -102,6 +114,8 @@ constexpr uint64_t kVisitorCheck = layout::kOnline;   // () -> bit 0; the buy se
 constexpr uint64_t kEntryToItem = 0x63e3b8;   // (shop manager, entry) -> the entry's item (bits 0..12)
 constexpr uint64_t kShopManager = layout::kChallengeManager;   // main + : the manager that also holds the shop's stock
 constexpr uint32_t kEntryMax = 0x7ff;         // entries 1..0x7ff (the grant's own check)
+constexpr uint64_t kShopRecords = 0x6ae708;   // save root + : the own shop records, 8 bytes per entry (pkp_coop_stock.cpp)
+constexpr uint8_t kShopBoughtBit = 0x02;      // record +1: the bought bit kBought sets
 constexpr uint32_t kCountMax = 999;
 constexpr uint64_t kItemCategory = 0x3a;      // item record + : u8 category (the grant's switch, 0x0e..0x15)
 constexpr uint8_t kCategoryEvent = 0x12;      // the grant queues the item's scripted event (PP Up, the handy bag, Packing Tips)
@@ -125,10 +139,14 @@ constexpr size_t kKeyBytes = kMemberKeyBytes;
 constexpr size_t kEntryBytes = 4 + kKeyBytes + 2 + 2 + 4 + 2 + 1;   // seq, buyer, entry, count, the buyer's cell, z, its stage
 constexpr size_t kPerMessage = 32;                     // entries in one PurchaseLog
 constexpr char kFileMagic[8] = {'P', 'K', 'P', 'C', 'P', 'U', 'R', '2'};
+constexpr char kFileMagicV1[8] = {'P', 'K', 'P', 'C', 'P', 'U', 'R', '1'};   // builds before 0.21.0
+constexpr size_t kEntryBytesV1 = 4 + kKeyBytes + 2 + 2;                      // seq, buyer, entry, count
 constexpr double kAskEvery = 10.0;   // seconds between two asks while a gap stays
 constexpr uint32_t kAskMax = 18;     // asks in a row that no PurchaseLog answered before they stop (3 min)
 constexpr double kRetryAfter = 30.0;
 constexpr int kTries = 5;
+constexpr double kCheckAfter = 4.0;  // seconds after this player's own one-time buy before it is checked
+constexpr int kHandTries = 1;        // hand deliveries of one own buy that did not land (a bag item, a kit): duplicates over a softlock
 
 struct Entry {
     uint32_t seq = 0;
@@ -147,6 +165,22 @@ struct Retry {
     bool refused_noticed = false;  // the "not placed by the game" line and notice were written
     double since = 0.0;            // a kit: first waited for its area or refused at (0: neither yet)
     bool park_full_logged = false; // the "parked list is full" line was written
+    bool own_cell = false;         // a kit: the game refused the buyer's cell once; later tries use the game's own cell
+};
+
+// This player's own buy of a one-time row, checked once it had time to land (the header's rule).
+enum class Lands { Bag, Recipe, Bundle, World, Unchecked };
+struct Check {
+    uint16_t entry = 0, count = 0;
+    uint32_t item = 0;
+    uint8_t cat = 0;
+    Lands lands = Lands::Unchecked;
+    int before = -1;      // a bag item: the bag's count of it at the grant (-1: not readable then)
+    world::Kit kit;       // a kit: which, its objects in the stage at the grant, and the cabinet records then
+    uint32_t kits_before = 0, buildings_before = 0;
+    world::Snapshot cabinet;
+    double due = 0.0;
+    int tries = 0;        // hand deliveries made
 };
 
 struct State {
@@ -166,6 +200,7 @@ struct State {
     double asked_at = -1e9;
     uint32_t asks = 0;                 // asks since the last PurchaseLog
     double quiet_until = 0.0;          // a received upgrade's scripted event may still run until then
+    std::vector<Check> checks;         // this player's own one-time buys, to be checked
 };
 State& st() {
     static State s;
@@ -300,16 +335,36 @@ void load_log() {
     std::string text;
     if (std::ifstream in{save_files::from_u8(s.log_path), std::ios::binary}) text.assign(std::istreambuf_iterator<char>(in), {});
     const auto* p = reinterpret_cast<const uint8_t*>(text.data());
-    if (text.size() >= 16 && std::memcmp(p, kFileMagic, sizeof kFileMagic) == 0) {
+    // The file of builds before 0.21.0 (PKPCPUR1: entries without the buyer's cell) is read too, so its purchases still not given
+    // stay in the log with the same log id (the save's mark and parked list name it). 0.21.0 replaced it with an empty log, and a
+    // purchase pending in it (a member's kit the host had not placed yet) was lost for good (issue #1069).
+    const bool v2 = text.size() >= 16 && std::memcmp(p, kFileMagic, sizeof kFileMagic) == 0;
+    const bool v1 = text.size() >= 16 && std::memcmp(p, kFileMagicV1, sizeof kFileMagicV1) == 0;
+    if (v2 || v1) {
+        const size_t size = v2 ? kEntryBytes : kEntryBytesV1;
         for (int i = 0; i < 8; ++i) s.log_id |= uint64_t{p[8 + i]} << (8 * i);
-        for (size_t at = 16; at + kEntryBytes <= text.size(); at += kEntryBytes) {
+        for (size_t at = 16; at + size <= text.size(); at += size) {
+            uint8_t raw[kEntryBytes] = {};   // a PUR1 entry: no cell, no stage (stage 0: placed next to the host's player)
+            std::memcpy(raw, p + at, size);
             Entry e;
-            if (!get_entry(p + at, &e) || e.seq != s.log.size() + 1) {
+            if (!get_entry(raw, &e) || e.seq != s.log.size() + 1) {
                 NXLOG_W(kTag, "Co-op purchases: the log file is cut at entry %zu (not in order)", s.log.size() + 1);
                 break;
             }
             s.log.push_back(e);
         }
+        if (v1) {
+            NXLOG_W(kTag, "Co-op purchases: the purchase log file is of an older build (PKPCPUR1, %zu purchases); read and written again "
+                          "in this build's form", s.log.size());
+            if (s.log_id) save_log();
+        }
+    } else if (!text.empty()) {
+        // A file this build cannot read is kept aside, never written over: a newer build's or a broken one still holds purchases.
+        const std::string aside = s.log_path + ".unread";
+        std::string err;
+        const bool kept = write_file_atomic(aside, text, &err);
+        NXLOG_W(kTag, "Co-op purchases: the purchase log file (%zu bytes) is not one this build reads; %s, and a new log is started",
+                text.size(), kept ? journal::fmt("kept as %s", aside.c_str()).c_str() : journal::fmt("not kept: %s", err.c_str()).c_str());
     }
     if (!s.log_id) {
         new_log();
@@ -343,6 +398,16 @@ void append(Entry e) {
     s.pending[e.seq] = e;
     NXLOG_I(kTag, "Co-op purchases: purchase %u: shop entry %u x%u%s", e.seq, e.entry, e.count,
             e.stage ? journal::fmt(" (the buyer stood in area %u at cell %u,%u,%u)", e.stage, e.cell & 0xffff, e.cell >> 16, e.cell_z).c_str() : "");
+}
+
+// How many of the log's purchases this save's own shop records mark bought (save root + 0x6ae709 + entry * 8, bit 1: kBought's bit).
+uint32_t bought_here() {
+    const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
+    if (!r || !guest::ok(r + kShopRecords, (kEntryMax + 1) * 8)) return 0;
+    uint32_t n = 0;
+    for (const Entry& e : st().log)
+        if (guest::rd<uint8_t>(r + kShopRecords + uint64_t{e.entry} * 8 + 1) & kShopBoughtBit) ++n;
+    return n;
 }
 
 // ---- applying ----
@@ -379,6 +444,10 @@ Result give(::Ctx* c, const Entry& e) {
     const uint8_t cat = category(c, item);
     const bool placed = world::is_place_class(c, item, cat);
     world::Snapshot before;
+    world::Kit kit;
+    const bool known_kit = placed && world::kit_of(c, item, &kit);
+    world::KitScan scan_before;
+    bool armed_buyer = false;
     if (placed) {
         if (member_in_session()) {   // the host's world places it; this process only records it as applied
             NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed by the host's world, not given here", e.seq, e.entry);
@@ -394,11 +463,32 @@ Result give(::Ctx* c, const Entry& e) {
             }
             return Result::Wait;
         }
+        if (known_kit) {   // given once: a kit of this building that stands already, or its building built, ends the replay
+            scan_before = world::kit_scan(kit);
+            // The history bit is the building's, one per kit: it says "this kit's purchase is spent" only in the kit's home area (the
+            // rows of areas 12 and 17 that sell the area-1 kit again do not end on it).
+            const bool built = kit.area == area && unlocks::building_built(kit.done_building);
+            NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u, kit object %u, building %u -> %u) before the grant: building %u "
+                          "built %s, %u building objects of %u nodes, kit objects %u, finished building objects %u: %s",
+                    e.seq, e.entry, kit.object, kit.building, kit.done_building, kit.done_building, built ? "yes" : "no",
+                    scan_before.buildings, scan_before.nodes, scan_before.kits, scan_before.done,
+                    scan_before.valid ? scan_before.seen.c_str() : "the placed-object map is not there");
+            if (built || (scan_before.valid && (scan_before.kits || scan_before.done))) {
+                if (!(guest::call(c, base() + kVisitorCheck, 0) & 1)) guest::call(c, base() + kBought, e.entry);
+                NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is not placed again: %s", e.seq, e.entry,
+                        built ? "its building was built" : "a kit of its building stands in this area already");
+                return Result::Done;
+            }
+        }
         before = world::snapshot();
-        if (e.stage == area) {   // next to its buyer (B-S06): the buyer stood in the kit's own area when it bought
+        if (e.stage == area && !r.own_cell) {   // next to its buyer (B-S06): the buyer stood in the kit's own area when it bought
             world::arm(e.cell, e.cell_z);
+            armed_buyer = true;
             NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed next to its buyer's cell %u,%u,%u (area %u)", e.seq, e.entry,
                     e.cell & 0xffff, e.cell >> 16, e.cell_z, area);
+        } else if (e.stage == area) {
+            NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed next to this player: the game refused its buyer's cell "
+                          "%u,%u,%u before", e.seq, e.entry, e.cell & 0xffff, e.cell >> 16, e.cell_z);
         } else {
             NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) is placed next to this player: the buyer's area was %u, the kit's is "
                     "%u", e.seq, e.entry, e.stage, area);
@@ -411,13 +501,36 @@ Result give(::Ctx* c, const Entry& e) {
     --s.remote;
     world::disarm();
     if (called && cat == kCategoryEvent) s.quiet_until = qpc::seconds() + kEventQuiet;
-    // A recipe give that returns 0 had nothing left to give: done. A kit counts only when it is in the world after the call.
+    // A recipe give that returns 0 had nothing left to give: done. A kit counts only when it is in the world after the call: a cabinet
+    // record taken, or a kit object more than before.
     const bool nothing_to_give = !called && (cat == kCategoryRecipe || cat == kCategoryRecipeBundle);
-    const bool given = placed ? called && world::added_since(before) : called;
+    const bool cabinet = placed && world::added_since(before);
+    const world::KitScan scan_after = known_kit ? world::kit_scan(kit) : world::KitScan{};
+    // A building object more than before counts too, whatever its id reads (the id field is read as the game's vt+0x260 reads it; a
+    // wrong read must never place a kit again and again).
+    const bool both = known_kit && scan_before.valid && scan_after.valid;
+    const bool object = both && (scan_after.kits > scan_before.kits || scan_after.buildings > scan_before.buildings);
+    if (placed)
+        NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u) grant answered %d (%s cell); cabinet record taken %s; kit objects %u -> %u, "
+                      "building objects %u -> %u: %s",
+                e.seq, e.entry, called ? 1 : 0, armed_buyer ? "the buyer's" : "this player's", cabinet ? "yes" : "no", scan_before.kits,
+                scan_after.kits, scan_before.buildings, scan_after.buildings, scan_after.valid ? scan_after.seen.c_str() : "no walk");
+    const bool given = placed ? called && (cabinet || object) : called;
     if (!given && !nothing_to_give) {
         // A kit the game refused to place (no room next to the player) is not in the world and cannot be bought again: it is never
-        // given up, and its tries are not counted. Only a call that answered 1 with no new object counts (the object may be there).
+        // given up, and its tries are not counted. A kit the walk of the placed objects reads as not there after a grant that answered
+        // 1 is the same (before, it was skipped as done after kTries and lost). Only a call that answered 1 with no new object while
+        // the walk could not be read counts its tries (the object may be there).
+        if (known_kit && called && scan_after.valid)
+            NXLOG_W(kTag, "Co-op purchases: purchase %u (shop entry %u): the grant answered 1 but no cabinet record and no new building "
+                          "object (kit objects %u, %u building objects: %s)",
+                    e.seq, e.entry, scan_after.kits, scan_after.buildings, scan_after.seen.c_str());
         const bool refused = placed && !called;
+        if (refused && armed_buyer && !r.own_cell) {
+            r.own_cell = true;
+            NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u): the game refused the buyer's cell %u,%u,%u; the next tries use this "
+                          "player's own cell", e.seq, e.entry, e.cell & 0xffff, e.cell >> 16, e.cell_z);
+        }
         if (refused && r.since == 0.0) r.since = qpc::seconds();
         if (refused || ++r.tries < kTries) {
             r.retry_at = qpc::seconds() + kRetryAfter;
@@ -435,8 +548,8 @@ Result give(::Ctx* c, const Entry& e) {
                         r.tries, kTries);
             return Result::Retry;
         }
-        NXLOG_W(kTag, "Co-op purchases: purchase %u (shop entry %u x%u) not given here after %d tries, skipped", e.seq, e.entry,
-                e.count, kTries);
+        NXLOG_W(kTag, "Co-op purchases: purchase %u (shop entry %u x%u) not given here after %d tries, skipped%s", e.seq, e.entry,
+                e.count, kTries, placed ? " (a kit: if none stands, the one-time rows' repair puts its row back on sale)" : "");
         notice::post(strings::get(base(), strings::Str::CoopBuyFailed));
         return Result::Done;
     }
@@ -458,6 +571,140 @@ Result give(::Ctx* c, const Entry& e) {
         NXLOG_I(kTag, "Co-op purchases: purchase %u (shop entry %u x%u, category 0x%x) given here", e.seq, e.entry, e.count, cat);
     }
     return Result::Done;
+}
+
+// ---- this player's own one-time buys (the header's rule) ----
+
+// Where a give of this item lands, for the check. A kit is checked only where this process holds the world (a member's kit is the
+// host's replay); an upgrade's scripted event (0x12) leaves nothing to read.
+Lands lands_of(::Ctx* c, uint32_t item, uint8_t cat) {
+    if (world::is_place_class(c, item, cat)) return member_in_session() ? Lands::Unchecked : Lands::World;
+    if (cat == kCategoryRecipe) return Lands::Recipe;
+    if (cat == kCategoryRecipeBundle) return Lands::Bundle;
+    if (cat == kCategoryEvent || cat == 0) return Lands::Unchecked;
+    return Lands::Bag;
+}
+
+// A recipe item's recipe is known here (the item record's +0xc is its recipe id, 0xa3dc2c); -1 when it cannot be read.
+int recipe_known(::Ctx* c, uint32_t item) {
+    const uint32_t id = world::item_payload(c, item);
+    const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
+    if (!id || id > layout::kRecipeMax || !r || !guest::ok(r + layout::kSaveRecipes + id * layout::kRecipeSize, layout::kRecipeSize))
+        return -1;
+    return guest::rd<uint8_t>(r + layout::kSaveRecipes + id * layout::kRecipeSize + layout::kRecipeFlags) & layout::kRecipeKnown ? 1 : 0;
+}
+
+const char* lands_name(Lands l) {
+    switch (l) {
+    case Lands::Bag: return "the bag";
+    case Lands::Recipe: return "a recipe";
+    case Lands::Bundle: return "a recipe set";
+    case Lands::World: return "the world";
+    default: return "nothing checkable";
+    }
+}
+
+// Did it land: true / false, or -1 while it cannot be told (the bag not readable now).
+int landed(::Ctx* c, const Check& k, std::string* what) {
+    switch (k.lands) {
+    case Lands::Bag: {
+        const int now = bags::count(c, k.item);
+        *what = journal::fmt("bag count %d at the grant, %d now, %u bought", k.before, now, k.count);
+        if (now < 0 || k.before < 0) return -1;
+        return now >= k.before + static_cast<int>(k.count) ? 1 : 0;
+    }
+    case Lands::Recipe: {
+        const int known = recipe_known(c, k.item);
+        *what = journal::fmt("recipe %u known %d", world::item_payload(c, k.item), known);
+        return known;
+    }
+    case Lands::Bundle:   // a set's recipes are not read one by one: the grant again learns what is missing (0: nothing was)
+        *what = "a recipe set: the grant is asked again, it answers 0 when every recipe of it is known";
+        return 0;
+    case Lands::World: {
+        const uint8_t area = world::shop_area(c, k.entry);
+        if (!world::in_stage(area)) {   // the walk reads the loaded stage only: wait for the kit's area
+            *what = "not in the kit's area";
+            return -1;
+        }
+        const world::KitScan now = world::kit_scan(k.kit);
+        const bool built = k.kit.area == area && unlocks::building_built(k.kit.done_building);
+        const bool cabinet = world::added_since(k.cabinet);
+        *what = journal::fmt("kit objects %u at the grant, %u now, finished building objects %u, building %u built %s, cabinet record "
+                             "taken %s: %s",
+                             k.kits_before, now.kits, now.done, k.kit.done_building, built ? "yes" : "no", cabinet ? "yes" : "no",
+                             now.valid ? now.seen.c_str() : "no walk");
+        if (!now.valid) return -1;
+        return built || cabinet || now.kits > k.kits_before || now.buildings > k.buildings_before || now.done ? 1 : 0;
+    }
+    default: return 1;
+    }
+}
+
+void tick_checks(::Ctx* c, bool in_game) {
+    State& s = st();
+    if (s.checks.empty() || !session::can_walk(in_game) || talk::talking()) return;
+    const double now = qpc::seconds();
+    for (size_t i = 0; i < s.checks.size(); ++i) {
+        Check& k = s.checks[i];
+        if (now < k.due) continue;
+        std::string what;
+        const int got = landed(c, k, &what);
+        if (got < 0) {
+            k.due = now + 1.0;
+            continue;
+        }
+        if (got == 1) {
+            if (k.tries)
+                NXLOG_W(kTag, "Co-op purchases: fallback: own buy of shop entry %u (item %u, %s) landed after %d hand deliveries: %s", k.entry,
+                        k.item, lands_name(k.lands), k.tries, what.c_str());
+            else
+                NXLOG_I(kTag, "Co-op purchases: own buy of shop entry %u (item %u, category 0x%x, %s) landed: %s", k.entry, k.item, k.cat,
+                        lands_name(k.lands), what.c_str());
+            s.checks.erase(s.checks.begin() + static_cast<std::ptrdiff_t>(i));
+            return;
+        }
+        const int most = k.lands == Lands::Recipe || k.lands == Lands::Bundle ? kTries : kHandTries;
+        if (k.tries >= most) {
+            NXLOG_W(kTag, "Co-op purchases: fallback: own buy of shop entry %u (item %u, %s) still did not land after %d hand deliveries (%s); "
+                          "left to the one-time rows' repair",
+                    k.entry, k.item, lands_name(k.lands), k.tries, what.c_str());
+            s.checks.erase(s.checks.begin() + static_cast<std::ptrdiff_t>(i));
+            return;
+        }
+        // Not there: the game's own grant again, as a replay (not shared again; a bag gain is credited to the bag record). A recipe set
+        // asked again answers 0 when it had nothing left: that is a landing, not a failure.
+        const int bag_before = k.lands == Lands::Bag ? bags::count(c, k.item) : -1;
+        const world::KitScan kits_before = k.lands == Lands::World ? world::kit_scan(k.kit) : world::KitScan{};
+        const world::Snapshot cabinet_before = k.lands == Lands::World ? world::snapshot() : world::Snapshot{};
+        ++s.remote;
+        bags::gain_begin(c);
+        const bool called = guest::call(c, base() + kGrant, 0, k.entry, k.count, 0) & 1;
+        bags::gain_end(c);
+        --s.remote;
+        if (k.lands == Lands::Bundle) {   // one ask: 0 says every recipe of it was known (landed), 1 that the grant taught missing ones
+            if (called)
+                NXLOG_W(kTag, "Co-op purchases: the normal delivery failed: own buy of shop entry %u (item %u, a recipe set) left recipes "
+                              "unknown; the game's grant asked again taught them (fallback delivery)", k.entry, k.item);
+            else
+                NXLOG_I(kTag, "Co-op purchases: own buy of shop entry %u (item %u, a recipe set) landed: every recipe of it is known",
+                        k.entry, k.item);
+            s.checks.erase(s.checks.begin() + static_cast<std::ptrdiff_t>(i));
+            return;
+        }
+        NXLOG_W(kTag, "Co-op purchases: the normal delivery failed: own buy of shop entry %u (item %u, category 0x%x) did not land in %s "
+                      "(%s); given again by hand through the game's grant (fallback delivery %d of %d): it answered %d",
+                k.entry, k.item, k.cat, lands_name(k.lands), what.c_str(), k.tries + 1, most, called ? 1 : 0);
+        ++k.tries;
+        k.due = now + (called ? kCheckAfter : kRetryAfter);
+        if (k.lands == Lands::Bag) k.before = bag_before;
+        if (k.lands == Lands::World) {
+            k.kits_before = kits_before.kits;
+            k.buildings_before = kits_before.buildings;
+            k.cabinet = cabinet_before;
+        }
+        return;
+    }
 }
 
 // The authority: a kit that waited or was refused for kParkAfter leaves the window (the header's rule); true when it was parked.
@@ -619,10 +866,16 @@ int on_shop_tile(::Ctx* c) {
 
 int on_grant(::Ctx* c) {
     State& s = st();
-    if (s.remote || !link::in_session()) return 0;
+    if (s.remote) return 0;
+    // A member whose game is in the host's world while its channel is not up (Joining: a join, a reconnect) buys from the host's game
+    // all the same: the purchase waits in `unsent` (before, it was not logged at all, and the group never gave it).
+    const bool joining = !link::in_session() && link::standing() == link::Standing::Joining;
+    if (!link::in_session() && !joining) return 0;
     const uint32_t entry = static_cast<uint32_t>(c->x[1]) & 0xffff;
     const uint32_t count = static_cast<uint32_t>(c->x[2]) & 0xffff;
     if (entry < 1 || entry > kEntryMax || count < 1 || count > kCountMax) return 0;
+    if (joining)
+        NXLOG_W(kTag, "Co-op purchases: shop entry %u x%u bought while the channel is not up (joining); it is sent once it is", entry, count);
     Entry e;
     std::memcpy(e.buyer, member_key_bytes(), kKeyBytes);
     e.entry = static_cast<uint16_t>(entry);
@@ -640,6 +893,31 @@ int on_grant(::Ctx* c) {
         const uint32_t n = savenow::owe();
         NXLOG_I(kTag, "Co-op purchases: shop entry %u is a kit the game places next to this player if it has room; the game save is owed "
                 "(change %u)", entry, n);
+    }
+    // A one-time row (a stock, not a daily lineup row): checked once it had time to land (the header's rule). The grant runs after
+    // this entry hook, so what is read here is the state before it.
+    const world::ShopRow row = world::shop_row(c, e.entry);
+    if (row.valid && row.stock && !row.daily) {
+        Check k;
+        k.entry = e.entry;
+        k.count = e.count;
+        k.item = item;
+        k.cat = category(c, item);
+        k.lands = lands_of(c, item, k.cat);
+        k.due = qpc::seconds() + kCheckAfter;
+        if (k.lands == Lands::World && !world::kit_of(c, item, &k.kit)) k.lands = Lands::Unchecked;
+        if (k.lands == Lands::Bag) k.before = bags::count(c, item);
+        if (k.lands == Lands::World) {
+            const world::KitScan scan = world::kit_scan(k.kit);
+            k.kits_before = scan.kits;
+            k.buildings_before = scan.buildings;
+            k.cabinet = world::snapshot();
+        }
+        NXLOG_I(kTag, "Co-op purchases: shop entry %u is a one-time row (stock %u, area %u, item %u, category 0x%x): checked in %.0f s "
+                      "that it landed in %s%s",
+                e.entry, row.stock, row.area, item, k.cat, kCheckAfter, lands_name(k.lands),
+                k.lands == Lands::Bag ? journal::fmt(" (bag count %d now)", k.before).c_str() : "");
+        if (k.lands != Lands::Unchecked) s.checks.push_back(k);
     }
     return 0;
 }
@@ -719,10 +997,22 @@ void tick(::Ctx* c, bool in_game) {
     if (!c || !link::in_session()) return;
     if (link::is_authority() && !s.known_log && records()) {   // the authority applies its own log as every member does
         load_log();
-        // A log the authority's own save has no mark of is not this world's (the co-op save was made again in this folder): the
-        // authority applies every entry, its own too, so a world that has seen the log carries the mark.
-        if (!s.log.empty() && marked_log() != s.log_id) {
-            NXLOG_W(kTag, "Co-op purchases: the purchase log file belongs to another world; a new log is started");
+        // A log whose world's save carries the mark of another log is not this world's (the co-op save was made again in this folder):
+        // the authority applies every entry, its own too, so a world that has seen the log carries its mark. A save with no mark at
+        // all is not taken for another world: a session that ended before the game saved left the log written and the mark not (the
+        // log is applied; a purchase given twice is better than one lost).
+        const uint64_t marked = marked_log();
+        if (!s.log.empty() && marked != s.log_id) {
+            // The old file is kept aside (never written over), so a log a session lost before the game saved can still be read.
+            std::string text;
+            if (std::ifstream in{save_files::from_u8(s.log_path), std::ios::binary}) text.assign(std::istreambuf_iterator<char>(in), {});
+            const std::string aside = s.log_path + ".another";
+            std::string err;
+            const bool kept = !text.empty() && write_file_atomic(aside, text, &err);
+            NXLOG_W(kTag, "Co-op purchases: the purchase log file belongs to another world (this save marks log %016llx, the file is "
+                          "%016llx, %zu purchases, %u of them bought in this save); %s; a new log is started",
+                    static_cast<unsigned long long>(marked), static_cast<unsigned long long>(s.log_id), s.log.size(), bought_here(),
+                    kept ? journal::fmt("the file is kept as %s", aside.c_str()).c_str() : "the file is not kept");
             new_log();
         }
         s.known_log = s.log_id;
@@ -732,6 +1022,7 @@ void tick(::Ctx* c, bool in_game) {
     tick_send();
     tick_ask();
     tick_apply(c, in_game);
+    tick_checks(c, in_game);
 }
 
 void on_session_change() {
@@ -750,6 +1041,23 @@ bool logged(uint16_t entry) {
     if (!s.known_log || s.known_log != s.log_id) return false;   // not taken as this world's yet (load_log here could start a log)
     for (const Entry& e : s.log)
         if (e.entry == entry) return true;
+    return false;
+}
+
+bool log_taken() {
+    const State& s = st();
+    return link::is_authority() && s.known_log && s.known_log == s.log_id;
+}
+
+bool undelivered(uint16_t entry) {
+    const State& s = st();
+    if (!log_taken()) return false;
+    for (const auto& [seq, e] : s.pending)
+        if (e.entry == entry) return true;
+    for (const uint32_t seq : parked(s.known_log))
+        if (seq >= 1 && seq <= s.log.size() && s.log[seq - 1].entry == entry) return true;
+    for (const Check& k : s.checks)
+        if (k.entry == entry) return true;
     return false;
 }
 

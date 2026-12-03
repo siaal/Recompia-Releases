@@ -220,13 +220,19 @@ enum class Kind : uint8_t {
     TalkArmed = 10,   // script callback slot 195's talk record flag +0x10 (pkp_coop_talkrec.cpp): a = the chara
     StorySkit = 11,   // a story talk a record of the member's claims set (pkp_coop_skits.cpp): a = the data id | the scene << 16,
                       // b = the content | the member's scene before it << 16 (the authority sets it only over that one)
+    StoryOrder = 12,  // a character order (walk, place, pose, join) a record of the member's claims gave (pkp_coop_orders.cpp): a =
+                      // the action id | the character's data id << 16, b = the content | the record id << 16; words = the action's
+                      // own words (id first), which the authority runs through the same action
 };
+constexpr size_t kIntentWordsMax = 9;   // an intent's own words (StoryOrder: the longest order action is 9 words)
 struct Intent {
     uint32_t seq = 0;       // the origin's own count (from 1)
     uint8_t origin = 0;     // the member's node
     Kind kind = Kind::Fed;
     uint8_t stage = 0;      // the origin's stage when it happened
     uint32_t a = 0, b = 0;
+    uint8_t nwords = 0;     // words in use (0 for every kind but StoryOrder)
+    uint32_t words[kIntentWordsMax] = {};
 };
 // What an owner's apply made of an intent on the authority.
 enum class Verdict : uint8_t {
@@ -244,6 +250,8 @@ struct Result {
 // A member (standing Member; Joining: kept until Member), from a hook site: one intent queued for the authority, sent in order by
 // tick(). Its sequence (0: neither, refused with a line). An equal one not sent yet is that one (QuestAsk: one not retired yet).
 uint32_t add(Kind kind, uint8_t stage, uint32_t a, uint32_t b = 0);
+// As add(), with the intent's own words (at most kIntentWordsMax). Two with the same words are two (each order counts).
+uint32_t add_words(Kind kind, uint8_t stage, uint32_t a, uint32_t b, const uint32_t* words, size_t n);
 // A member: the intent of this sequence is not retired yet (0: false).
 bool open(uint32_t seq);
 // The authority: a waiting intent of this kind for a is made another way (its own player's run): retired as done.
@@ -552,7 +560,49 @@ struct Snapshot {
 };
 Snapshot snapshot();
 bool added_since(const Snapshot& before);
+// A shop row (LINKDATA #70) as the purchases read it; valid false when the row cannot be read.
+struct ShopRow {
+    bool valid = false;
+    uint16_t item = 0, price = 0, stock = 0;   // stock: what a record starts with (0: unlimited)
+    uint8_t area = 0;
+    bool daily = false;                        // a daily lineup row (the restock refills it)
+};
+ShopRow shop_row(::Ctx* c, uint16_t entry);
+// The item record's u32 +0xc: the object id of a category 2 item, the recipe id of a 0x0f one, the bundle id of a 0x15 one (0: none).
+uint32_t item_payload(::Ctx* c, uint32_t item);
+// A rebuilding kit: its object id and building row (LINKDATA #51), and the object id and row of the building it becomes.
+struct Kit {
+    uint16_t object = 0;
+    uint8_t building = 0;
+    uint16_t done_object = 0;
+    uint8_t done_building = 0;
+    uint8_t area = 0;   // its home area (the shop row that first sells it)
+};
+// The item is one of the five kits.
+bool kit_of(::Ctx* c, uint32_t item, Kit* out);
+// One walk of the loaded stage's placed objects: how many nodes and building objects it saw, how many building objects carry the kit's
+// object id (kits) and the finished building's (done), and the first building objects as "id@state(key)" for a log line.
+struct KitScan {
+    bool valid = false;
+    uint32_t nodes = 0, buildings = 0, kits = 0, done = 0;
+    std::string seen;
+};
+KitScan kit_scan(const Kit& k);
 }  // namespace world
+
+// The one-time rows' repair (pkp_coop_purchase_repair.cpp): on the authority, once per area entry, a one-time shop row whose stock is
+// spent while what it sold is nowhere (a kit not in the world and its building not built, a recipe not known) is put back on sale.
+// Ticked from repairs::tick (once a frame), cleared with it.
+namespace repair {
+void tick(::Ctx* c, bool in_game);
+void recheck();   // the session opened or closed: the next settled area is an entry again
+void reset();
+}  // namespace repair
+// The authority: its log is read and taken as this world's (undelivered() can answer).
+bool log_taken();
+// The authority: a purchase of this shop entry is in its log and not given here yet (waiting for its area, retried, or parked), or
+// this player's own buy of it is still being checked.
+bool undelivered(uint16_t entry);
 }  // namespace purchases
 
 namespace stock {
@@ -688,6 +738,8 @@ void on_request_refused();
 // restore) can take it away; a loss in between is not credited (the header of pkp_coop_bags.cpp has the rule).
 void gain_begin(::Ctx* c);
 void gain_end(::Ctx* c);
+// How many of the item the bag the game selects now holds; -1 while it cannot be read (no player, an item held, the bag not made).
+int count(::Ctx* c, uint32_t item);
 // The authority: the records it holds for the players now in the session, its own first (node, the record's sequence number, its
 // wire::kBagRecordSlots slot payloads; the pointers hold until the next tick). At most `most`; the count. 0 anywhere else.
 struct View {
@@ -1070,11 +1122,31 @@ void tick(::Ctx* c, bool in_game);
 // over the member's base scene only).
 bool valid_intent(const intents::Intent& it);
 intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
+// The authority, a member's run of its pool record rec (the claims' spend of this save's copy; game memory, outside the trip
+// window): the record's story talks (action 0x7da) made here in its order through the setter, as its own run would have.
+void member_ran(::Ctx* c, uint64_t sc, uint64_t rec, const std::string& name, int from);
+// This save's story talk of a character (the record the talk reads here; content 0 with no scene); false: none here, the professor's
+// (stage data) or on Cloud Island (its own records). The set goes through the game's setter 0x3ad540; true when the scene is there.
+bool story_talk(uint16_t id, uint16_t* scene, uint16_t* content);
+bool set_story_talk(::Ctx* c, uint16_t id, uint16_t scene, uint16_t content);
 void on_session_change();   // this process joined or left: copies forgotten, all sent again
 void send_whole();   // a member pulled (parts::full_send): all are sent at the next look
 bool whole_due();   // that whole send has not gone out yet
 void reset();
 }  // namespace skits
+// ---- a member's story orders (pkp_coop_orders.cpp) ----
+namespace orders {
+// The entry hooks on the contents actions that order a character (walk, place, pose, join; site: the action handler's main offset):
+// on a member, an action of a record of its own claims is not run here but made on the authority (1); 0 the game's own.
+int on_action(::Ctx* c, uint64_t site);
+// The authority, a member's order (intents::Kind::StoryOrder; pkp_coop_intents.cpp): valid, and its apply (the same action here).
+bool valid_intent(const intents::Intent& it);
+intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool again);
+// One line per "character near a block point" leaf (0xd52) of the pool record rec's condition: the leaf's own answer on this process
+// (0x168234 + 0x121690, as 0x12a418 makes it), the point's cell and box, and where this process has that character. when: the
+// moment, for the line.
+void log_near(::Ctx* c, uint64_t rec, const std::string& name, const char* when);
+}  // namespace orders
 // ---- the role answers (pkp_coop_role.cpp) ----
 namespace answers {
 // The hook sites (pkp_coop.cpp): one midhook per row of pkp_coop_role_table.inc, after a `bl` to a role getter or at a test of the
@@ -1443,6 +1515,13 @@ void before_move(::Ctx* c);
 void tick(::Ctx* c, bool in_game);
 void reset();
 }  // namespace carry
+// ---- the follow offer census (pkp_coop_offer.cpp): log lines only ----
+namespace offer {
+// Every process in a session: the global terms of talk condition 0x4e (the offer to come along), logged when one changes and at
+// every talk start.
+void tick(::Ctx* c, bool in_game);
+void reset();
+}  // namespace offer
 // ---- the group record (pkp_coop_group.cpp): the authority's shared save fields, with sequence numbers, in every process's save ----
 namespace group {
 // The record's fields (wire::Type::GroupState and the group-state file carry them by this id).

@@ -41,11 +41,24 @@ object TouchOverlay {
     private lateinit var editBar: LinearLayout
     private var padPresent = false
     private var editing = false
+
+    /** Set when the last physical pad went away in touch auto: the pad stays hidden until "Show" or the next start. */
+    private var keptHidden = false
+    private var runtimeMode = MODE_OFF
+    private var runtimeSetting = SETTING_AUTO
+
+    // Runtime -> app messages (SDL user commands) and their values; the runtime sends mode | setting << 4.
+    const val MSG_TOUCH_MODE = 0x8101
+    const val MODE_OFF = 0
+    const val MODE_SURFACES = 1
+    const val MODE_FULL = 2
+    const val SETTING_AUTO = 0
     private val main = Handler(Looper.getMainLooper())
 
     @JvmStatic
     fun attach(activity: SDLActivity) {
         this.activity = activity
+        OverlayPrefs.syncCameraFromIni(OverlayPrefs.of(activity))
         val container = SDLActivity.getContentView() as ViewGroup
         overlay = InputOverlay(activity, SdlVirtualGamepad).apply {
             onMenu = ::showMenu
@@ -82,8 +95,23 @@ object TouchOverlay {
         updatePads()
     }
 
-    /** Re-reads the preferences (the app's Settings page may have changed them) and rebuilds the controls. */
+    /** Handles the runtime's touch messages on the UI thread; true when [command] was one of them. */
+    @JvmStatic
+    fun onRuntimeMessage(command: Int, value: Int): Boolean {
+        when (command) {
+            MSG_TOUCH_MODE -> {
+                runtimeMode = value and 0xf
+                runtimeSetting = value shr 4
+                overlay.touchMode = runtimeMode
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** Re-reads the preferences (the app's Settings page or the game's own Settings rows may have changed them) and rebuilds the controls. */
     private fun applyPrefs() {
+        OverlayPrefs.syncCameraFromIni(OverlayPrefs.of(activity))
         overlay.refreshControls()
         updateVisibility()
     }
@@ -91,8 +119,9 @@ object TouchOverlay {
     private fun updateVisibility() {
         val p = OverlayPrefs.of(activity)
         val hiddenForPad = padPresent && OverlayPrefs.autohide(p)
-        overlay.controlsVisible = editing || (OverlayPrefs.enabled(p) && !hiddenForPad)
-        if (hiddenForPad && !editing) SdlVirtualGamepad.unregister() else if (overlay.controlsVisible) registerSoon()
+        overlay.controlsVisible = editing || (OverlayPrefs.enabled(p) && !hiddenForPad && !keptHidden)
+        // The runtime sees the on-screen pad only while it is shown: every hide unregisters it.
+        if (!overlay.controlsVisible) SdlVirtualGamepad.unregister() else registerSoon()
     }
 
     /** Registers the virtual pad as soon as SDL is ready (polled: SDL has no Java-side signal), so no first press is lost. */
@@ -121,6 +150,11 @@ object TouchOverlay {
         if (present != padPresent) {
             Log.i(TAG, "overlay: physical gamepad ${if (present) "connected: ${pads.joinToString { it.name }}" else "gone"}")
         }
+        if (present) keptHidden = false
+        else if (padPresent && runtimeSetting == SETTING_AUTO && runtimeMode != MODE_OFF && OverlayPrefs.autohide(OverlayPrefs.of(activity))) {
+            keptHidden = true
+            Log.i(TAG, "overlay: physical gamepad gone: on-screen pad kept hidden (touch auto)")
+        }
         padPresent = present
         updateVisibility()
     }
@@ -144,7 +178,7 @@ object TouchOverlay {
         val p = OverlayPrefs.of(activity)
         val enabled = OverlayPrefs.enabled(p)
         val items = arrayOf(
-            activity.getString(if (enabled) R.string.overlay_menu_hide else R.string.overlay_menu_show),
+            activity.getString(if (enabled && !keptHidden) R.string.overlay_menu_hide else R.string.overlay_menu_show),
             activity.getString(R.string.overlay_menu_edit),
             activity.getString(R.string.overlay_menu_exit),
             activity.getString(R.string.overlay_menu_close),
@@ -155,7 +189,8 @@ object TouchOverlay {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> {
-                        p.edit().putBoolean(OverlayPrefs.ENABLED, !enabled).apply()
+                        p.edit().putBoolean(OverlayPrefs.ENABLED, !enabled || keptHidden).apply()
+                        keptHidden = false
                         updateVisibility()
                     }
                     1 -> setEditing(true)

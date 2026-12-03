@@ -46,6 +46,7 @@ public:
     void release_all(uint64_t now_ns);                             // focus lost: everything is released (no taps fire)
     void pulse(Act a, uint64_t now_ns, int ms = 0);                // ms 0 = [timing] pulse_ms
     void set_aux_sticks(float lx, float ly, float rx, float ry);   // added to the sticks (the menu pointer dragging the map); 0 = none                            // one press of the action's Switch output for [timing] pulse_ms (the menu pointer's click on a plain screen)
+    void set_touch(float lx, float ly, float rx, float ry, uint64_t held);   // the game's touch gestures: added to the sticks, and one bit per held action (1 << Act)
     // One call per game frame (the frame-boundary hook). Once it has been called, a pulse also stays on for at least `kPulseFrames` frame
     // boundaries after the first poll that reported it: the game samples its input once per tick and other readers poll the pad in between, so
     // a pulse that is only a few milliseconds of one frame can be eaten before the tick sees it.
@@ -94,6 +95,8 @@ private:
     bool frames_used_ = false;
     static constexpr uint64_t kPulseFrames = 2;
     float aux_[4] = {};
+    float touch_[4] = {};
+    uint64_t touch_held_ = 0;
 };
 
 }  // namespace nxrt::play

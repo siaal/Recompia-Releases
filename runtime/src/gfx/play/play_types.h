@@ -172,7 +172,7 @@ struct DisplaySettings {
     std::string fps_snap = "auto";
     int width = 1280, height = 720;    // windowed client size, remembered
     bool keep_aspect = true;       // letterbox instead of stretching
-    bool vram_cap = true;          // [display] vram_cap: an unset render size is kept to 2560x1440 on a GPU with 4 GB of video memory or less
+    bool vram_cap = true;          // [display] vram_cap: on a GPU with 4 GB of video memory or less, an unset render size is kept to 2560x1440 and the game's presets may pick lighter values (small_video_memory)
     // ---- S10 display options (play_display.h). The first four only apply at the next start: the game builds its render targets once.
     // Internal resolution in percent of the window (25..400), 0 = auto; ignored with a fixed size. 100 is the window's client size;
     // auto follows render_mode (below).
@@ -223,6 +223,9 @@ const QualityPresetInfo* find_quality_preset(const std::string& id);   // case-i
 enum class QualityField : uint8_t { LodBias, Anisotropy, Shadows, AntiAliasing, RenderScale, FrameLimit };
 // The player changed `f` by hand: d.quality_preset becomes "custom" when the current preset set that value. True when it changed.
 bool quality_preset_edited(DisplaySettings& d, QualityField f);
+// [display] vram_cap's check (play_startup.cpp): the play device has 4 GB of video memory or less (NXRT_VK_VRAM_MB pretends another
+// amount). False with vram_cap = 0, or before play mode has its device. A game's presets may use it to pick lighter values on such a card.
+bool small_video_memory(const DisplaySettings& d);
 
 // ---- audio -------------------------------------------------------------------------------------------------------------------------
 struct AudioSettings {

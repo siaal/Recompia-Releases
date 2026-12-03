@@ -71,4 +71,18 @@ void pass_sample_done(std::vector<PassTime> passes, uint32_t submissions);
 // The closing line (once; later calls do nothing). Called on the way out: hitch_stop and play mode's exit path.
 void session_end();
 
+// One period of the report (the 10 s line), handed to the listener right after it is logged (the hitch monitor's thread). One listener:
+// the pool residency's detector (nvn_pool_residency_detect.cpp). free == 0: the period had no free frames (the other fields are 0).
+struct Period {
+    double seconds = 0;
+    uint64_t free = 0, capped = 0, unfocused = 0;
+    double fps = 0, median_ms = 0;
+    double gpu_ms = -1;                   // -1: no GPU times (an integrated GPU)
+    bool gpu_bound = false;               // the period's verdict is GPU-bound
+};
+void set_period_listener(void (*fn)(const Period&));
+// Called once by session_end (on the way out), before the closing line, also with the report off. One listener: the pool residency's
+// detector (a session that ends this way did not die: its self-check marker is cleared).
+void set_session_end_listener(void (*fn)());
+
 }  // namespace nxrt::perf

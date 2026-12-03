@@ -37,6 +37,7 @@ struct SparseState {
     std::vector<SparseOp> binding, unbinding;
     std::vector<SparsePiece> unbound_mem;
     bool starved = false;               // the last batch had granules no memory was found for (cap used up): binds count as "no chunk"
+    bool last_failed = false;           // the last vkQueueBindSparse failed (sparse_flush_sync reports it)
     uint32_t release_tried_at = UINT32_MAX;
     uint32_t alloc_failed_at = 0;       // present count of a failed block allocation (none tried for kChunkIdle presents after)
     bool alloc_failed = false;
@@ -243,22 +244,24 @@ void sparse_submit() {
     for (const SparseOp& o : g_sp.wanted) {
         --left;
         if (o.m->gstate[o.g] != kGranWanted) continue;
-        if (g_mirror_bytes + kMirrorGranule > cap && !released) {
-            released = true;
-            sparse_release(g_mirror_bytes + (left + 1) * kMirrorGranule - cap);
-        }
-        SparsePiece pc;
-        if (g_mirror_bytes + kMirrorGranule > cap || !sparse_piece(&pc)) {
-            o.m->gstate[o.g] = kGranUnbound;      // asked for again by the next bind that wants it
-            starved = true;
-            continue;
+        SparsePiece pc = o.m->gmem[o.g];     // sparse_reserve took it already (pool residency), counted in g_mirror_bytes then
+        if (!pc.mem) {
+            if (g_mirror_bytes + kMirrorGranule > cap && !released) {
+                released = true;
+                sparse_release(g_mirror_bytes + (left + 1) * kMirrorGranule - cap);
+            }
+            if (g_mirror_bytes + kMirrorGranule > cap || !sparse_piece(&pc)) {
+                o.m->gstate[o.g] = kGranUnbound;      // asked for again by the next bind that wants it
+                starved = true;
+                continue;
+            }
+            g_mirror_bytes += kMirrorGranule;
+            g_st_chunk_bytes_made.fetch_add(kMirrorGranule, std::memory_order_relaxed);
         }
         o.m->gstate[o.g] = kGranBinding;
         o.m->gmem[o.g] = pc;
         g_sp.binding.push_back(o);
         ops.push_back({o.m, VkSparseMemoryBind{o.g * kMirrorGranule, kMirrorGranule, pc.mem, pc.off, 0}});
-        g_mirror_bytes += kMirrorGranule;
-        g_st_chunk_bytes_made.fetch_add(kMirrorGranule, std::memory_order_relaxed);
     }
     g_sp.wanted.clear();
     if (starved && !g_sp.starved) {
@@ -309,6 +312,7 @@ void sparse_submit() {
     }
     // nothing of the batch happened: its granules stay unbound (asked for again later); the memory of the ones it should have unbound stays
     // bound where it was, so it is not used again (lost until the copies go away)
+    g_sp.last_failed = true;
     static int logged = 0;
     if (logged++ < 4) NXLOG_E(kTag, "sparse copies: vkQueueBindSparse failed (%d): %zu granules stay in the pool", static_cast<int>(r), g_sp.binding.size());
     for (const SparseOp& o : g_sp.binding) {
@@ -332,8 +336,8 @@ void sparse_destroy(Mirror& m) {
     g_sp.wanted.erase(std::remove_if(g_sp.wanted.begin(), g_sp.wanted.end(), mine), g_sp.wanted.end());
     g_sp.to_unbind.erase(std::remove_if(g_sp.to_unbind.begin(), g_sp.to_unbind.end(), mine), g_sp.to_unbind.end());
     for (size_t g = 0; g < m.gstate.size(); ++g) {
-        if (m.gmem[g].mem) g_sp.free.push_back(m.gmem[g]);   // bound, or released and not yet unbound (counted off already)
-        if (m.gstate[g] == kGranBound) g_mirror_bytes -= std::min<uint64_t>(g_mirror_bytes, kMirrorGranule);
+        if (m.gmem[g].mem) g_sp.free.push_back(m.gmem[g]);   // bound, reserved, or released and not yet unbound (counted off already)
+        if (m.gstate[g] == kGranBound || (m.gstate[g] == kGranWanted && m.gmem[g].mem)) g_mirror_bytes -= std::min<uint64_t>(g_mirror_bytes, kMirrorGranule);
     }
     forget_buffer_views(m.sbuf);     // compute texel buffers bound to the copy
     vkDestroyBuffer(vkdev(), m.sbuf, nullptr);
@@ -347,6 +351,45 @@ void sparse_destroy(Mirror& m) {
     if (g_sp.fence) vkDestroyFence(vkdev(), g_sp.fence, nullptr);
     g_sp.fence = VK_NULL_HANDLE;
 }
+
+// ---- the pool residency's granules (nvn_pool_residency.cpp) ----------------------------------------------------------------------
+// A draw of the submission being recorded reads the copy at once, so its granule must be bound before that submission reaches the queue:
+// the memory is taken here (never later, when the draw is already recorded) and sparse_flush_sync binds it at the end of the recording.
+bool sparse_reserve(Mirror& m, uint32_t g) {
+    if (g >= m.gstate.size()) return false;
+    m.chunk_used_at[g] = presents_now();
+    m.chunk_used_serial[g] = current_serial();
+    const uint8_t st = m.gstate[g];
+    if (st == kGranBound || st == kGranBinding) return true;             // a batch in flight: sparse_flush_sync waits for it
+    if (st == kGranWanted && m.gmem[g].mem) return true;                 // reserved by an earlier draw of this submission
+    if (st == kGranUnbinding) return false;                              // released: its memory is free only once the unbind has run
+    const uint64_t cap = mirror_cap_bytes();
+    SparsePiece pc;
+    if (g_mirror_bytes + kMirrorGranule > cap || !sparse_piece(&pc)) {
+        sparse_release(kMirrorGranule);       // idle granules go with the next batch: their memory serves later submissions
+        g_sp.starved = true;
+        return false;
+    }
+    m.gmem[g] = pc;
+    if (st == kGranUnbound) g_sp.wanted.push_back({&m, g});              // kGranWanted without memory: in the list already
+    m.gstate[g] = kGranWanted;
+    g_mirror_bytes += kMirrorGranule;
+    g_st_chunk_bytes_made.fetch_add(kMirrorGranule, std::memory_order_relaxed);
+    g_st_live_bytes.store(static_cast<int64_t>(g_mirror_bytes), std::memory_order_relaxed);
+    return true;
+}
+
+bool sparse_flush_sync() {
+    sparse_poll(true);                        // a batch in flight: its granules are bound (and its unbinds done) before this one
+    if (g_sp.wanted.empty() && g_sp.to_unbind.empty()) return true;
+    g_sp.last_failed = false;
+    sparse_submit();
+    const bool ok = !g_sp.last_failed;
+    sparse_poll(true);
+    return ok;
+}
+
+uint64_t sparse_block_bytes() { return g_sp.block_bytes; }
 
 int sparse_live() { return g_sp.live; }
 bool sparse_starved() { return g_sp.starved; }

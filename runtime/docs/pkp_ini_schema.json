@@ -21,6 +21,10 @@
         {"key": "menu_in_game_ignore", "type": "text", "default": "", "env": "NXRT_PKP_MENU_IN_GAME_IGNORE", "scope": "pc", "doc": "Layouts (id/sub ...) never treated as an in-game menu. Next start."},
         {"key": "menu_key_guides", "type": "text", "default": "881468973=btn_minus", "env": "NXRT_PKP_MENU_KEY_GUIDES", "scope": "pc", "doc": "Key guide layouts a click sends a button for (id=action ...). Next start."},
         {"key": "kbm_icons", "type": "bool", "default": "1", "env": "NXRT_PKP_KBM_ICONS", "scope": "player", "doc": "Keyboard and mouse icons in the game's button prompts. Next start."},
+        {"key": "touch_mode", "type": "choice", "default": "off", "choices": ["auto", "hybrid", "full", "off"], "env": "NXRT_PKP_TOUCH_MODE", "scope": "pc", "doc": "Touch screen: auto (touch for menus and buttons while a controller or the on-screen pad is in use, full touch without one), hybrid, full or off (force that mode). Unset: auto on Android, off on a desktop PC."},
+        {"key": "touch_camera_speed", "type": "int", "default": "200", "min": 10, "max": 300, "clamped": true, "env": "NXRT_PKP_TOUCH_CAMERA_SPEED", "scope": "pc", "doc": "Touch screen: how fast a drag on the world turns the camera, in percent."},
+        {"key": "touch_camera_invert_x", "type": "bool", "default": "0", "env": "NXRT_PKP_TOUCH_CAMERA_INVERT_X", "scope": "pc", "doc": "Touch screen: a drag to the left turns the camera right."},
+        {"key": "touch_camera_invert_y", "type": "bool", "default": "0", "env": "NXRT_PKP_TOUCH_CAMERA_INVERT_Y", "scope": "pc", "doc": "Touch screen: a drag up tilts the camera down."},
         {"key": "quality_preset", "type": "choice", "optional": true, "choices": ["switch2", "high", "ultra", "steamdeck", "legion_go_s", "laptop", "desktop"], "env": "NXRT_PKP_QUALITY_PRESET", "scope": "pc", "doc": "When set, the graphics preset (wins over the F1 page's). Next start."},
         {"key": "fog_strength", "type": "real", "default": "1", "min": 0, "max": 1.5, "clamped": true, "env": "NXRT_PKP_FOG_STRENGTH", "scope": "pc", "doc": "Multiplier on the height fog's amount. Next start."},
         {"key": "exposure_scaled", "type": "bool", "default": "1", "env": "NXRT_PKP_EXPOSURE_SCALED", "scope": "pc", "doc": "The exposure histogram measures the scene at the size it is rendered (off: the full 1080p layout, slower, same brightness). Next start."},
@@ -62,6 +66,7 @@
   ],
   "retired": [
     {"section": "pkp", "key": "link_story_coop"},
-    {"section": "pkp", "key": "coop_members"}
+    {"section": "pkp", "key": "coop_members"},
+    {"section": "pkp", "key": "native_touch"}
   ]
 }

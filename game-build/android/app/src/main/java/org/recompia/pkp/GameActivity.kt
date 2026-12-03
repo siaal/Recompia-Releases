@@ -42,6 +42,8 @@ class GameActivity : SDLActivity() {
         // the display's refresh rates (SDL's Android back end knows only the rate at start): frame caps divide the top one, and the
         // in-game Display tab lists the limits they show evenly (platform.cpp display_refresh_rates)
         displayRates()?.let { env[RATES_ENV] = it }
+        // the game's own press vibration (touch feedback, platform.cpp haptic) follows the overlay's "Vibrate on press" switch
+        env[HAPTICS_ENV] = hapticsEnv()
         // the file-backed heap ([memory] section_dir) must never fill the storage: below the free space it needs, this start uses the
         // zram heap instead and says so
         if (org.recompia.pkp.ui.DeviceFacts.heapFileShort()) {
@@ -95,6 +97,7 @@ class GameActivity : SDLActivity() {
 
     /** The runtime's start-up phases (runtime/src/os/os_app_phase.h), on the UI thread. */
     override fun onUnhandledMessage(command: Int, param: Any?): Boolean {
+        if (org.recompia.pkp.overlay.TouchOverlay.onRuntimeMessage(command, param as? Int ?: 0)) return true
         if (command != LoadingScreen.COMMAND) return false
         loading?.phase(param as? Int ?: 0)
         return true
@@ -170,6 +173,9 @@ class GameActivity : SDLActivity() {
         if (rates != System.getenv(RATES_ENV)) runCatching {
             if (rates != null) android.system.Os.setenv(RATES_ENV, rates, true) else android.system.Os.unsetenv(RATES_ENV)
         }
+        // the switch may have changed in the app's Settings meanwhile; the game thread is blocked until super.onResume
+        val haptics = hapticsEnv()
+        if (haptics != System.getenv(HAPTICS_ENV)) runCatching { android.system.Os.setenv(HAPTICS_ENV, haptics, true) }
         super.onResume()
     }
 
@@ -201,7 +207,10 @@ class GameActivity : SDLActivity() {
         }
     }
 
+    private fun hapticsEnv() = if (org.recompia.pkp.overlay.OverlayPrefs.haptics(org.recompia.pkp.overlay.OverlayPrefs.of(this))) "1" else "0"
+
     private companion object {
         const val RATES_ENV = "NXRT_ANDROID_DISPLAY_RATES"
+        const val HAPTICS_ENV = "NXRT_ANDROID_HAPTICS"
     }
 }

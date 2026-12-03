@@ -65,12 +65,13 @@ void Pointer::on_motion(float x, float y) {
     cursor_shown_ = true;
 }
 
-void Pointer::on_button(int button, bool down) {
+void Pointer::on_button(int button, bool down, bool touch) {
     if (button == 2) { mid_held_ = down; return; }
     if (button != 1) return;
     held_ = down;
     if (down) {
         pressed_ = true;
+        press_touch_ = touch;
         click_age_ = 0;
         click_used_ = false;
         cursor_shown_ = true;
@@ -107,6 +108,7 @@ Snapshot Pointer::begin_frame(bool active, const Geometry& g) {
     }
     if (pressed_) {
         s.click = true;
+        s.click_touch = press_touch_;
         ++click_age_;
     }
     s.shown = cursor_shown_ && have_pos_;

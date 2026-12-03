@@ -277,6 +277,10 @@ int play_ui_canvas_height() {
     return size ? rd<int32_t>(size + sizeof(int32_t)) : kTableH;
 }
 
+float play_ui_layout_scale() {
+    return std::min(static_cast<float>(play_ui_canvas_width()) / kTableW, static_cast<float>(play_ui_canvas_height()) / kTableH);
+}
+
 uint32_t play_display_calls() { return static_cast<uint32_t>(st().res_calls.load() + st().copy_calls.load()); }
 
 bool play_follow_live() {

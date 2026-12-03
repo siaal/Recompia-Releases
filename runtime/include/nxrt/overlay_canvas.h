@@ -19,8 +19,9 @@ public:
     virtual float height() const = 0;
     virtual float line_height() const = 0;    // a line of text, pixels (the overlay's text scales with the frame)
     virtual void line(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness = 1.f) = 0;
-    virtual void rect(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness = 1.f) = 0;   // outline
-    virtual void fill(float x0, float y0, float x1, float y1, uint32_t rgba) = 0;
+    // outline / filled rectangle; radius > 0 rounds the corners (half the shorter side: a circle or a pill)
+    virtual void rect(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness = 1.f, float radius = 0.f) = 0;
+    virtual void fill(float x0, float y0, float x1, float y1, uint32_t rgba, float radius = 0.f) = 0;
     virtual void text(float x, float y, uint32_t rgba, const char* s) = 0;   // x, y = the top left of the first line; '\n' starts a line
     virtual float text_width(const char* s) const = 0;
 };

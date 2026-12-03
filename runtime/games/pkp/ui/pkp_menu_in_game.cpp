@@ -28,7 +28,7 @@ bool key_guide_drawn(const State& s) {
 bool menu_in_game(bool in_game) {
     State& s = st();
     constexpr int kPollFrames = 6, kOpenHits = 2, kCloseFrames = 10;
-    g_frame.fetch_add(1, std::memory_order_relaxed);     // the drawn set's clock (once per play-mode frame)
+    frame_tick();     // the drawn set's clock (once per play-mode frame)
     const bool scanned = s.frame_scanned, scanned_present = s.frame_present;
     s.frame_scanned = false;
     if (s.log_level >= 3) {   // once a second: why the menu code does or does not look at this frame
@@ -39,8 +39,16 @@ bool menu_in_game(bool in_game) {
         if (s.ig_up && log_ok(true)) NXLOG_I(kTag, "menu: in-game menu closed (layout %u/%u, the game left play)", s.ig_lay_id, s.ig_lay_sub);
         s.ig_up = false;
         s.ig_hits = s.ig_miss = s.ig_tick = 0;
+        s.ig_left = true;
         return false;
     }
+    // Back in play: no poll for one "lately" window, so the layouts of a screen drawn just before (still within it) do not open a menu
+    // that has gone.
+    if (s.ig_left) {
+        s.ig_left = false;
+        s.ig_hold_until = g_frame.load(std::memory_order_relaxed) + g_drawn_frames;
+    }
+    if (static_cast<int32_t>(g_frame.load(std::memory_order_relaxed) - s.ig_hold_until) < 0) return false;
     // Photo mode's own screen (style tabs, zoom bar) has cursors but is not a menu while the photo camera takes look input
     // (pkp_photo_camera.cpp); a dialog over it stops that input, and play mode then leaves play on its own.
     if (play_photo_live()) {
