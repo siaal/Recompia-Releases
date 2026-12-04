@@ -147,6 +147,13 @@ body.pad-nav #nav .nav-bumper { display: inline-grid; }
 .pad-glyph.b { background: #d8434c; color: #fff; }
 .pad-glyph.x { background: #3f7fd8; color: #fff; }
 .pad-glyph.y { background: #d8b23f; color: #2a1d00; }
+/* the classes name positions (a bottom, b right, x left, y top): a PlayStation pad's shapes have their own colours, a Nintendo pad's
+   buttons none (gamepad-nav.js sets body[data-pad] to the pad in use) */
+body[data-pad="ps"] .pad-glyph.a { background: #5a86d6; color: #fff; }
+body[data-pad="ps"] .pad-glyph.b { background: #d8434c; color: #fff; }
+body[data-pad="ps"] .pad-glyph.x { background: #c763a6; color: #fff; }
+body[data-pad="ps"] .pad-glyph.y { background: #2fa88f; color: #fff; }
+body[data-pad="ns"] .pad-glyph:is(.a, .b, .x, .y) { background: #2c2f38; color: #fff; }
 .pad-hint { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text); font-size: var(--text-sm); font-weight: var(--weight-medium); white-space: nowrap; }
 
 .task-pill {

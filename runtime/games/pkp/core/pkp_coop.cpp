@@ -107,7 +107,8 @@ enum class Site : uintptr_t {
     GatePress,        // a door's interact 0x7b0420: an area gate's press is remembered, so a content's refusal scene for it is followed
                       // by the group's vote (pkp_coop_travel.cpp)
     PollStart,        // a poll's start 0x539408 (StartPoll's opener): in a group the area poll (kind 1) opens no game poll, its script
-                      // is held for the group's vote (pkp_coop_travel.cpp)
+                      // is held for the group's vote (pkp_coop_travel.cpp); the Dream Island poll (kind 2) opens none where the trip
+                      // is blocked (pkp_coop_polls.cpp)
     PollEnd,          // the poll's end 0x5820bc, every process: the result of a game poll of kinds 2..5 (pkp_coop_polls.cpp)
     PollRefused,      // a poll's solo result 0x46a788 (StartPoll or the host opened none): why no poll of kinds 2..5 opened
     Error3103,        // the online error display 0x547278: error 3103 (the session was lost) is held back in a co-op session and its
@@ -623,7 +624,7 @@ int hook(::Ctx* c, uint64_t addr, void* user) {
         case Site::GateEntry: return coop::travel::on_gate_entry(c);
         case Site::GatePress: return coop::travel::on_gate_press(c);
         case Site::GateTaken: return coop::travel::on_gate_taken(c);
-        case Site::PollStart: return coop::travel::on_poll_start(c);
+        case Site::PollStart: return coop::travel::on_poll_start(c) ? 1 : coop::polls::on_poll_start(c);
         case Site::PollEnd: coop::polls::on_poll_end(c); return 0;
         case Site::PollRefused: coop::polls::on_solo_result(c); return 0;
         case Site::ShopGrant: return coop::purchases::on_grant(c);

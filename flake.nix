@@ -198,6 +198,9 @@
             ./launcher/cloud-gateway
             ./launcher/examples/theme-example
             ./runtime/third_party/modtopia
+            ./runtime/docs/controls_schema.json
+            ./runtime/docs/pkp_ini_schema.json
+            ./docs/command-line.md
           ];
         };
         cargoRoot = "launcher/src-tauri";

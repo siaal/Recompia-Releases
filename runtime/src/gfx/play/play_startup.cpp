@@ -169,9 +169,18 @@ DisplayConfig display() {
     d.fps_cap = st.settings.display.fps_cap;
     d.keep_aspect = st.settings.display.keep_aspect;
     d.present_mode = present_mode_for(st.settings.display);
-    d.places_window = split_active();
     d.takes_focus = split::window() <= 1;
     return d;
+}
+
+platform::InitOptions platform_options() {
+    G& st = g();
+    load();
+    platform::InitOptions o;
+    o.place_windows = split_active();
+    o.unfocused_pads = split_active();   // the windows share the pads: each reads its own while another has the focus
+    o.pad_motion = st.settings.pad.gyro;
+    return o;
 }
 
 FrameLimiter* limiter() {

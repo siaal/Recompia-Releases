@@ -81,3 +81,33 @@ export function nativePad(state) {
     axes: [...(state.axes || [])],
   };
 }
+
+// ---- the controller's own button labels -------------------------------------------------------------------------------------------
+// The standard mapping numbers buttons by position (button 0 is the bottom face button on every pad), so a hint names the label printed
+// at that position on the pad in use: a PlayStation pad's cross, a Nintendo pad's B. Xbox-style labels for everything else: Xbox and
+// XInput pads, Steam Input's virtual pad and the Steam Deck (whose buttons read A B X Y where an Xbox pad's do).
+
+/** The family of a pad from its name and USB vendor id: 'ps' (Sony), 'ns' (Nintendo) or 'xbox'. `id` is the Gamepad API's id, which
+ *  Chromium and WebView2 end with "Vendor: 054c Product: 0ce6" and Firefox starts with "054c-0ce6-"; `vendor` is pad.rs's number when known. */
+export function padFamily(id = '', vendor = null) {
+  const s = String(id);
+  const m = /vendor:\s*([0-9a-f]{4})/i.exec(s) || /^([0-9a-f]{4})-[0-9a-f]{4}-/i.exec(s);
+  const v = vendor ?? (m ? parseInt(m[1], 16) : null);
+  if (v === 0x054c) return 'ps';
+  if (v === 0x057e) return 'ns';
+  if (v != null) return 'xbox';
+  // names only (WebKit gives no ids): Sony's pads call themselves "Wireless Controller"
+  if (/dualsense|dualshock|playstation|ps[345]\b|^wireless controller/i.test(s)) return 'ps';
+  if (/nintendo|pro controller|joy-?con|switch/i.test(s)) return 'ns';
+  return 'xbox';
+}
+
+/** What each family prints on the buttons the hints use, by standard-mapping position (A = bottom, B = right, X = left, Y = top). */
+export const PAD_LABELS = {
+  xbox: { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', LT: 'LT', RT: 'RT', Start: '≡' },
+  ps: { A: '✕', B: '○', X: '□', Y: '△', LB: 'L1', RB: 'R1', LT: 'L2', RT: 'R2', Start: '≡' },
+  ns: { A: 'B', B: 'A', X: 'Y', Y: 'X', LB: 'L', RB: 'R', LT: 'ZL', RT: 'ZR', Start: '+' },
+};
+
+/** The label of a hint button (a PAD_LABELS key) on a family's pad; an unknown family reads as Xbox, an unknown button as itself. */
+export const padLabel = (family, button) => (PAD_LABELS[family] ?? PAD_LABELS.xbox)[button] ?? button;

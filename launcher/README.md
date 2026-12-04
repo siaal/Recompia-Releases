@@ -189,7 +189,7 @@ sh scripts/build-pokohex.sh --extractor win-x64 <release>/tools/pokohex   # also
 It clones PokoHex at the commit in `pokohex/PIN` and applies `pokohex/launcher.patch`, which adds:
 
 - **host mode**: PokoHex offers **Load Game save** and **Write to Game** when the page that frames it provides
-  `window.pokohexHost`;
+  `window.pokohexHost`, and edits the bag records the host lists (`host.bags()`, a co-op save's) on the Items tab, one player at a time;
 - **a build without the game's data** (`-p:PokoHexGameData=false`): no names, tables or pictures from the game are built in; the
   editor loads them from a folder instead;
 - **pokohex-extract**, which writes that folder from the player's own game files: the name lists in nine languages, five small
@@ -204,7 +204,9 @@ tool it says so.
 
 Load and Write go to `save_edit_read` / `save_edit_write` (`src-tauri/src/saveedit.rs`): only `G00/` and `S00/` travel; a write
 stages a copy of the live save with the edited files, makes a `before-edit` backup and swaps it in like a restore
-(`savebackup::swap_in`). Both need the game closed. To move to a newer PokoHex, change `pokohex/PIN` and refresh the patch against
+(`savebackup::swap_in`). Both need the game closed. A co-op save, picked above the editor, goes through `src-tauri/src/saveedit_coop.rs`:
+only the PC that hosts its next session may edit it; besides `G00/` and `S00/` it offers every player's bag record (`bags/<member id>.bin`),
+an edited record takes a sequence that outbids the members' copies, and the save as it was is copied to the co-op folder's `edit-backups/`. To move to a newer PokoHex, change `pokohex/PIN` and refresh the patch against
 it.
 
 ## Linux (SteamOS, the Steam Deck, Bazzite, other distributions)

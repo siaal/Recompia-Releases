@@ -11,6 +11,8 @@
 // It also keeps the one bend of these polls co-op needs: on the host, a participant with no player character here (it left, or its
 // character is gone) is taken out of an open poll of any kind (its mark cleared): the host's tally 0x5824a0 waits on 0x582900, which
 // needs a character for each participant, so a leaver held the poll open for good and every later poll was refused as "a poll is open".
+// And on every process: at a poll's end, a vote prompt (event 4220) still queued and never started (its ready test waited for a free
+// screen past the vote) is taken out of the event queue, so it no longer holds the player (#1149); one that waits is logged.
 #pragma once
 #include <cstdint>
 
@@ -23,6 +25,11 @@ namespace nxrt::games::pkp::coop::polls {
 // kind): why.
 void on_poll_end(::Ctx* c);
 void on_solo_result(::Ctx* c);
+// Entry 0x539408, a poll's start (x0 poll, w1 kind, x2 &target; StartPoll's thread), after travel's kind-1 rule: the Dream Island poll
+// (kind 2) is not opened where the trip is blocked (pkp_link_trips.h), x0 = 0 and 1 returned (StartPoll's own failure path, the solo
+// result). Opened, every player voted and the players who said yes ran the departure script, which fades out (event 4015 from the
+// vote's callback 0x4ab5fc); the talker's result then read "stays" and nothing faded them back in: a black screen for good (#1148).
+int on_poll_start(::Ctx* c);
 // Another member joined or left (pkp_coop_link.cpp on_member): the member records are logged; on the host an open poll goes on
 // without every participant that has no character here (the leaver's once the game removed it).
 void on_member(int node, bool joined);

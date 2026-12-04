@@ -454,9 +454,7 @@ int main(int argc, char** argv) {
             nxrt::play::DisplayConfig disp;
             if (!headless) {
                 disp = nxrt::play::display();       // controls.ini: window size, present mode, frame cap
-                nxrt::platform::InitOptions po;
-                po.place_windows = disp.places_window;
-                nxrt::platform::init(po);
+                nxrt::platform::init(nxrt::play::platform_options());
                 nxrt::platform::WindowDesc wd;
                 wd.title = nxrt::game::info().product;
                 wd.width = disp.width;

@@ -175,6 +175,21 @@ constexpr uint64_t kSaveMgrJob = 0xb8, kSaveJobResult = 0x608;   // manager + : 
                                                   // (the autosave's step 2 / 3, 0x5add04 / 0x5add68: null job or 0 = written)
 constexpr uint64_t kStateEvent = 0xd0, kEventBusy = 0x6ea;   // game state: the event bus, its busy byte
 
+// ---- the event queue Q = *(main + kEventQueue) (coop-v2 QUEUE-ENQUEUE-RE.md, HELD-EVENTS-RE.md) and runners R = *(main + kEventRunners) ----
+// Per player slot (0, 1) at Q + slot * kQueueSlot: kQueueRecords records of kQueueRecSize (free when u16 id - 1 >= 0x18ff and u32 kind > 0xd0),
+// then kQueueRecords nodes of kQueueNodeSize at +kQueueNodes (+8 its record, +0x10 u32 child count, +0x128 u8 started; free when record and
+// started are both 0), +kQueueChain the node new offers join as children, +kQueuePending u32 count and u64 nodes[0x30] the roots the
+// dispatcher 0x479380 walks. Runner = R + slot * kRunnerSize: u32 +8 the state it runs, +0xc the state asked for (both >= 9 idle), u16 +0x10 its event.
+constexpr uint64_t kEventQueue = 0x3565100, kQueueSlot = 0x20fa0, kQueueRecSize = 0x708, kQueueNodes = 0x1c200, kQueueNodeSize = 0x130;
+constexpr uint64_t kQueueChain = 0x20e00, kQueuePending = 0x20e08, kQueuePendingList = 0x20e10;
+constexpr uint64_t kQueueRecId = 0, kQueueRecKind = 0x664, kQueueRecFlags = 0x704;
+constexpr uint64_t kQueueNodeRec = 8, kQueueNodeChildren = 0x10, kQueueNodeStarted = 0x128;
+constexpr uint32_t kQueueRecords = 0x40, kQueuePendingMax = 0x30;
+constexpr uint64_t kEventRunners = 0x35650f8, kRunnerSize = 0x2010, kRunnerNow = 8, kRunnerNext = 0xc, kRunnerEvent = 0x10;
+// The vote prompt of the game's polls (coop-v2 wave-1127 SHOP-POLL-DOWSING-RE.md): 0xa891f8 queues this event on a participant that is
+// not the requester, with flag bit 15 (the ready test waits while 0xa89480 says the screen is busy).
+constexpr uint16_t kVotePromptEvent = 4220;
+
 // ---- the main loop ----
 // mid: the frame step (0xbfc404) where its frame multiplier is joined (s0 the multiplier, s8 the frame time): the game thread, once a
 // frame. The feature registry's game-frame tick (pkp_game.cpp) and the frame-rate hook (pkp_frame_rate.cpp) sit here, in that order.

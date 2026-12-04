@@ -19,6 +19,9 @@ pub struct PadState {
     pub connected: bool,
     pub buttons: [bool; BUTTONS],
     pub axes: [f32; 4],
+    /// The pad's name and USB vendor id, for the page's button labels (gamepad-nav-model.js padFamily).
+    pub name: String,
+    pub vendor: Option<u16>,
 }
 
 static CURRENT: LazyLock<Mutex<PadState>> = LazyLock::new(|| Mutex::new(PadState::default()));
@@ -104,6 +107,8 @@ pub fn start(app: AppHandle) {
                 }
                 if let Some((_, pad)) = gilrs.gamepads().find(|(_, g)| g.is_connected()) {
                     s.connected = true;
+                    s.name = pad.name().to_string();
+                    s.vendor = pad.vendor_id();
                     for (i, b) in ORDER.iter().enumerate() {
                         s.buttons[i] = pad.is_pressed(*b) || pad.button_data(*b).is_some_and(|d| d.value() > 0.5);
                     }
@@ -146,5 +151,6 @@ mod tests {
         let sent = serde_json::to_value(PadState::default()).unwrap();
         assert_eq!(sent["buttons"].as_array().unwrap().len(), BUTTONS);
         assert_eq!(sent["axes"].as_array().unwrap().len(), 4);
+        assert!(sent["name"].is_string() && sent["vendor"].is_null());
     }
 }

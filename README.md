@@ -145,6 +145,8 @@ If `Recompia.AppImage` does not start on a system without FUSE, run `./Recompia.
 
 To start from Steam (Game Mode on the Deck): add the launcher to Steam, either in the launcher's Settings (Steam, Add to Steam) or in Desktop Mode with **Add a Non-Steam Game**, picking `Recompia.AppImage` and leaving the launch options empty. The shortcut opens the launcher, which checks for updates; then press Play. More detail, and what was tested, in [launcher/README.md](launcher/README.md#linux-steamos-the-steam-deck-bazzite-other-distributions).
 
+On NixOS (x86_64-linux), install and run Recompia through the Nix flake (nix run github:Dittobyte/Recompia, or add the flake to your system or Home Manager configuration) instead of the AppImage; updates are also managed with Nix rather than the launcher's updater. See [docs/nixos.md](docs/nixos.md) for setup and development.
+
 ### Android
 
 **What you need:**

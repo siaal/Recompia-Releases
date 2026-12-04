@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Save Editor's editor: PokoHex (GPL-3.0, github.com/berichan/PokoHex) at the commit in pokohex/PIN, with
 # pokohex/launcher.patch, which adds
-#   - its host mode: "Load Game save" / "Write to Game" through window.pokohexHost (src/pages/saveedit.js);
+#   - its host mode: "Load Game save" / "Write to Game" through window.pokohexHost (src/pages/saveedit.js), with a co-op save's
+#     per-player bag records on the Items tab;
 #   - a build without the game's names, tables and pictures (-p:PokoHexGameData=false), which loads them instead from a folder;
 #   - pokohex-extract, which writes that folder from the player's own game files (src-tauri/src/saveedit_data.rs runs it).
 # PokoHex.Web is published into public/pokohex/, which Vite copies into the launcher; nothing in it comes from the game. Run it before

@@ -20,6 +20,9 @@ namespace nxrt::games::pkp {
 
 // Pure: the stage is a story area (stage table type 1: stages 1-10), where a session has no Dream Island trip.
 bool link_trip_blocked(uint8_t stage);
+// The rule is in force here now (armed, online, a story area): the player is told (the notice) and true is returned, so a caller can
+// stop the trip before its poll (pkp_coop_polls.cpp: a poll every player would vote on for a trip that cannot happen).
+bool link_trip_refused_here();
 
 extern const Feature kLinkTripsFeature;
 

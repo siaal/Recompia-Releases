@@ -134,6 +134,13 @@ void remove() {   // the registry has removed the hooks
 
 bool link_trip_blocked(uint8_t stage) { return stage >= kStoryStageFirst && stage <= kStoryStageLast; }
 
+bool link_trip_refused_here() {
+    State& s = st();
+    if (!s.armed.load(std::memory_order_acquire) || !blocked_here(s)) return false;
+    tell(s);
+    return true;
+}
+
 const Feature kLinkTripsFeature = {.name = "link_trips", .install = &install, .remove = &remove, .frame = &frame};
 
 }  // namespace nxrt::games::pkp

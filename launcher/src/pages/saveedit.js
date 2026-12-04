@@ -4,6 +4,8 @@
 // "Write to Game", which go to the save editor commands (saveedit.rs): the active profile's save in, the edited save back with a
 // before-edit backup first. The names and pictures it shows are made once from the player's own game files (saveedit_data.rs) and
 // reach it through the pokohex-data protocol, host.gameData.
+// A co-op save is picked above the editor (saveedit_coop.rs): only the PC that hosts its next session may edit it, every player's bag
+// is offered on the Items tab (host.bags), and the visitors get the changes when they join.
 import './saveedit.css';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import frameCss from './saveedit-frame.css?inline';
@@ -48,17 +50,53 @@ function gameDataUrl() {
 const host = {
   name: 'Game',
   gameData: null,
-  read: () => api.saveEditRead().catch((e) => { throw asError(e); }),
-  async write(files) {
+  coop: null,   // the co-op save picked above the editor (its id), or null for the active profile's own save
+  loaded: null, // the save last read (host.coop then): a write goes there, whatever the picker says by now
+  opened: [],   // the bag records of the save last read: [{ path, name }]
+  bags() {
+    return host.opened;
+  },
+  async read() {
     try {
-      await api.saveEditWrite({ files });
+      const coop = host.coop;
+      const r = await api.saveEditRead({ coop });
+      host.loaded = coop;
+      host.opened = r.bags;
+      return r.files;
     } catch (e) {
       throw asError(e);
+    }
+  },
+  async write(files) {
+    try {
+      await api.saveEditWrite({ files, coop: host.loaded });
+    } catch (e) {
+      throw asError(e);
+    }
+    if (host.loaded) {
+      toast(t('The co-op save is written. The other players get the changes when they join its next session.'), 'ok');
+      return t('Written. The save as it was is in the edit-backups folder of the co-op save.');
     }
     toast(t('The edited save is written. The save as it was is kept in Settings > Saves > Backups.'), 'ok');
     return t('Written to the game. A backup was made first.');
   },
 };
+
+/** The save picker above the editor: the active profile's own save, then each co-op save (only the ones this PC hosts can be picked).
+ *  Empty when there is no co-op save: the editor then edits the profile's save as before. */
+function pickerHtml(targets) {
+  if (!targets.length) return '';
+  const opts = [`<option value="">${esc(t('Your own save'))}</option>`].concat(
+    targets.map((c) => `<option value="${esc(c.id)}" ${c.host ? '' : 'disabled'} ${c.id === host.coop ? 'selected' : ''}>${esc(
+      c.host ? t('Co-op: {name}', { name: c.name }) : t('Co-op: {name} (only {host} can edit it)', { name: c.name, host: c.host_name }),
+    )}</option>`),
+  );
+  return `<div class="saveedit-pick">
+    <label for="saveedit-target">${esc(t('Save to edit'))}</label>
+    <span class="select"><select id="saveedit-target">${opts.join('')}</select>${icon('chevron-down')}</span>
+    <span class="hint">${esc(t('Pick the save, then press Load Game save in the editor. Only the host edits a co-op save, and the others get the changes when they join.'))}</span>
+  </div>`;
+}
 
 export async function render(el, ctx) {
   const bundled = await fetch(FRAME, { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
@@ -72,13 +110,21 @@ export async function render(el, ctx) {
   let gone = false;
   let themes = null;
 
-  const showEditor = () => {
+  const showEditor = async () => {
     host.gameData = gameDataUrl();
+    host.coop = host.loaded = null;
+    host.opened = [];
     window.pokohexHost = host;
+    const targets = await api.saveEditCoopTargets().catch(() => []);
+    if (gone) return;
     // a pad moves through the editor as through the page (gamepad-nav.js, data-pad-frame)
     el.innerHTML = `<div class="page saveedit-page">
+      ${pickerHtml(targets)}
       <div class="saveedit-sheet glass"><iframe class="saveedit-frame" data-pad-frame src="${FRAME}" title="${esc(t('Save Editor'))}"></iframe></div>
     </div>`;
+    el.querySelector('#saveedit-target')?.addEventListener('change', (e) => {
+      host.coop = e.target.value || null;
+    });
     const frame = el.querySelector('iframe');
     frame.addEventListener('load', () => dress(frame));
     // the colours button changes data-theme on the launcher's root: the frame follows

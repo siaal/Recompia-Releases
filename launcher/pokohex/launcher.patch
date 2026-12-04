@@ -12,6 +12,44 @@ index cfd451e..c8c8a00 100644
      <None Remove="Resources\text\en\text_skill_en.txt" />
      <EmbeddedResource Include="Resources\text\en\text_skill_en.txt" />
      <None Remove="Resources\text\en\text_reaction_en.txt" />
+diff --git a/PokoHex.Core/Save/SaveFolder.cs b/PokoHex.Core/Save/SaveFolder.cs
+index 882da1f..3cb7658 100644
+--- a/PokoHex.Core/Save/SaveFolder.cs
++++ b/PokoHex.Core/Save/SaveFolder.cs
+@@ -11,8 +11,10 @@ public sealed class SaveFolder
+     public SaveFile Common { get; }
+     private readonly Dictionary<string, byte[]> Files;
+     private readonly Dictionary<int, StageSave> Stages = [];
++    private readonly Dictionary<string, byte[]> BagOriginals = new(StringComparer.OrdinalIgnoreCase);
+     public int[] StageIds { get; }
+-    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited);
++    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited) ||
++        BagOriginals.Any(z => !z.Value.AsSpan().SequenceEqual(Files[z.Key]));
+ 
+     private SaveFolder(string folder, Dictionary<string, byte[]> files)
+     {
+@@ -36,6 +38,21 @@ public sealed class SaveFolder
+         return stage;
+     }
+ 
++    // A bag record a host keeps beside the save (a game launcher's co-op bags: "CBAG", u8 format 1, u64 sequence, then 130 slots of
++    // 16 bytes with the item at +8 in the save's own 5-byte form). The items edit the file's bytes in place; ExportFiles returns them.
++    public const int BagHeadSize = 13, BagSlotSize = 16, BagItemOffset = 8;
++
++    public Item[] ReadBag(string path)
++    {
++        var key = Path.Combine(path.Replace('\\', '/').Split('/'));
++        if (!Files.TryGetValue(key, out var data) || data.Length != BagHeadSize + (SaveLayout.Version381.InventoryCount * BagSlotSize) ||
++            data[0] != (byte)'C' || data[1] != (byte)'B' || data[2] != (byte)'A' || data[3] != (byte)'G' || data[4] != 1)
++            throw new InvalidDataException($"{path} is not a bag record this editor can read.");
++        BagOriginals.TryAdd(key, (byte[])data.Clone());
++        return Enumerable.Range(0, SaveLayout.Version381.InventoryCount)
++            .Select(i => new Item(data.AsMemory(BagHeadSize + (i * BagSlotSize) + BagItemOffset, Item.SIZE))).ToArray();
++    }
++
+     public static SaveFolder Read(string path)
+     {
+         path = Path.GetFullPath(path);
 diff --git a/PokoHex.Core/Util/ResourceUtil.cs b/PokoHex.Core/Util/ResourceUtil.cs
 index 88b3f0c..e551cb0 100644
 --- a/PokoHex.Core/Util/ResourceUtil.cs
@@ -4122,9 +4160,18 @@ index 52f62df..c5061ed 100644
      public static void ReadStageSave()
      {
 diff --git a/PokoHex.Web/Controls/InventoryEditor.razor b/PokoHex.Web/Controls/InventoryEditor.razor
-index 8ef9675..4558a90 100644
+index 8ef9675..50be3ea 100644
 --- a/PokoHex.Web/Controls/InventoryEditor.razor
 +++ b/PokoHex.Web/Controls/InventoryEditor.razor
+@@ -5,7 +5,7 @@
+                 <option value="0">Main inventory</option><option value="120">Secondary bar</option>
+             </select>
+         </div>
+-        <InventoryList SAV="SAV" Start="InventoryStart" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
++        <InventoryList Inventory="Inventory" Start="InventoryStart" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
+     </div>
+     <fieldset class="details"><legend>Selected slot</legend>
+         <p>@(InventoryStart == 0 ? "Slot" : "Secondary bar slot") @(SelectedSlot - InventoryStart + 1) of @InventoryCount</p>
 @@ -59,7 +59,7 @@
                              }
                              @if (Pattern > ItemPaintInfo.PatternCount || !AllowsPattern && Pattern != 0) { <option value="@Pattern">Unknown (@Pattern)</option> }
@@ -4143,8 +4190,187 @@ index 8ef9675..4558a90 100644
                                      }
                                      <span>@(PaintArea == 3 && value != 0 ? value.ToString() : name)</span>
                                  </button>
+diff --git a/PokoHex.Web/Controls/InventoryEditor.razor.cs b/PokoHex.Web/Controls/InventoryEditor.razor.cs
+index f411c3a..bd87b6b 100644
+--- a/PokoHex.Web/Controls/InventoryEditor.razor.cs
++++ b/PokoHex.Web/Controls/InventoryEditor.razor.cs
+@@ -9,14 +9,14 @@ namespace PokoHex.Web.Controls;
+ 
+ public partial class InventoryEditor
+ {
+-    [Parameter, EditorRequired] public SaveFile SAV { get; set; } = null!;
++    [Parameter, EditorRequired] public Item[] Inventory { get; set; } = null!;
+     [Parameter] public int Language { get; set; }
+     [Parameter] public bool Active { get; set; } = true;
+     [Parameter] public EventCallback Changed { get; set; }
+     [Parameter, EditorRequired] public Action<string> Error { get; set; } = null!;
+     private Task NotifyChanged() => Changed.InvokeAsync();
+ 
+-    private SaveFile? Loaded;
++    private Item[]? Loaded;
+     private int SelectedSlot;
+     private int InventoryStart;
+     private ushort ItemId;
+@@ -31,15 +31,15 @@ public partial class InventoryEditor
+     private int SelectedSwatch => PaintArea switch { 0 => Pattern == 0 ? Color1 : -1, 1 => Color2, 2 => Color3, _ => Pattern };
+     private ItemPaint LoadedPaint;
+     private ItemPaint Paint => new(Color1, Color2, Color3, Pattern);
+-    private int PaintCount => SAV.Inventory[SelectedSlot].PaintEditable ? ItemPaintInfo.GetColorCount(ItemId) : 0;
+-    private bool AllowsPattern => SAV.Inventory[SelectedSlot].PaintEditable && ItemPaintInfo.AllowsPattern(ItemId);
++    private int PaintCount => Inventory[SelectedSlot].PaintEditable ? ItemPaintInfo.GetColorCount(ItemId) : 0;
++    private bool AllowsPattern => Inventory[SelectedSlot].PaintEditable && ItemPaintInfo.AllowsPattern(ItemId);
+     private int Revision;
+     private int ChoiceRevision;
+     private GameStrings? Catalog;
+     private HashSet<ushort> CatalogIds = [];
+-    private (SaveFile? Save, GameStrings? Strings, int Revision, ushort Extra) ChoiceState;
++    private (Item[]? Save, GameStrings? Strings, int Revision, ushort Extra) ChoiceState;
+     private ItemInfo[] CachedChoices = [];
+-    private int InventoryCount => InventoryStart == 0 ? SaveLayout.MainInventoryCount : SAV.Inventory.Length - InventoryStart;
++    private int InventoryCount => InventoryStart == 0 ? SaveLayout.MainInventoryCount : Inventory.Length - InventoryStart;
+     private ItemInfo[] Choices
+     {
+         get
+@@ -51,26 +51,26 @@ public partial class InventoryEditor
+                 CatalogIds = strings.ItemDataSource.Select(z => z.Value).ToHashSet();
+             }
+             var extra = CatalogIds.Contains(ItemId) ? (ushort)0 : ItemId;
+-            var state = (SAV, strings, ChoiceRevision, extra);
++            var state = (Inventory, strings, ChoiceRevision, extra);
+             if (ChoiceState == state)
+                 return CachedChoices;
+-            CachedChoices = strings.ItemDataSource.Concat(SAV.Inventory.Select(z => z.ItemId).Append(ItemId).Distinct()
++            CachedChoices = strings.ItemDataSource.Concat(Inventory.Select(z => z.ItemId).Append(ItemId).Distinct()
+                     .Where(id => !CatalogIds.Contains(id)).Select(id => new ItemInfo(id, SpriteUtil.GetItemName(id))))
+                 .OrderBy(z => z.Value != 0).ThenBy(z => z.Text).ThenBy(z => z.Value).ToArray();
+             ChoiceState = state;
+             return CachedChoices;
+         }
+     }
+-    public bool HasChanges => SAV.Inventory[SelectedSlot].ItemId != ItemId || SAV.Inventory[SelectedSlot].Count != Count ||
++    public bool HasChanges => Inventory[SelectedSlot].ItemId != ItemId || Inventory[SelectedSlot].Count != Count ||
+         PaintCount != 0 && Paint != LoadedPaint;
+ 
+     protected override bool ShouldRender() => Active;
+ 
+     protected override void OnParametersSet()
+     {
+-        if (Loaded == SAV)
++        if (Loaded == Inventory)
+             return;
+-        Loaded = SAV;
++        Loaded = Inventory;
+         Revision = 0;
+         ChoiceRevision = 0;
+         SelectedSlot = InventoryStart = 0;
+@@ -79,7 +79,7 @@ public partial class InventoryEditor
+ 
+     private void LoadSlot()
+     {
+-        var item = SAV.Inventory[SelectedSlot];
++        var item = Inventory[SelectedSlot];
+         ItemId = item.ItemId;
+         Count = item.Count;
+         LoadPaint(item);
+@@ -123,8 +123,8 @@ public partial class InventoryEditor
+             throw new ArgumentException($"Enter a count between 0 and {Item.MaxCount}.");
+         if (HasChanges)
+         {
+-            var previous = SAV.Inventory[SelectedSlot].ItemId;
+-            var slot = SAV.Inventory[SelectedSlot];
++            var previous = Inventory[SelectedSlot].ItemId;
++            var slot = Inventory[SelectedSlot];
+             var pending = new Item(new byte[Item.SIZE], slot.PaintEditable) { RawValue = slot.RawValue, Count = slot.Count };
+             pending.Set(ItemId, Count);
+             if (!pending.IsEmpty && PaintCount != 0 && Paint != LoadedPaint)
+@@ -133,7 +133,7 @@ public partial class InventoryEditor
+             slot.Count = pending.Count;
+             LoadPaint(slot);
+             Revision++;
+-            if (previous != SAV.Inventory[SelectedSlot].ItemId)
++            if (previous != Inventory[SelectedSlot].ItemId)
+                 ChoiceRevision++;
+         }
+     }
+@@ -163,7 +163,7 @@ public partial class InventoryEditor
+             Count = 0;
+         else if (Count == 0)
+             Count = 1;
+-        var slot = SAV.Inventory[SelectedSlot];
++        var slot = Inventory[SelectedSlot];
+         var pending = new Item(new byte[Item.SIZE], slot.PaintEditable) { RawValue = slot.RawValue, Count = slot.Count };
+         pending.Set(ItemId, Count);
+         LoadPaint(pending);
+@@ -177,9 +177,9 @@ public partial class InventoryEditor
+ 
+     private void B_Clear_Click()
+     {
+-        if (SAV.Inventory[SelectedSlot].ItemId != 0)
++        if (Inventory[SelectedSlot].ItemId != 0)
+             ChoiceRevision++;
+-        SAV.Inventory[SelectedSlot].Set(0, 0);
++        Inventory[SelectedSlot].Set(0, 0);
+         Revision++;
+         LoadSlot();
+     }
+diff --git a/PokoHex.Web/Controls/InventoryList.razor b/PokoHex.Web/Controls/InventoryList.razor
+index 05d17a5..be6e956 100644
+--- a/PokoHex.Web/Controls/InventoryList.razor
++++ b/PokoHex.Web/Controls/InventoryList.razor
+@@ -6,7 +6,7 @@
+     </tr></thead><tbody>
+         @foreach (var slot in Slots)
+         {
+-            var item = SAV.Inventory[slot];
++            var item = Inventory[slot];
+             <tr @key="slot" class="@(SelectedSlot == slot ? "selected" : "")" aria-selected="@(SelectedSlot == slot)">
+                 <td>@(slot - Start + 1)</td><td><Sprite Source="@SpriteUtil.GetItem(item.ItemId)" /></td>
+                 <td><button class="row-button" @onclick="() => SelectedSlotChanged.InvokeAsync(slot)">@SpriteUtil.GetItemName(item.ItemId)</button></td><td>@item.Count</td><td>@ItemPaintInfo.GetDescription(item)</td>
+@@ -16,7 +16,7 @@
+ </div>
+ 
+ @code {
+-    [Parameter, EditorRequired] public SaveFile SAV { get; set; } = null!;
++    [Parameter, EditorRequired] public Item[] Inventory { get; set; } = null!;
+     [Parameter] public int Start { get; set; }
+     [Parameter] public int SelectedSlot { get; set; }
+     [Parameter] public int Revision { get; set; }
+@@ -24,9 +24,9 @@
+     [Parameter] public EventCallback<int> SelectedSlotChanged { get; set; }
+     private int SortColumn;
+     private bool SortDescending;
+-    private (SaveFile Save, int Start, int Slot, int Revision, GameStrings Strings, int Sort, bool Descending)? LastRender;
+-    private int Count => Start == 0 ? SaveLayout.MainInventoryCount : SAV.Inventory.Length - Start;
+-    private (SaveFile, int, int, int, GameStrings, int, bool) GetRenderState() => (SAV, Start, SelectedSlot, Revision, GameInfo.Strings, SortColumn, SortDescending);
++    private (Item[] Save, int Start, int Slot, int Revision, GameStrings Strings, int Sort, bool Descending)? LastRender;
++    private int Count => Start == 0 ? SaveLayout.MainInventoryCount : Inventory.Length - Start;
++    private (Item[], int, int, int, GameStrings, int, bool) GetRenderState() => (Inventory, Start, SelectedSlot, Revision, GameInfo.Strings, SortColumn, SortDescending);
+     private IEnumerable<int> Slots
+     {
+         get
+@@ -34,15 +34,15 @@
+             var slots = Enumerable.Range(Start, Count);
+             if (SortColumn == 0)
+                 return SortDescending ? slots.OrderByDescending(z => z) : slots;
+-            var order = slots.OrderBy(z => SAV.Inventory[z].IsEmpty);
++            var order = slots.OrderBy(z => Inventory[z].IsEmpty);
+             if (SortColumn == 2)
+                 order = SortDescending
+-                    ? order.ThenByDescending(z => SAV.Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(SAV.Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase)
+-                    : order.ThenBy(z => SAV.Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(SAV.Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase);
++                    ? order.ThenByDescending(z => Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase)
++                    : order.ThenBy(z => Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase);
+             else
+                 order = SortDescending
+-                    ? order.ThenByDescending(z => SAV.Inventory[z].IsEmpty ? 0 : SAV.Inventory[z].Count)
+-                    : order.ThenBy(z => SAV.Inventory[z].IsEmpty ? 0 : SAV.Inventory[z].Count);
++                    ? order.ThenByDescending(z => Inventory[z].IsEmpty ? 0 : Inventory[z].Count)
++                    : order.ThenBy(z => Inventory[z].IsEmpty ? 0 : Inventory[z].Count);
+             return order.ThenBy(z => z);
+         }
+     }
 diff --git a/PokoHex.Web/Main.razor b/PokoHex.Web/Main.razor
-index dd13490..9c632a6 100644
+index dd13490..9a1183e 100644
 --- a/PokoHex.Web/Main.razor
 +++ b/PokoHex.Web/Main.razor
 @@ -4,6 +4,11 @@
@@ -4170,11 +4396,27 @@ index dd13490..9c632a6 100644
                  <p>Open or drag in the save folder containing <strong>G00</strong> and <strong>S00</strong>, or a ZIP of that folder.</p>
                  <p class="muted">Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!</p>
              </div>
+@@ -59,7 +68,14 @@
+                     <section hidden="@(PlayerSection != "Skills")"><AbilityEditor @ref="Editor_Skills" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Player" && PlayerSection == "Skills")" Error="ShowError" Changed="Controls_Changed" /></section>
+                     <section hidden="@(PlayerSection != "Reactions")"><AbilityEditor @ref="Editor_Reactions" SAV="SAV.Common" Reactions="true" Language="Language" Active="@(SelectedTab == "Player" && PlayerSection == "Reactions")" Error="ShowError" Changed="Controls_Changed" /></section>
+                 </section>
+-                <section hidden="@(SelectedTab != "Items")"><InventoryEditor @ref="Editor_Items" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Items")" Error="ShowError" Changed="Controls_Changed" /></section>
++                <section hidden="@(SelectedTab != "Items")">@if (Bags.Length != 0)
++                {
++                    <div class="filterbar"><label for="inventory-player">Player:</label>
++                        <select id="inventory-player" @bind:get="BagIndex" @bind:set="SelectBag">
++                            @for (int i = 0; i < HostBags.Length; i++) { <option value="@i">@HostBags[i].Name</option> }
++                        </select>
++                    </div>
++                }<InventoryEditor @ref="Editor_Items" Inventory="CurrentInventory" Language="Language" Active="@(SelectedTab == "Items")" Error="ShowError" Changed="Controls_Changed" /></section>
+                 <section hidden="@(SelectedTab != "Villagers")"><VillagerEditor @ref="Editor_Villagers" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Villagers")" Error="ShowError" Changed="Controls_Changed" /></section>
+                 <section hidden="@(SelectedTab != "Flags")"><FlagEditor @ref="Editor_Flags" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Flags")" Error="ShowError" Changed="Controls_Changed" /></section>
+                 @if (MapOpened)
 diff --git a/PokoHex.Web/Main.razor.cs b/PokoHex.Web/Main.razor.cs
-index 34161ee..4f376d4 100644
+index 34161ee..a7e0294 100644
 --- a/PokoHex.Web/Main.razor.cs
 +++ b/PokoHex.Web/Main.razor.cs
-@@ -31,20 +31,23 @@ public partial class Main : IAsyncDisposable
+@@ -31,20 +31,30 @@ public partial class Main : IAsyncDisposable
      private string SelectedTab = "Player";
      private string PlayerSection = "Skills";
      private string Status = "Open or drop a save folder or ZIP to begin.";
@@ -4187,21 +4429,28 @@ index 34161ee..4f376d4 100644
 +    private bool HostAvailable;
 +    private string HostName = "Game";
 +    private sealed record HostFile(string Path, string Data);
++    // Bag records the host keeps beside its save (a co-op host keeps every player's): when there are any, the Items tab edits them, one
++    // player at a time, instead of the save's own inventory (which the host's game no longer uses).
++    private sealed record HostBag(string Path, string Name);
++    private HostBag[] HostBags = [];
++    private Item[][] Bags = [];
++    private int BagIndex;
++    private Item[] CurrentInventory => Bags.Length != 0 ? Bags[BagIndex] : SAV!.Common.Inventory;
      private RenderState? LastRender;
      private readonly record struct RenderState(SaveFolder? Save, string Name, string SaveName, string Tab, string PlayerSection,
 -        string Status, string Error, int Language, bool Busy, bool MapOpened, bool Dirty);
-+        string Status, string Error, int Language, bool Busy, bool MapOpened, bool Dirty, bool Host);
++        string Status, string Error, int Language, bool Busy, bool MapOpened, bool Dirty, bool Host, int Bag);
      private bool HasChanges => SAV != null && (PlayerName != SAV.Common.PlayerName ||
          SAV.Common.LifeCoinsEditable && LifeCoins != SAV.Common.LifeCoins ||
          Editor_Items?.HasChanges == true || Editor_Villagers?.HasChanges == true || Editor_Map?.HasChanges == true ||
          Editor_Skills?.HasChanges == true || Editor_Reactions?.HasChanges == true || Editor_Flags?.HasChanges == true || SAV.IsEdited);
  
 -    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, HasChanges);
-+    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, HasChanges, HostAvailable);
++    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, HasChanges, HostAvailable, BagIndex);
      protected override bool ShouldRender() => LastRender != GetRenderState();
  
      protected override async Task OnAfterRenderAsync(bool firstRender)
-@@ -53,6 +56,13 @@ public partial class Main : IAsyncDisposable
+@@ -53,6 +63,13 @@ public partial class Main : IAsyncDisposable
          {
              DropReference = DotNetObjectReference.Create(this);
              await JS.InvokeVoidAsync("pokohexDrop.initialize", EditorWindow, DropReference, SaveArchive.MaximumFiles);
@@ -4215,7 +4464,20 @@ index 34161ee..4f376d4 100644
          }
          var state = GetRenderState();
          LastRender = state;
-@@ -138,36 +148,75 @@ public partial class Main : IAsyncDisposable
+@@ -114,8 +131,11 @@ public partial class Main : IAsyncDisposable
+         });
+     }
+ 
+-    private void LoadSave(SaveFolder save, string name)
++    private void LoadSave(SaveFolder save, string name, HostBag[]? bags = null)
+     {
++        HostBags = bags ?? [];
++        Bags = HostBags.Select(z => save.ReadBag(z.Path)).ToArray();
++        BagIndex = 0;
+         SAV = save;
+         SaveName = name;
+         PlayerName = save.Common.PlayerName;
+@@ -138,36 +158,88 @@ public partial class Main : IAsyncDisposable
              return;
          await RunBusy("Verifying and exporting save…", async () =>
          {
@@ -4258,7 +4520,8 @@ index 34161ee..4f376d4 100644
 +        await RunBusy($"Reading the {HostName} save…", async () =>
 +        {
 +            var files = await JS.InvokeAsync<HostFile[]>("pokohex.host.read");
-+            LoadSave(SaveArchive.ReadFiles(files.Select(z => new KeyValuePair<string, byte[]>(z.Path, Convert.FromBase64String(z.Data)))), $"{HostName} save");
++            var bags = await JS.InvokeAsync<HostBag[]>("pokohex.host.bags");
++            LoadSave(SaveArchive.ReadFiles(files.Select(z => new KeyValuePair<string, byte[]>(z.Path, Convert.FromBase64String(z.Data)))), $"{HostName} save", bags);
 +        });
 +    }
 +
@@ -4305,10 +4568,22 @@ index 34161ee..4f376d4 100644
 +    {
 +        var tab = SelectedTab;
 +        var section = PlayerSection;
-+        LoadSave(SaveFolder.ReadFiles(files), SaveName);
++        var bag = BagIndex;
++        LoadSave(SaveFolder.ReadFiles(files), SaveName, HostBags);
++        BagIndex = bag;
 +        SelectedTab = tab;
 +        PlayerSection = section;
 +        MapOpened = tab == "Map";
++    }
++
++    private void SelectBag(int index)
++    {
++        try
++        {
++            Editor_Items?.SaveChanges();
++            BagIndex = Math.Clamp(index, 0, Math.Max(0, Bags.Length - 1));
++        }
++        catch (ArgumentException ex) { ShowError(ex.Message); }
 +    }
 +
      private void SelectTab(string tab)
@@ -4453,10 +4728,10 @@ index 8289cc4..4705478 100644
  
      public static string GetItemName(ushort id)
 diff --git a/PokoHex.Web/wwwroot/editor.js b/PokoHex.Web/wwwroot/editor.js
-index b2ef688..daa05e0 100644
+index b2ef688..d82530d 100644
 --- a/PokoHex.Web/wwwroot/editor.js
 +++ b/PokoHex.Web/wwwroot/editor.js
-@@ -25,6 +25,33 @@ window.pokohex = {
+@@ -25,6 +25,37 @@ window.pokohex = {
          link.click();
          link.remove();
          setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -4483,6 +4758,10 @@ index b2ef688..daa05e0 100644
 +        },
 +        read() {
 +            return window.pokohex.host.get().read();
++        },
++        // [{ path, name }]: bag records among the files read() gave (see SaveFolder.ReadBag), edited per player on the Items tab
++        bags() {
++            return window.pokohex.host.get()?.bags?.() ?? [];
 +        },
 +        async write(files) {
 +            return String(await window.pokohex.host.get().write(files) ?? "");

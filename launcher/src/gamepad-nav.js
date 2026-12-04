@@ -10,13 +10,14 @@
 // A frame of the launcher's own (same origin) marked data-pad-frame, such as the Save Editor's, is navigated like the page: moving onto it
 // goes to its first control, the pad then moves among its controls, past its edge on to the launcher's, and B steps out of it to the
 // page's entry in the sidebar (B never leaves a page from inside a frame, which may hold unsaved work).
-import { BTN, readPad, newlyDown, repeatStep, pickNext, cycle, nativePad } from './gamepad-nav-model.js';
+import { BTN, readPad, newlyDown, repeatStep, pickNext, cycle, nativePad, padFamily, padLabel } from './gamepad-nav-model.js';
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex], iframe[data-pad-frame]';
 let started = false;
 let native = null;   // the last pad-state from pad.rs, as a Gamepad-like object (null: none)
 let hooks = { switchGame: () => {}, play: () => {} };
 let padActive = false;   // a pad has been used since the mouse or a finger last was
+let family = 'xbox';     // the pad in use's button labels (padFamily): the glyphs show them
 const watched = new WeakSet();   // the frame documents whose mouse and touch turn the pad's focus ring off
 
 const isPadFrame = (el) => !!el && el.tagName === 'IFRAME' && el.hasAttribute('data-pad-frame');
@@ -205,7 +206,11 @@ function watch(doc) {
 /** A pad-state event from the launcher's own pad reader (pad.rs). */
 export function feedNativePad(state) {
   native = nativePad(state);
+  if (native) native.id = padNativeId(state);
 }
+
+/** pad.rs's name and vendor as a Gamepad-API-like id, so padFamily reads both the same way. */
+const padNativeId = (state) => `${state.name ?? ''}${state.vendor != null ? ` (Vendor: ${state.vendor.toString(16).padStart(4, '0')})` : ''}`;
 
 /** The pad to read this frame: the webview's first connected pad, else the launcher's own reader's. */
 function currentPad() {
@@ -213,10 +218,18 @@ function currentPad() {
   return pads.find((p) => p && p.connected) || native;
 }
 
-const GLYPH = { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', LT: 'LT', RT: 'RT', Start: '≡' };
+/** A pad button's glyph, as the hints and the tab row show it, with the label of the pad in use (padLabel). `button` is a PAD_LABELS
+ *  key; `cls`: 'round a' and the like (components.css .pad-glyph, coloured per family by body[data-pad]). */
+export const padGlyph = (button, cls = '') =>
+  `<span class="pad-glyph ${cls}" data-pad-btn="${button}" aria-hidden="true">${padLabel(family, button)}</span>`;
 
-/** A pad button's glyph, as the hints and the tab row show it. `cls`: 'round a' and the like (components.css .pad-glyph). */
-export const padGlyph = (button, cls = '') => `<span class="pad-glyph ${cls}" aria-hidden="true">${GLYPH[button] ?? button}</span>`;
+/** A pad of another family is in use: every glyph already drawn takes its labels (the glyphs are the shell's, main.js). */
+function setFamily(next) {
+  if (next === family) return;
+  family = next;
+  document.body.dataset.pad = family;
+  for (const g of document.querySelectorAll('[data-pad-btn]')) g.textContent = padLabel(family, g.dataset.padBtn);
+}
 
 /** hooks: { switchGame(step), play() }: what LT/RT and Start do (main.js). */
 export function startGamepadNav(opts = {}) {
@@ -238,6 +251,7 @@ export function startGamepadNav(opts = {}) {
     prev = cur;
     const used = cur.dir || cur.scroll || fresh.length;
     if (used) setPadActive(true);
+    if (used) setFamily(padFamily(pad.id));   // the pad pressed last decides, as the game's own prompts do
     if (!padActive) return;
     if (repeatStep(rep, cur.dir, now)) move(cur.dir);
     for (const b of fresh) {

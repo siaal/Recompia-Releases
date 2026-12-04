@@ -1,5 +1,5 @@
 // Tests for the pure part of the launcher's controller navigation (src/gamepad-nav-model.js). Run: node launcher/scripts/test-gamepad-nav.mjs
-import { readPad, newlyDown, repeatStep, pickNext, cycle, BTN, FIRST_REPEAT_MS, REPEAT_MS } from '../src/gamepad-nav-model.js';
+import { readPad, newlyDown, repeatStep, pickNext, cycle, BTN, FIRST_REPEAT_MS, REPEAT_MS, padFamily, padLabel, PAD_LABELS } from '../src/gamepad-nav-model.js';
 
 let bad = 0;
 const check = (ok, what) => { if (!ok) { console.log(`FAIL ${what}`); bad++; } };
@@ -61,4 +61,22 @@ check(cycle(-1, 4, 1) === 0 && cycle(-1, 4, -1) === 3, 'cycle from nothing');
 check(cycle(0, 0, 1) === -1, 'cycle of an empty list');
 
 console.log(bad ? `TEST FAILED (${bad})` : 'gamepad nav model tests passed');
+
+// padFamily: the vendor id decides (Chromium, Firefox and pad.rs forms), else the name; everything else has Xbox labels
+check(padFamily('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)') === 'ps', 'Chromium id of a DualSense');
+check(padFamily('054c-09cc-Wireless Controller') === 'ps', 'Firefox id of a DualShock 4');
+check(padFamily('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)') === 'ns', 'Chromium id of a Switch Pro Controller');
+check(padFamily('Steam Virtual Gamepad (Vendor: 28de)') === 'xbox', 'Steam Input and the Steam Deck read as Xbox labels');
+check(padFamily('Xbox 360 Controller (XInput STANDARD GAMEPAD)') === 'xbox', 'XInput pad');
+check(padFamily('Wireless Controller') === 'ps' && padFamily('Nintendo Switch Pro Controller') === 'ns', 'names alone (WebKit)');
+check(padFamily('Some Generic Pad', 0x054c) === 'ps', "pad.rs's vendor number wins over the name");
+check(padFamily('') === 'xbox' && padFamily(undefined) === 'xbox', 'no id: Xbox labels');
+
+// padLabel: by position, so the bottom button (A in the standard mapping) is a cross on PlayStation and B on Nintendo
+check(padLabel('ps', 'A') === '✕' && padLabel('ns', 'A') === 'B' && padLabel('ns', 'B') === 'A', 'face buttons by position');
+check(padLabel('ps', 'LB') === 'L1' && padLabel('ns', 'RT') === 'ZR', 'shoulders and triggers');
+check(padLabel('nope', 'A') === 'A' && padLabel('ps', 'Guide') === 'Guide', 'unknown family or button falls back');
+for (const f of Object.keys(PAD_LABELS))
+  check(Object.keys(PAD_LABELS[f]).join() === Object.keys(PAD_LABELS.xbox).join(), `${f} names every button the Xbox set names`);
+
 process.exit(bad ? 1 : 0);

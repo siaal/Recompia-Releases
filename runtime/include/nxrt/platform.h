@@ -13,6 +13,11 @@ struct InitOptions {
     bool gamepads = true;       // init the joystick/gamepad subsystems and open pads as they are plugged in
     bool place_windows = false; // the caller puts its window at a screen position (place_window): on Linux X11 is asked for first, since
                                 // a Wayland window cannot choose where it is
+    bool unfocused_pads = false;// the caller reads the pads while its window has no focus (split screen: every window but the focused one).
+                                // Without it the native Linux build under Steam stops reading them while unfocused (Steam's overlay
+                                // takes them); everywhere else the pads always keep reporting
+    bool pad_motion = true;     // the gyro is used ([pad] gyro): on the native Linux build under Steam, the pads Steam Input hides are
+                                // opened as well, for the gyro of the Steam virtual pad that stands for them (gamepad_sensors)
 };
 bool init(const InitOptions& opt = {});   // idempotent; sets the SDL hints (raw mouse), SDL_Init(VIDEO|EVENTS|JOYSTICK|GAMEPAD)
 void shutdown();                           // closes the window and every opened gamepad, SDL_Quit
@@ -120,7 +125,8 @@ struct GamepadRaw {
                                         // (PlayStation cross, circle, square, triangle count as A, B, X, Y; a Nintendo pad prints B, A, Y, X)
 };
 bool gamepad_poll(uint32_t id, GamepadRaw* out);                       // false when no such pad is open
-bool gamepad_sensors(uint32_t id, float accel[3], float gyro[3]);      // latest accelerometer (m/s^2) and gyro (rad/s) in SDL's axes; false without both sensors
+bool gamepad_sensors(uint32_t id, float accel[3], float gyro[3]);      // latest accelerometer (m/s^2) and gyro (rad/s) in SDL's axes; false without both sensors.
+                                                                       // A Steam virtual pad without sensors reads the hidden pad behind it (InitOptions::pad_motion)
 bool gamepad_rumble(uint32_t id, uint16_t low, uint16_t high, uint32_t duration_ms);   // 0..65535 per motor; (0, 0) stops it; false when unsupported
 // A short vibration of the device itself (touch feedback): strength 1 light (12 ms), 2 firmer (25 ms). Logged at debug level ("haptic N"); felt only
 // on Android with a vibrator, nothing elsewhere; off while the host app's press vibration switch is off (env NXRT_ANDROID_HAPTICS=0). Never

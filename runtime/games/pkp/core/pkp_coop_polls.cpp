@@ -4,14 +4,17 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "core/pkp_coop_charown.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
+#include "core/pkp_link_trips.h"
 
 #include "nxrt/log.h"
+#include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::coop::polls {
 
@@ -20,6 +23,7 @@ namespace {
 constexpr const char* kTag = "pkp";
 constexpr uint8_t kMaxMembers = layout::kMemberCount;
 constexpr uint8_t kKindArea = 1;                 // the area poll: the group's own vote (pkp_coop_vote.h), not logged here
+constexpr uint8_t kKindDreamTrip = 2;            // Drifloon's Dream Island trip (coop/DREAM-RE.md: StartPoll kind 2, cbs 0x58 / 0x59 / 0x5b)
 
 // The poll (game state GM + kPoll): +0 kind, +1 state (1 ask, 2 vote, 3 result, 4 end), +2 requester, +3 target, +4 u8[4] participants.
 constexpr uint64_t kPoll = 0x4d25b4;
@@ -72,6 +76,8 @@ struct State {
     bool seen_records = false;
     Record records[kMaxMembers];
     bool started = false;   // this session's own-name line was written
+    double prompt_since = 0;   // a vote prompt queued and not started since then (0: none)
+    bool prompt_logged = false;
 };
 State& st() {
     static State s;
@@ -264,10 +270,116 @@ void drop_absent(uint64_t gm) {
 
 bool in_session() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
 
+// ---- the vote prompt left in the queue (#1149) ----
+// The prompt 0xa891f8 queues event 4220 when the screen is free at the vote's start, and its ready test then waits for the screen
+// (flag bit 15, 0xa89480). A screen that turned busy right after (a bag or trash-bin dialog opened in the same moments) kept it waiting
+// past the poll's end: the record stayed queued, never started, and the player stayed held. At the poll's end the prompt has nothing
+// left to vote on, so a 4220 still queued and not started is taken out: its root node leaves the pending list and is freed, its record
+// slot is freed (both as the queue's own free tests read them). A prompt with children, joined to the chain node, or running is left.
+struct Prompt {
+    int slot = -1;
+    uint64_t rec = 0, node = 0;
+    int pending_at = -1;   // its index in the pending list
+    uint32_t flags = 0, children = 0, pending = 0, run_now = 0, run_next = 0;
+    uint16_t run_event = 0;
+    bool started = false, chain = false;
+};
+
+uint64_t queue_slot(int slot) {
+    const uint64_t q = guest::deref(base() + layout::kEventQueue);
+    return q ? q + static_cast<uint64_t>(slot) * layout::kQueueSlot : 0;
+}
+
+// The prompt records queued in this slot, with their node (the pending root that holds it) and the slot's runner.
+std::vector<Prompt> queued_prompts(int slot) {
+    std::vector<Prompt> out;
+    const uint64_t sb = queue_slot(slot);
+    if (!sb || !guest::ok(sb, layout::kQueuePendingList + layout::kQueuePendingMax * 8)) return out;
+    const uint64_t runners = guest::deref(base() + layout::kEventRunners);
+    const uint64_t run = runners ? runners + static_cast<uint64_t>(slot) * layout::kRunnerSize : 0;
+    const bool run_ok = run && guest::ok(run, layout::kRunnerEvent + 2);
+    const uint32_t pending = guest::rd<uint32_t>(sb + layout::kQueuePending);
+    for (uint32_t i = 0; i < layout::kQueueRecords; ++i) {
+        const uint64_t rec = sb + i * layout::kQueueRecSize;
+        if (guest::rd<uint16_t>(rec + layout::kQueueRecId) != layout::kVotePromptEvent) continue;
+        Prompt p;
+        p.slot = slot;
+        p.rec = rec;
+        p.flags = guest::rd<uint32_t>(rec + layout::kQueueRecFlags) & 0xffffffu;
+        p.pending = pending;
+        if (run_ok) {
+            p.run_now = guest::rd<uint32_t>(run + layout::kRunnerNow);
+            p.run_next = guest::rd<uint32_t>(run + layout::kRunnerNext);
+            p.run_event = guest::rd<uint16_t>(run + layout::kRunnerEvent);
+        }
+        for (uint32_t n = 0; n < layout::kQueueRecords; ++n) {
+            const uint64_t node = sb + layout::kQueueNodes + n * layout::kQueueNodeSize;
+            if (guest::rd<uint64_t>(node + layout::kQueueNodeRec) != rec) continue;
+            p.node = node;
+            p.children = guest::rd<uint32_t>(node + layout::kQueueNodeChildren);
+            p.started = guest::rd<uint8_t>(node + layout::kQueueNodeStarted) != 0;
+            break;
+        }
+        p.chain = p.node && guest::rd<uint64_t>(sb + layout::kQueueChain) == p.node;
+        for (uint32_t k = 0; k < pending && k < layout::kQueuePendingMax; ++k)
+            if (p.node && guest::rd<uint64_t>(sb + layout::kQueuePendingList + k * 8) == p.node) p.pending_at = static_cast<int>(k);
+        out.push_back(p);
+    }
+    return out;
+}
+
+std::string prompt_text(const Prompt& p) {
+    return journal::fmt("slot %d record %u: flags 0x%06x, node %s (children %u, started %d, chain node %d), pending index %d of %u, runner "
+                        "state %u asked %u event %u",
+                        p.slot, static_cast<unsigned>((p.rec - queue_slot(p.slot)) / layout::kQueueRecSize), p.flags,
+                        p.node ? "found" : "none", p.children, p.started ? 1 : 0, p.chain ? 1 : 0, p.pending_at, p.pending, p.run_now,
+                        p.run_next, p.run_event);
+}
+
+void drop_stale_prompts(uint8_t kind) {
+    for (int slot = 0; slot < 2; ++slot) {
+        for (const Prompt& p : queued_prompts(slot)) {
+            const bool running = p.run_event == layout::kVotePromptEvent && (p.run_now < 9 || p.run_next < 9);
+            if (p.started || running || p.chain || p.children || p.pending_at < 0) {
+                NXLOG_I(kTag, "Co-op polls: poll of kind %u ended with its vote prompt (event %u) still in the queue, left there: %s", kind,
+                        layout::kVotePromptEvent, prompt_text(p).c_str());
+                continue;
+            }
+            const uint64_t sb = queue_slot(slot);
+            for (uint32_t k = static_cast<uint32_t>(p.pending_at); k + 1 < p.pending; ++k)
+                guest::wr<uint64_t>(sb + layout::kQueuePendingList + k * 8, guest::rd<uint64_t>(sb + layout::kQueuePendingList + (k + 1) * 8));
+            guest::wr<uint64_t>(sb + layout::kQueuePendingList + (p.pending - 1) * 8, 0);
+            guest::wr<uint32_t>(sb + layout::kQueuePending, p.pending - 1);
+            guest::wr<uint64_t>(p.node + layout::kQueueNodeRec, 0);
+            guest::wr<uint16_t>(p.rec + layout::kQueueRecId, 0);
+            guest::wr<uint32_t>(p.rec + layout::kQueueRecKind, 0xffffffffu);
+            NXLOG_W(kTag, "Co-op polls: poll of kind %u ended with its vote prompt (event %u) queued and never started (the screen stayed "
+                          "busy); taken out of the queue: %s; pending now %u",
+                    kind, layout::kVotePromptEvent, prompt_text(p).c_str(), p.pending - 1);
+        }
+    }
+}
+
+// A prompt queued and not started kPromptLate seconds after it was first seen: one line (and one when it starts or leaves), so a
+// tester log shows what it waited on.
+constexpr double kPromptLate = 2.0;
+
 }  // namespace
+
+int on_poll_start(::Ctx* c) {
+    const uint8_t kind = static_cast<uint8_t>(c->x[1]);
+    if (kind != kKindDreamTrip || !in_session() || !link_trip_refused_here()) return 0;
+    const uint64_t gm = game_state();
+    NXLOG_I(kTag, "Co-op polls: the Dream Island poll (kind %u) on stage %u is not opened: no trip from a story area in a session, so "
+                  "nobody votes or fades out for it; the talker's script takes the game's own path of a poll that did not open",
+            kind, gm ? guest::rd<uint8_t>(gm + layout::kStateStage) : 0);
+    c->x[0] = 0;
+    return 1;
+}
 
 void on_poll_end(::Ctx* c) {
     const uint8_t kind = static_cast<uint8_t>(c->x[2]);
+    if (in_session()) drop_stale_prompts(kind);
     if (kind == kKindArea || !in_session() || !guest::ok(c->x[3], kMaxMembers) || !guest::ok(c->x[4], kMaxMembers)) return;
     uint8_t yes = 0, part = 0;
     for (uint8_t i = 0; i < kMaxMembers; ++i) {
@@ -342,6 +454,28 @@ void tick(::Ctx* c) {
         }
     }
     if (poll_open(gm) && guest::rd<uint8_t>(gm + kPoll + 1) >= 1) drop_absent(gm);   // the host: a participant that left holds no poll open
+
+    // A vote prompt waiting in the queue (not started): one line after kPromptLate s, one when it starts or leaves.
+    std::string waiting;
+    for (int slot = 0; slot < 2 && waiting.empty(); ++slot)
+        for (const Prompt& p : queued_prompts(slot))
+            if (!p.started && !(p.run_event == layout::kVotePromptEvent && (p.run_now < 9 || p.run_next < 9))) waiting = prompt_text(p);
+    const double now = qpc::seconds();
+    if (waiting.empty()) {
+        if (s.prompt_logged)
+            NXLOG_I(kTag, "Co-op polls: the vote prompt (event %u) started or left the queue after %.1f s", layout::kVotePromptEvent,
+                    now - s.prompt_since);
+        s.prompt_since = 0;
+        s.prompt_logged = false;
+    } else if (s.prompt_since == 0) {
+        s.prompt_since = now;
+    } else if (!s.prompt_logged && now - s.prompt_since >= kPromptLate) {
+        s.prompt_logged = true;
+        NXLOG_W(kTag, "Co-op polls: the vote prompt (event %u) has waited %.1f s in the queue without starting (its ready test waits for "
+                      "a free screen): %s; poll kind %u state %u requester %u",
+                layout::kVotePromptEvent, now - s.prompt_since, waiting.c_str(), guest::rd<uint8_t>(gm + kPoll),
+                guest::rd<uint8_t>(gm + kPoll + 1), guest::rd<uint8_t>(gm + kPoll + 2));
+    }
 }
 
 void reset() { st() = State{}; }

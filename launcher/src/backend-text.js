@@ -20,6 +20,8 @@ const TEXTS = [
   msg('The game is running. Close it first, then edit the save.'),
   msg('There is no save to edit yet. Play the game once, or import a save in Settings, then try again.'),
   msg('There is no save to write to. Play the game once, or import a save in Settings, then try again.'),
+  msg('Only the host edits a co-op save, and {1} hosts the next session of {2}. Edit it on that PC: the others get the changes when they join.'),
+  msg('This co-op save has no world yet. Play a session of it first, then try again.'),
   msg('The save editor needs the game files: choose them on the Set up page first.'),
   msg('The game files are not where pkp.ini says ({1}). Choose them again on the Set up page.'),
   msg('This package has no save editor data tool (tools/pokohex). Extract the release zip again so tools/ is complete.'),

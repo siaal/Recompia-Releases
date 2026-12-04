@@ -56,6 +56,13 @@ SDL_Window* g_window = nullptr;
 struct OpenPad {
     SDL_JoystickID id;
     SDL_Gamepad* pad;
+    input::GamepadInfo info{};      // what gamepad_set_info lists for it while it is not parked
+    uint16_t raw_vid = 0, raw_pid = 0;   // from the pad's own GUID: a Steam virtual pad is 28de:11ff here
+    uint16_t vid = 0, pid = 0;      // SDL_GetGamepadVendor / Product: for a Steam virtual pad, the pad behind it
+    bool steam_hidden = false;      // in the list Steam Input hid from the game (steam_reveal)
+    bool steam_virtual = false;     // Steam Input's virtual pad
+    bool parked = false;            // steam_hidden while a Steam virtual pad stands for it: open for its sensors, not listed, not played
+    SDL_JoystickID motion_from = 0; // steam_virtual: the parked pad whose sensors it reads (0: none)
 };
 std::vector<OpenPad> g_pads;
 Uint64 g_last_pad_event_ms = 0;   // when SDL last reported a gamepad added or removed (pad_rescan's quiet check)
@@ -120,6 +127,109 @@ SDL_Gamepad* find_pad(uint32_t id) {
         if (p.id == id) return p.pad;
     }
     return nullptr;
+}
+
+OpenPad* find_open(SDL_JoystickID id) {
+    for (OpenPad& p : g_pads) {
+        if (p.id == id) return &p;
+    }
+    return nullptr;
+}
+
+// ---- Steam Input's hidden pads ------------------------------------------------------------------------------------------------
+// Steam Input (native Linux) hides the physical pads it remaps: it lists them in SDL_GAMECONTROLLER_IGNORE_DEVICES ("0xVVVV/0xPPPP,...")
+// and gives the game its virtual pad (28de:11ff) instead. That pad has no motion sensors, so the gyro was lost under Steam. As Zonith does
+// (runtime/input.c, steam_reveal / scan_pads), the list is read and cleared before SDL_Init, the hidden pads are opened too, and while a
+// virtual pad stands for one (its SDL_GetGamepadVendor / Product, which SDL takes from Steam's virtual pad info, name the hidden pad) the
+// hidden pad is parked: not listed, so its buttons are not read twice, but its sensors serve the virtual pad. With no virtual pad for it
+// (Steam Input off for this game, or the virtual pad not there yet) the hidden pad is listed and plays like any pad.
+// Under Proton nothing changes: SDL inside Wine does not filter by the list (SDL_ShouldIgnoreGamepad), and Wine's own bus already applied it.
+struct VidPid {
+    uint16_t vid, pid;
+};
+std::vector<VidPid> g_steam_hidden;
+
+bool steam_hidden_id(uint16_t vid, uint16_t pid) {
+    for (const VidPid& h : g_steam_hidden)
+        if (h.vid == vid && h.pid == pid) return true;
+    return false;
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// Reads Steam's list into g_steam_hidden and clears it for SDL. Before SDL_Init (SDL reads the hint when the joystick subsystem starts).
+void steam_reveal() {
+    const char* list = std::getenv(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
+    if (!list || !*list) return;
+    const char* p = list;
+    while (*p) {
+        char* end = nullptr;
+        const unsigned long vid = std::strtoul(p, &end, 0);
+        if (end == p || *end != '/') break;
+        p = end + 1;
+        const unsigned long pid = std::strtoul(p, &end, 0);
+        if (end == p) break;
+        if (vid <= 0xffff && pid <= 0xffff) g_steam_hidden.push_back({static_cast<uint16_t>(vid), static_cast<uint16_t>(pid)});
+        p = end;
+        while (*p == ',' || *p == ' ') ++p;
+    }
+    SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+    NXLOG_I(kTag, "Steam Input hides %zu pad id(s) from the game (%s): opened as well, for the gyro of the Steam virtual pad that stands for them",
+            g_steam_hidden.size(), list);
+}
+#endif
+
+// Lists or unlists one pad, with the event play mode counts devices by.
+void set_listed(OpenPad& p, bool listed, uint64_t ts) {
+    input::Event e = make_event(listed ? input::EventType::GamepadAdded : input::EventType::GamepadRemoved, ts);
+    e.u.gamepad.id = p.id;
+    if (listed) input::gamepad_set_info(p.info);
+    else input::gamepad_remove_info(p.id);
+    input::queue_push(e);
+}
+
+bool has_motion(SDL_Gamepad* pad) {
+    return SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+}
+
+// Pairs every Steam virtual pad with the hidden pad behind it, parks the paired hidden pads and lists the others again. After every open
+// and close; a no-op without hidden pads. Each change is logged (the next tester log shows which pad's gyro the game reads).
+void update_parking(uint64_t ts) {
+    if (g_steam_hidden.empty()) return;
+    for (OpenPad& v : g_pads) {
+        if (!v.steam_virtual) continue;
+        SDL_JoystickID from = 0;
+        for (const OpenPad& h : g_pads) {
+            if (!h.steam_hidden || h.vid != v.vid || h.pid != v.pid) continue;
+            bool taken = false;   // two pads of one model: one hidden pad per virtual pad
+            for (const OpenPad& o : g_pads)
+                if (&o != &v && o.steam_virtual && o.motion_from == h.id) taken = true;
+            if (!taken) {
+                from = h.id;
+                break;
+            }
+        }
+        if (from == v.motion_from) continue;
+        v.motion_from = from;
+        const OpenPad* h = find_open(from);
+        v.info.gyro = has_motion(v.pad) || (h && has_motion(h->pad));
+        input::gamepad_set_info(v.info);
+        if (h)
+            NXLOG_I(kTag, "gamepad %u (Steam virtual pad for %04x:%04x) reads the motion sensors of hidden gamepad %u \"%s\" (gyro=%d)",
+                    static_cast<unsigned>(v.id), v.vid, v.pid, static_cast<unsigned>(h->id), h->info.name, has_motion(h->pad) ? 1 : 0);
+        else
+            NXLOG_I(kTag, "gamepad %u (Steam virtual pad for %04x:%04x): no hidden pad behind it is open, no gyro", static_cast<unsigned>(v.id), v.vid, v.pid);
+    }
+    for (OpenPad& h : g_pads) {
+        if (!h.steam_hidden) continue;
+        bool behind = false;
+        for (const OpenPad& v : g_pads)
+            if (v.steam_virtual && v.motion_from == h.id) behind = true;
+        if (behind == h.parked) continue;
+        h.parked = behind;
+        set_listed(h, !behind, ts);
+        NXLOG_I(kTag, "hidden gamepad %u \"%s\" %s", static_cast<unsigned>(h.id), h.info.name,
+                behind ? "parked: its Steam virtual pad plays, it gives the gyro" : "plays itself: no Steam virtual pad stands for it");
+    }
 }
 
 // Face positions in GamepadRaw::face_label order: SOUTH, EAST, WEST, NORTH.
@@ -197,9 +307,14 @@ void gamepad_opened(SDL_JoystickID id, uint64_t ts) {
         NXLOG_W(kTag, "gamepad %u: open failed: %s", static_cast<unsigned>(id), SDL_GetError());
         return;
     }
-    g_pads.push_back({id, pad});
+    OpenPad op{id, pad};
+    SDL_GetJoystickGUIDInfo(SDL_GetGamepadGUIDForID(id), &op.raw_vid, &op.raw_pid, nullptr, nullptr);
+    op.vid = SDL_GetGamepadVendor(pad);
+    op.pid = SDL_GetGamepadProduct(pad);
+    op.steam_virtual = op.raw_vid == 0x28de && op.raw_pid == 0x11ff;
+    op.steam_hidden = !op.steam_virtual && steam_hidden_id(op.raw_vid, op.raw_pid);
 
-    input::GamepadInfo info;
+    input::GamepadInfo& info = op.info;
     info.id = id;
     const char* name = SDL_GetGamepadName(pad);
     const char* shown = name ? name : "unknown";
@@ -210,10 +325,10 @@ void gamepad_opened(SDL_JoystickID id, uint64_t ts) {
     info.gyro = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
     info.kind = pad_kind(pad);
     info.player = SDL_GetGamepadPlayerIndex(pad);
-    input::gamepad_set_info(info);
 
-    NXLOG_I(kTag, "gamepad %u added: \"%s\" kind=%s rumble=%d gyro=%d player=%d", static_cast<unsigned>(id), info.name,
-            pad_kind_name(info.kind), info.rumble ? 1 : 0, info.gyro ? 1 : 0, info.player + 1);
+    NXLOG_I(kTag, "gamepad %u added: \"%s\" kind=%s rumble=%d gyro=%d player=%d id=%04x:%04x%s", static_cast<unsigned>(id), info.name,
+            pad_kind_name(info.kind), info.rumble ? 1 : 0, info.gyro ? 1 : 0, info.player + 1, op.vid, op.pid,
+            op.steam_virtual ? " (Steam virtual pad)" : op.steam_hidden ? " (hidden by Steam Input)" : "");
     // Motion sensors: enabled when the pad has them, skipped silently when it does not.
     const bool accel_on =
         SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) && SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
@@ -223,22 +338,23 @@ void gamepad_opened(SDL_JoystickID id, uint64_t ts) {
     NXLOG_I(kTag, "gamepad %u sensors: accel=%d gyro=%d labels=%d%d%d%d", static_cast<unsigned>(id), accel_on ? 1 : 0,
             gyro_on ? 1 : 0, labels[0], labels[1], labels[2], labels[3]);
 
-    input::Event e = make_event(input::EventType::GamepadAdded, ts);
-    e.u.gamepad.id = id;
-    input::queue_push(e);
+    // A hidden pad starts parked: listed only if no Steam virtual pad stands for it (update_parking), so it never shows as a second pad.
+    op.parked = op.steam_hidden;
+    g_pads.push_back(op);
+    if (!op.parked) set_listed(g_pads.back(), true, ts);
+    update_parking(ts);
 }
 
 // Closes a gamepad that SDL reports as removed and drops its info entry.
 void gamepad_closed(SDL_JoystickID id, uint64_t ts) {
     for (auto it = g_pads.begin(); it != g_pads.end(); ++it) {
         if (it->id != id) continue;
+        const bool listed = !it->parked;
+        if (listed) set_listed(*it, false, ts);
         SDL_CloseGamepad(it->pad);
         g_pads.erase(it);
-        input::gamepad_remove_info(id);
-        NXLOG_I(kTag, "gamepad %u removed", static_cast<unsigned>(id));
-        input::Event e = make_event(input::EventType::GamepadRemoved, ts);
-        e.u.gamepad.id = id;
-        input::queue_push(e);
+        NXLOG_I(kTag, "gamepad %u removed%s", static_cast<unsigned>(id), listed ? "" : " (it was parked behind a Steam virtual pad)");
+        update_parking(ts);   // its virtual pad loses the gyro, or its hidden pad plays itself again
         return;
     }
 }
@@ -515,11 +631,22 @@ bool init(const InitOptions& opt) {
     // The same order for a caller that places its window (place_window): Wayland has no protocol for a window to set its position.
     if (opt.place_windows || std::getenv("SteamGameId") || std::getenv("SteamAppId")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
 #endif
-    // Hints must be set before SDL_Init. Raw, unaccelerated relative mouse; gamepads keep reporting when the window is
-    // in the background.
+    // Hints must be set before SDL_Init. Raw, unaccelerated relative mouse.
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0");
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    // Native Linux under Steam: the pads stop reporting while the window has no focus, so Steam's overlay and Quick Access menu get the
+    // presses alone (they reached the game as well). Steam sets SteamGameId / SteamOverlayGameId for its games and non-Steam shortcuts.
+    // As Zonith does (runtime/input_map.c, input_pad_background_pick), Windows (and Proton, whose window focus is Wine's) is unchanged;
+    // split screen keeps them, every window but one is unfocused there (InitOptions::unfocused_pads).
+    bool background_pads = true;
+#if defined(__linux__) && !defined(__ANDROID__)
+    const bool under_steam = std::getenv("SteamGameId") || std::getenv("SteamOverlayGameId");
+    background_pads = opt.unfocused_pads || !under_steam;
+    NXLOG_I(kTag, "gamepads while the window has no focus: %s (%s)", background_pads ? "read" : "not read",
+            opt.unfocused_pads ? "split screen" : under_steam ? "under Steam: its overlay takes them" : "not under Steam");
+    if (opt.gamepads && opt.pad_motion) steam_reveal();
+#endif
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, background_pads ? "1" : "0");
     // Phones and tablets (SDL's Android and iOS back ends read it; desktop ignores it): the game is landscape only, either way
     // up. Without it SDL picks the orientation from the window's requested size and can lock the activity to portrait.
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -969,8 +1096,12 @@ bool gamepad_poll(uint32_t id, GamepadRaw* out) {
 }
 
 bool gamepad_sensors(uint32_t id, float accel[3], float gyro[3]) {
-    SDL_Gamepad* pad = find_pad(id);
-    if (!pad || !accel || !gyro) return false;
+    const OpenPad* op = find_open(id);
+    if (!op || !accel || !gyro) return false;
+    SDL_Gamepad* pad = op->pad;
+    if (!has_motion(pad) && op->motion_from) {   // a Steam virtual pad: the hidden pad behind it (update_parking)
+        if (const OpenPad* h = find_open(op->motion_from)) pad = h->pad;
+    }
     const bool present = SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) && SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL) &&
                          SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadSensorEnabled(pad, SDL_SENSOR_GYRO);
     if (!present) return false;

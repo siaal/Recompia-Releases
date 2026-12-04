@@ -23,3 +23,11 @@
   background: transparent;
   color-scheme: dark;   /* with the frame's own dark scheme, its canvas stays transparent and the glass shows through */
 }
+
+.saveedit-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
