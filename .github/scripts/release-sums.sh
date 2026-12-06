@@ -18,7 +18,7 @@ release_json() {
 }
 
 is_package() {
-  case "$1" in *.zip|*.tar.gz|*.tar.bz2|*.apk) return 0 ;; *) return 1 ;; esac
+  case "$1" in *.zip|*.tar.gz|*.apk) return 0 ;; *) return 1 ;; esac
 }
 
 write_sums() {

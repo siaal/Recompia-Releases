@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use tauri::{App, AppHandle, Builder, Manager, Runtime, State, Window};
 
-use crate::{achievements, dlss, mods_catalog, mods_update, play, relay_cmds, releases, setup_job, storage, update};
+use crate::{achievements, dlss, mods_catalog, mods_update, play, ratings, relay_cmds, releases, setup_job, storage, update};
 
 pub type PlayHandle = play::PlayState;
 pub type SetupHandle = Arc<setup_job::SetupState>;
@@ -17,6 +17,7 @@ pub type UpdateHandle = Arc<update::UpdateState>;
 pub type ReleasesHandle = releases::ReleaseStore;
 pub type CatalogHandle = mods_catalog::CatalogStore;
 pub type ModsUpdateHandle = mods_update::Session;
+pub type RatingsHandle = ratings::RatingsStore;
 pub type AchievementsHandle = achievements::StatsStore;
 pub type DlssHandle = Arc<dlss::DlssState>;
 
@@ -38,6 +39,7 @@ pub fn install<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .manage(ReleasesHandle::default())
         .manage(CatalogHandle::default())
         .manage(ModsUpdateHandle::default())
+        .manage(RatingsHandle::default())
         .manage(AchievementsHandle::default())
         .manage(DlssHandle::default())
 }
@@ -52,6 +54,7 @@ pub trait States {
     fn releases(&self) -> State<'_, ReleasesHandle>;
     fn mod_catalog(&self) -> State<'_, CatalogHandle>;
     fn mods_update(&self) -> State<'_, ModsUpdateHandle>;
+    fn ratings(&self) -> State<'_, RatingsHandle>;
     fn achievement_stats(&self) -> State<'_, AchievementsHandle>;
     fn dlss(&self) -> State<'_, DlssHandle>;
 }
@@ -82,6 +85,9 @@ macro_rules! states_of {
             }
             fn mods_update(&self) -> State<'_, ModsUpdateHandle> {
                 self.state::<ModsUpdateHandle>()
+            }
+            fn ratings(&self) -> State<'_, RatingsHandle> {
+                self.state::<RatingsHandle>()
             }
             fn achievement_stats(&self) -> State<'_, AchievementsHandle> {
                 self.state::<AchievementsHandle>()

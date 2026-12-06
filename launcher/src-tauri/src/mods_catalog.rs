@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Mods page's Browse tab: the Modtopia mod hub's list, `catalog.json` (schema 1). Its mods are checked by hand by the hub's team
-//! before they are listed. The launcher reads it from the hub only, keeps the last good copy in its settings folder for browsing offline,
-//! and shows only the mods made for this game version whose `needs` range holds the core this launcher carries. Fields it does not know
-//! are ignored (schema 1 may grow); an entry it cannot read is left out, never the whole list. Recompia's
-//! additions (mods_additions.rs) join the list in `load`, for mods the hub does not list yet.
+//! The Mods page's Browse tab: the community mod hub's list, `hub/resolved.json` (schema 2) of the Modtopia repository, read raw from
+//! GitHub. Mods are listed there without review: anyone can submit a GitHub repo, and the hub's Action resolves its latest release
+//! every hour (the package's own mod.toml, the release file with its size and SHA-256, and warnings about what the mod can do). The
+//! launcher keeps the last good copy in its settings folder for browsing offline, and shows the mods made for this game version whose
+//! `needs` range holds the core this launcher carries (and that have code for this platform), plus the listed ones with no release yet
+//! ("Coming soon"). Fields it does not know are ignored; an entry it cannot read is left out, never the whole list. Entries the
+//! launcher never shows (mods_hidden.rs) are dropped here, so every reader of the list sees the same mods.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -12,17 +14,17 @@ use std::sync::Mutex;
 use crate::download;
 use crate::modtopia_ffi::{self as ffi, CORE_VERSION, GAME_VERSION};
 
-pub const CATALOG_URL: &str = "https://pokopia-native.vercel.app/mods/catalog.json";
-/// Where the hub's mod pages live (a mod's `page`, the hub, the submit form): the only links of the list the launcher opens.
-pub const HUB_SITE: &str = "https://pokopia-native.vercel.app/";
-/// The hub's download server: every install comes from here and nowhere else.
-pub const DOWNLOAD_HOST: &str = "https://downloads.pokopia-native.workers.dev/";
-const SCHEMA: u64 = 1;
+pub const LIST_URL: &str = "https://raw.githubusercontent.com/Dittobyte/modtopia/main/hub/resolved.json";
+/// The hub's site: its mods page and the way to submit a mod.
+pub const HUB_SITE: &str = "https://dittobyte.github.io/modtopia/";
+const SCHEMA: u64 = 2;
 const LIST_LIMIT: u64 = 4 << 20;
-/// Longest text the launcher keeps of one hub field (a description, a setting's label, a group's name): the hub's words are plain text,
-/// never markup, and a runaway one is cut rather than drawn whole.
+/// Longest text the launcher keeps of one field the hub took from a package (a description): plain text, never markup, and a runaway
+/// one is cut rather than drawn whole.
 const TEXT_LIMIT: usize = 4000;
-const SETTINGS_LIMIT: usize = 40;
+/// Longest short field (a name, an author, a host, a warning code), and how many items of a list field are kept.
+const SHORT_LIMIT: usize = 200;
+const ITEMS_LIMIT: usize = 20;
 
 /// A field the launcher only shows: a wrong type reads as absent, never as an unreadable entry.
 fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -38,7 +40,11 @@ fn clip(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
 
-/// A published package: its address on the download server, file name, size and SHA-256.
+fn clip_all(list: &[String]) -> Vec<String> {
+    list.iter().map(|s| clip(s, SHORT_LIMIT)).filter(|s| !s.is_empty()).take(ITEMS_LIMIT).collect()
+}
+
+/// A release file: its address on GitHub, file name, size and SHA-256, as the hub's Action found them.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct Download {
     pub url: String,
@@ -47,154 +53,164 @@ pub struct Download {
     pub sha256: String,
 }
 
-/// One mod of the list as the hub publishes it (the fields the launcher uses).
-#[derive(Deserialize, Clone, Debug)]
+/// One mod of the list as the hub publishes it (the fields the launcher uses). Everything after `status` is the package's mod.toml, so a
+/// record with no release (`status` "no_release") has placeholders there and only its repo and key count. One repo may list several
+/// mods (each under its own tag prefix and key).
+#[derive(Deserialize, Clone, Debug, Default)]
 pub struct Entry {
+    /// the GitHub repo the mod is released from, `owner/name`
+    pub repo: String,
+    /// the ratings key, as the hub gives it (`repo` with `/` as `__`, and `__<tag prefix>` after it for a repo that releases several
+    /// mods): read, never worked out, since only the hub knows the prefix
+    pub key: String,
+    /// "ok" (a release with a valid package) or "no_release"; any other status is left out at `parse`
+    pub status: String,
+    #[serde(default, deserialize_with = "lenient")]
     pub id: String,
+    #[serde(default, deserialize_with = "lenient")]
     pub name: String,
+    #[serde(default, deserialize_with = "lenient")]
     pub version: String,
-    #[serde(default)]
-    pub summary: String,
-    /// the whole text, shown in Details (the summary is its first line)
     #[serde(default, deserialize_with = "lenient")]
     pub description: String,
-    /// what the mod lets the player set: one label each
     #[serde(default, deserialize_with = "lenient")]
-    pub settings: Vec<String>,
-    /// `true`/`false` (the hub's flag: tried on the versions in `game`) or the list of game versions it was tried on
+    pub authors: Vec<String>,
     #[serde(default, deserialize_with = "lenient")]
-    pub tested: serde_json::Value,
-    /// the key of one of the list's `groups`
+    pub license: String,
     #[serde(default, deserialize_with = "lenient")]
-    pub group: String,
-    /// where the mod's code is published: shown as a link only when it is one the launcher opens (open.rs), else not at all
+    pub game: Vec<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub needs: String,
+    /// "gameplay" or "visual"
+    #[serde(default, deserialize_with = "lenient")]
+    pub affects: String,
+    /// the platforms its package has code for (empty: a data-only mod, every platform)
+    #[serde(default, deserialize_with = "lenient")]
+    pub platforms: Vec<String>,
+    /// the internet hosts it talks to
+    #[serde(default, deserialize_with = "lenient")]
+    pub network: Vec<String>,
+    /// the hub's warning codes (`native_code`, `network`, ...): the page words them
+    #[serde(default, deserialize_with = "lenient")]
+    pub warnings: Vec<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub source: String,
-    /// "gameplay" or "visual"
-    #[serde(default)]
-    pub affects: String,
-    #[serde(default)]
-    pub network: bool,
-    #[serde(default)]
-    pub game: Vec<String>,
-    #[serde(default)]
-    pub needs: String,
-    #[serde(default)]
-    pub authors: Vec<String>,
-    #[serde(default)]
-    pub license: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub page: String,
-    /// null until the mod is out ("Coming soon")
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub download: Option<Download>,
+    /// One of the project's own mods still downloaded from the old hub's server (`LEGACY_HOST`), until they move to GitHub releases.
+    /// Only such a record may download from there.
+    #[serde(default, deserialize_with = "lenient")]
+    pub legacy: bool,
 }
 
-/// One achievement of the community tracker's list, as the hub publishes it (names and sentences are the hub's, in English).
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
-pub struct Achievement {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub desc: String,
-    /// the group it is listed under; the list's order is the hub's order
-    #[serde(default)]
-    pub cat: String,
-    #[serde(default)]
-    pub goal: u64,
-    /// the picture's address on the hub site ("" = none)
-    #[serde(default)]
-    pub picture: String,
-}
+pub const OK: &str = "ok";
+pub const NO_RELEASE: &str = "no_release";
 
-/// The catalog's `achievements` block: where everyone's counts are and the list (the page shows both in the launcher; its web
-/// tracker page and licence link are not read).
-#[derive(Clone, Debug, Default)]
-pub struct Achievements {
-    pub stats: String,
-    pub list: Vec<Achievement>,
-}
-
-/// A group of the list: the filter chips of Browse (hub text, plain).
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
-pub struct Group {
-    pub key: String,
-    pub label: String,
-}
-
-/// The list, read.
+/// The list, read: only the entries the launcher may show.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    /// nothing is installable yet: every Install stays off
-    pub preview: bool,
-    pub site: String,
-    pub submit: String,
-    pub groups: Vec<Group>,
     pub mods: Vec<Entry>,
-    /// None when the hub's list has no such block (the Achievements page says so)
-    pub achievements: Option<Achievements>,
 }
 
-impl Entry {
-    /// The game versions the hub tried the mod on: its own list, or `game` when the hub only says `true`.
-    pub fn tested_versions(&self) -> Vec<String> {
-        match &self.tested {
-            serde_json::Value::Bool(true) => self.game.clone(),
-            serde_json::Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-            _ => Vec::new(),
-        }
+impl Catalog {
+    /// Whether `key` is a mod of this list (ratings are only for those).
+    pub fn has_key(&self, key: &str) -> bool {
+        !key.is_empty() && self.mods.iter().any(|m| m.key == key)
     }
 }
 
-/// Reads a catalog.json. Err for anything but schema 1; entries that cannot be read are left out.
+/// `owner/name` as GitHub allows them: an owner of letters, digits and `-`; a name of letters, digits, `.`, `_` and `-` (never `.` or
+/// `..`). Anything else cannot be a repo, so no address is built from it.
+pub fn repo_ok(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else { return false };
+    let owner_ok = (1..=39).contains(&owner.len()) && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let name_ok = (1..=100).contains(&name.len()) && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    owner_ok && name_ok
+}
+
+fn key_ok(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 160 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The entry is one the launcher may show: a readable repo and key, and for a release the package's id, name and version.
+fn readable(e: &Entry) -> bool {
+    let base = repo_ok(&e.repo) && key_ok(&e.key);
+    match e.status.as_str() {
+        OK => base && !e.id.trim().is_empty() && !e.name.trim().is_empty() && !e.version.trim().is_empty(),
+        NO_RELEASE => base,
+        _ => false,
+    }
+}
+
+/// Reads a resolved.json. Err for anything but schema 2. Left out: entries that cannot be read, a status other than ok and no_release,
+/// a second release of a mod id already listed (the hub's duplicate rule makes ids unique; the first one counts), and the mods
+/// Recompia never shows (mods_hidden.rs).
 pub fn parse(body: &[u8]) -> Result<Catalog, String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("The mod list cannot be read: {}", e))?;
     if v.get("schema").and_then(|s| s.as_u64()) != Some(SCHEMA) {
         return Err("The mod list is in a newer format than this launcher reads. Update the launcher to browse mods.".into());
     }
-    let text = |k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("").to_string();
-    let mods = v.get("mods").and_then(|m| m.as_array()).map(|a| a.iter().filter_map(|m| serde_json::from_value(m.clone()).ok()).collect()).unwrap_or_default();
-    let achievements = v.get("achievements").filter(|a| a.is_object()).map(|a| {
-        let list = a.get("list").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect()).unwrap_or_default();
-        Achievements { stats: a.get("stats").and_then(|s| s.as_str()).unwrap_or("").to_string(), list }
-    });
-    let groups = v
-        .get("groups")
-        .and_then(|g| g.as_array())
-        .map(|a| a.iter().filter_map(|g| serde_json::from_value::<Group>(g.clone()).ok()).filter(|g| !g.key.is_empty() && !g.label.trim().is_empty()).collect())
-        .unwrap_or_default();
-    Ok(Catalog { preview: v.get("preview").and_then(|p| p.as_bool()).unwrap_or(false), site: text("site"), submit: text("submit"), groups, mods, achievements })
+    let mut mods: Vec<Entry> = Vec::new();
+    for m in v.get("mods").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or_default() {
+        let Ok(e) = serde_json::from_value::<Entry>(m.clone()) else { continue };
+        // a record with no release carries a placeholder id, which names no mod
+        let id = if e.status == OK { e.id.as_str() } else { "" };
+        if !readable(&e) || crate::mods_hidden::hidden(&e.repo, id) {
+            continue;
+        }
+        if e.status == OK && mods.iter().any(|o| o.status == OK && o.id == e.id) {
+            continue;
+        }
+        mods.push(e);
+    }
+    Ok(Catalog { mods })
 }
 
-/// Made for this game version, and for a core this launcher has.
+/// A release made for this game version and a core this launcher has, with code for this platform (or none).
 pub fn fits(e: &Entry) -> bool {
-    e.game.iter().any(|g| g == GAME_VERSION) && ffi::version_satisfies(CORE_VERSION, &e.needs) == Some(true)
+    e.status == OK
+        && e.game.iter().any(|g| g == GAME_VERSION)
+        && ffi::version_satisfies(CORE_VERSION, &e.needs) == Some(true)
+        && (e.platforms.is_empty() || e.platforms.iter().any(|p| p == ffi::platform_tag()))
 }
 
-/// A link of the list the launcher may open in the browser: a page of the hub. Anything else shows as text only.
-pub fn hub_link(url: &str) -> bool {
-    url.starts_with(HUB_SITE) && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '&' || c == '\\')
-}
+/// The old hub's download server, kept for the records the hub flags `legacy` (the project's own mods, for now).
+pub const LEGACY_HOST: &str = "https://downloads.pokopia-native.workers.dev/mods/";
 
-/// A download the launcher takes: on the hub's download server (or exactly one of Recompia's additions, mods_additions.rs), over https,
-/// a plain `.pkmod` file name.
-pub fn download_ok(d: &Download) -> bool {
+/// A download the launcher takes: a release file of the entry's own repo
+/// (`https://github.com/<owner>/<name>/releases/download/<tag>/<file>`, the repo compared without case), a plain `.pkmod` file name, a
+/// size and a SHA-256. GitHub answers with a redirect to its file host; the size and SHA-256 are what make the file the one listed.
+/// A `legacy` record may instead name a file under `LEGACY_HOST` (`.../mods/<path>/<file>`), fetched with no redirect.
+pub fn download_ok(e: &Entry) -> bool {
+    let Some(d) = e.download.as_ref() else { return false };
     let name_ok = !d.file.is_empty() && d.file.ends_with(".pkmod") && !d.file.starts_with('.') && !d.file.contains(['/', '\\', ':', '\0']);
     let hex_ok = d.sha256.len() == 64 && d.sha256.chars().all(|c| c.is_ascii_hexdigit());
-    (d.url.starts_with(DOWNLOAD_HOST) || crate::mods_additions::is_addition(d)) && !d.url.contains(['@', '\\', ' ', '"']) && name_ok && hex_ok && d.size > 0
+    let plain = d.url.is_ascii() && !d.url.contains("..") && !d.url.chars().any(|c| c.is_ascii_control() || matches!(c, '%' | '?' | '#' | '@' | '\\' | ' ' | '"' | '&'));
+    let release = release_path(&d.url, &e.repo).is_some_and(|rest| rest.split_once('/').is_some_and(|(tag, file)| !tag.is_empty() && file == d.file));
+    let legacy = e.legacy && d.url.strip_prefix(LEGACY_HOST).is_some_and(|rest| !rest.split('/').any(str::is_empty) && rest.rsplit('/').next() == Some(d.file.as_str()));
+    name_ok && hex_ok && d.size > 0 && plain && repo_ok(&e.repo) && (release || legacy)
 }
 
-/// The HTTP agent for a download `download_ok` took: no redirect from the hub's server; an addition's GitHub release asset redirects to
-/// GitHub's file host, and its size and SHA-256 are what make it the file meant.
-pub fn download_agent(d: &Download) -> ureq::Agent {
-    download::agent(!d.url.starts_with(DOWNLOAD_HOST))
+/// The HTTP agent for a download `download_ok` took: GitHub's release address redirects to its file host; the old server does not.
+pub fn download_agent(e: &Entry) -> ureq::Agent {
+    crate::download::agent(!e.legacy)
+}
+
+/// What follows `https://github.com/<repo>/releases/download/` in `url`, None when it is not a release file address of `repo`.
+fn release_path<'a>(url: &'a str, repo: &str) -> Option<&'a str> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let (head, tail) = (rest.get(..repo.len())?, rest.get(repo.len()..)?);
+    head.eq_ignore_ascii_case(repo).then_some(())?;
+    tail.strip_prefix("/releases/download/")
 }
 
 /// This session's copy of the list, and whether it came from the cache file (offline).
 #[derive(Default)]
 pub struct CatalogStore(Mutex<Option<(Catalog, bool)>>);
 
-/// The list: this session's copy unless `refresh`, else one GET from the hub, else the cache file `cache` (offline), else an error.
+/// The list: this session's copy unless `refresh`, else one GET from GitHub, else the cache file `cache` (offline), else an error.
 /// The lock is held over the GET, so the page's calls make one request between them.
 pub fn load(store: &CatalogStore, cache: &Path, refresh: bool) -> Result<(Catalog, bool), String> {
     let mut mem = store.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -202,11 +218,12 @@ pub fn load(store: &CatalogStore, cache: &Path, refresh: bool) -> Result<(Catalo
         return Ok(c.clone());
     }
     let fetched = fetch().and_then(|body| parse(&body).map(|c| (body, c)));
-    let mut got = match fetched {
+    let got = match fetched {
         Ok((body, c)) => {
             if let Err(e) = crate::settings::write_atomic(cache, &String::from_utf8_lossy(&body)) {
                 eprintln!("mod list not cached: {}", e);
             }
+            eprintln!("mod list: {} mods read from the hub", c.mods.len());
             (c, false)
         }
         Err(e) => {
@@ -218,14 +235,13 @@ pub fn load(store: &CatalogStore, cache: &Path, refresh: bool) -> Result<(Catalo
             }
         }
     };
-    crate::mods_additions::add_to(&mut got.0);
     *mem = Some(got.clone());
     Ok(got)
 }
 
 fn fetch() -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let resp = download::agent(false).get(CATALOG_URL).call().map_err(|e| e.to_string())?;
+    let resp = download::agent(false).get(LIST_URL).call().map_err(|e| e.to_string())?;
     let mut body = Vec::new();
     resp.into_reader().take(LIST_LIMIT).read_to_end(&mut body).map_err(|e| e.to_string())?;
     Ok(body)
@@ -234,28 +250,30 @@ fn fetch() -> Result<Vec<u8>, String> {
 /// One mod of the Browse tab.
 #[derive(Serialize, Clone, Debug)]
 pub struct CardView {
+    /// the ratings key
+    pub key: String,
+    /// the mod's id ("" while it has no release)
     pub id: String,
+    pub repo: String,
+    /// the package's name; the repo's name while it has no release
     pub name: String,
     pub version: String,
-    pub summary: String,
-    /// the whole text ("" when the hub gave none: the page then shows the summary)
     pub description: String,
-    pub settings: Vec<String>,
-    /// the game versions it was tried on
-    pub tested: Vec<String>,
-    /// the key of its group in `CatalogView.groups`, "" when it has none the list names
-    pub group: String,
-    /// the hub's link for where the mod comes from, "" when it is not one the launcher opens
-    pub source: String,
-    /// the package size in bytes, 0 when there is no download yet
-    pub size: u64,
     pub authors: Vec<String>,
     pub license: String,
     pub gameplay: bool,
-    pub network: bool,
-    /// the mod's page on the hub, "" when it is not one the launcher opens
+    /// the internet hosts it talks to
+    pub network: Vec<String>,
+    /// the hub's warning codes, as the hub gave them (the page words the ones it knows)
+    pub warnings: Vec<String>,
+    /// the package size in bytes, 0 when there is no download
+    pub size: u64,
+    /// the repo's page and its release page, "" when not a link the launcher opens (open.rs)
+    pub source: String,
     pub page: String,
-    /// it has a download (else "Coming soon")
+    /// listed, with no release yet ("Coming soon")
+    pub soon: bool,
+    /// it has a download the launcher takes
     pub available: bool,
     /// the installed version, "" when it is not installed
     pub installed: String,
@@ -268,168 +286,250 @@ pub struct CardView {
 pub struct CatalogView {
     /// read from the copy kept for offline browsing
     pub offline: bool,
-    pub preview: bool,
-    /// the game version this launcher is for (a card's `tested` is compared with it)
+    /// the game version this launcher is for
     pub game: String,
-    /// the groups that have a card here, in the hub's order
-    pub groups: Vec<Group>,
-    /// the hub's mods page and its submit form, "" when not links the launcher opens
+    /// the hub's site (its mods page and the way to submit one)
     pub hub: String,
-    pub submit: String,
     pub mods: Vec<CardView>,
 }
 
-/// The cards of the mods that fit, with what is installed (`installed`: id and version of each installed mod).
+/// The cards of the mods that fit, and of the listed ones with no release yet, with what is installed (`installed`: id and version of
+/// each installed mod).
 pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> CatalogView {
-    let link = |u: &str| if hub_link(u) { u.to_string() } else { String::new() };
-    let mods: Vec<CardView> = c
+    let link = |u: &str| if crate::open::openable_link(u) { u.to_string() } else { String::new() };
+    let mods = c
         .mods
         .iter()
-        .filter(|e| fits(e))
+        .filter(|e| e.status == NO_RELEASE || fits(e))
         .map(|e| {
+            if e.status == NO_RELEASE {
+                return soon_card(e);
+            }
             let have = installed.iter().find(|(id, _)| *id == e.id).map(|(_, v)| v.clone()).unwrap_or_default();
             CardView {
+                key: e.key.clone(),
                 id: e.id.clone(),
-                name: e.name.clone(),
-                version: e.version.clone(),
-                summary: e.summary.clone(),
+                repo: e.repo.clone(),
+                name: clip(&e.name, SHORT_LIMIT),
+                version: clip(&e.version, SHORT_LIMIT),
                 description: clip(&e.description, TEXT_LIMIT),
-                settings: e.settings.iter().map(|s| clip(s, TEXT_LIMIT)).filter(|s| !s.is_empty()).take(SETTINGS_LIMIT).collect(),
-                tested: e.tested_versions(),
-                group: if c.groups.iter().any(|g| g.key == e.group) { e.group.clone() } else { String::new() },
-                source: if crate::open::openable_link(&e.source) { e.source.clone() } else { String::new() },
-                size: e.download.as_ref().map_or(0, |d| d.size),
-                authors: e.authors.clone(),
-                license: e.license.clone(),
+                authors: clip_all(&e.authors),
+                license: clip(&e.license, SHORT_LIMIT),
                 gameplay: e.affects != "visual",
-                network: e.network,
+                network: clip_all(&e.network),
+                warnings: clip_all(&e.warnings),
+                size: e.download.as_ref().map_or(0, |d| d.size),
+                source: link(&e.source),
                 page: link(&e.page),
-                available: e.download.as_ref().is_some_and(download_ok),
+                soon: false,
+                available: download_ok(e),
                 newer: !have.is_empty() && ffi::version_compare(&e.version, &have) == std::cmp::Ordering::Greater,
                 installed: have,
             }
         })
         .collect();
-    let groups = c.groups.iter().filter(|g| mods.iter().any(|m| m.group == g.key)).map(|g| Group { key: g.key.clone(), label: clip(&g.label, 80) }).collect();
-    let hub = if c.site.is_empty() { String::new() } else { link(&format!("{}/mods", c.site.trim_end_matches('/'))) };
-    CatalogView { offline, preview: c.preview, game: GAME_VERSION.to_string(), groups, hub, submit: link(&c.submit), mods }
+    CatalogView { offline, game: GAME_VERSION.to_string(), hub: HUB_SITE.to_string(), mods }
+}
+
+/// The card of a mod listed with no release yet: its package fields are the hub's placeholders, so it is named after its repo (and
+/// the tag prefix its key carries, for a repo that releases several mods) and links to the repo only.
+fn soon_card(e: &Entry) -> CardView {
+    let repo_name = e.repo.split_once('/').map_or("", |(_, n)| n);
+    let repo_key = e.repo.replace('/', "__");
+    let prefix = match (e.key.get(..repo_key.len()), e.key.get(repo_key.len()..)) {
+        (Some(head), Some(rest)) if head.eq_ignore_ascii_case(&repo_key) => rest.strip_prefix("__").unwrap_or(""),
+        _ => "",
+    };
+    let name = if prefix.is_empty() { repo_name.to_string() } else { format!("{repo_name} ({prefix})") };
+    CardView {
+        key: e.key.clone(),
+        id: String::new(),
+        repo: e.repo.clone(),
+        name: clip(&name, SHORT_LIMIT),
+        version: String::new(),
+        description: String::new(),
+        authors: Vec::new(),
+        license: String::new(),
+        gameplay: false,
+        network: Vec::new(),
+        warnings: Vec::new(),
+        size: 0,
+        source: format!("https://github.com/{}", e.repo),
+        page: String::new(),
+        soon: true,
+        available: false,
+        installed: String::new(),
+        newer: false,
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SAMPLE: &str = r#"{"schema": 1, "preview": false, "site": "https://pokopia-native.vercel.app", "submit": "https://pokopia-native.vercel.app/mods/submit",
-      "future_field": [1, 2],
-      "mods": [
-        {"id": "auto_run", "name": "Auto-Run", "version": "1.0.0", "affects": "visual", "network": false, "game": ["2.0.1", "1.0.5"],
-         "needs": ">=0.3.0 <1.0.0", "authors": ["The Modtopia contributors"], "license": "MIT", "page": "https://pokopia-native.vercel.app/mods/auto-run",
-         "download": {"url": "https://downloads.pokopia-native.workers.dev/mods/auto-run/1.0.0/auto_run-1.0.0.pkmod", "file": "auto_run-1.0.0.pkmod",
-                      "size": 77330, "sha256": "e70a6ef937952a9fe23aa7847df56f787fa8164129d53a081c1bec664b228ab8"}, "new": true},
-        {"id": "old_only", "name": "Old", "version": "1.0.0", "game": ["1.0.5"], "needs": ">=0.1.0"},
-        {"id": "too_new", "name": "New", "version": "1.0.0", "game": ["2.0.1"], "needs": ">=99.0.0"},
-        {"id": "soon", "name": "Soon", "version": "0.9.0", "affects": "gameplay", "game": ["2.0.1"], "needs": ">=0.1.0 <1.0.0", "download": null},
-        {"name": "no id"}
-      ]}"#;
+    pub(crate) const SHA: &str = "e70a6ef937952a9fe23aa7847df56f787fa8164129d53a081c1bec664b228ab8";
 
-    #[test]
-    fn reads_schema_1_and_keeps_only_what_fits() {
-        let c = parse(SAMPLE.as_bytes()).unwrap();
-        assert_eq!(c.mods.len(), 4, "the entry without an id is left out, not the list");
-        let v = view(&c, false, &[("auto_run".into(), "0.9.0".into())]);
-        let ids: Vec<&str> = v.mods.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["auto_run", "soon"]);
-        assert!(v.mods[0].available && v.mods[0].newer && !v.mods[0].gameplay && v.mods[0].installed == "0.9.0");
-        assert!(!v.mods[1].available && v.mods[1].gameplay && v.mods[1].installed.is_empty());
-        assert_eq!(v.submit, "https://pokopia-native.vercel.app/mods/submit");
-        assert_eq!(v.hub, "https://pokopia-native.vercel.app/mods");
-        assert!(parse(br#"{"schema": 2, "mods": []}"#).is_err());
+    /// One release entry of a hand-made resolved.json: mod `id` at `version` from repo `repo`, `extra` fields before the download.
+    pub(crate) fn entry(repo: &str, id: &str, version: &str, extra: &str) -> String {
+        let key = repo.replace('/', "__");
+        format!(
+            r#"{{"repo": "{repo}", "key": "{key}", "id": "{id}", "name": "{id} name", "version": "{version}", "game": ["2.0.1"], "needs": ">=0.2.0 <1.0.0",
+               "affects": "visual", "status": "ok", {extra}
+               "download": {{"url": "https://github.com/{repo}/releases/download/v{version}/{id}-{version}.pkmod", "file": "{id}-{version}.pkmod", "size": 10, "sha256": "{SHA}"}}}}"#
+        )
     }
 
-    const RICH: &str = r#"{"schema": 1, "preview": false, "site": "https://pokopia-native.vercel.app",
-      "groups": [{"key": "camera", "label": "Camera and photos", "icon": "camera"}, {"key": "empty", "label": "No mod here"}, {"key": "", "label": "No key"}, {"key": "bad"}],
+    pub(crate) fn list(mods: &[String]) -> Catalog {
+        parse(format!(r#"{{"schema": 2, "generated": "2026-12-04T20:00:00Z", "mods": [{}]}}"#, mods.join(",")).as_bytes()).unwrap()
+    }
+
+    const SAMPLE: &str = r#"{"schema": 2, "generated": "2026-12-04T20:00:00Z", "future_field": [1, 2],
       "mods": [
-        {"id": "a", "name": "A", "version": "1.0.0", "summary": "Short.", "description": "Short. And the rest of it, on and on.", "group": "camera", "game": ["2.0.1", "1.0.5"],
-         "needs": ">=0.3.0 <1.0.0", "settings": ["First label", "Second label"], "tested": true, "source": "https://github.com/example/a", "icon": "bolt",
-         "download": {"url": "https://downloads.pokopia-native.workers.dev/mods/a/1.0.0/a-1.0.0.pkmod", "file": "a-1.0.0.pkmod", "size": 4321, "sha256": "e70a6ef937952a9fe23aa7847df56f787fa8164129d53a081c1bec664b228ab8"}},
-        {"id": "b", "name": "B", "version": "1.0.0", "summary": "Only this.", "group": "nowhere", "game": ["2.0.1"], "needs": ">=0.3.0 <1.0.0",
-         "tested": ["2.0.1"], "source": "catalog"},
-        {"id": "c", "name": "C", "version": "1.0.0", "game": ["2.0.1"], "needs": ">=0.3.0 <1.0.0", "tested": false, "settings": "not a list", "description": 7, "group": ["x"]}
+        {"repo": "someone/auto-run", "key": "someone__auto-run", "id": "auto_run", "name": "Auto-Run", "version": "1.0.0", "description": "Runs.\nOn its own.",
+         "authors": ["A", "B"], "license": "MIT", "game": ["2.0.1"], "needs": ">=0.2.0 <1.0.0", "affects": "visual", "platforms": [],
+         "network": ["host.example"], "tag": "v1.0.0", "published": "2026-12-01T10:00:00Z",
+         "download": {"url": "https://github.com/someone/auto-run/releases/download/v1.0.0/auto_run-1.0.0.pkmod", "file": "auto_run-1.0.0.pkmod", "size": 12345,
+                      "sha256": "e70a6ef937952a9fe23aa7847df56f787fa8164129d53a081c1bec664b228ab8"},
+         "source": "https://github.com/someone/auto-run", "page": "https://github.com/someone/auto-run/releases/tag/v1.0.0",
+         "warnings": ["native_code", "network", "something_new"], "status": "ok", "new": true},
+        {"repo": "someone/soon", "key": "someone__soon", "id": "auto_run", "name": "placeholder", "version": "0.0.0", "status": "no_release"},
+        {"repo": "someone/soon", "key": "someone__soon__part-two-v", "id": "", "name": "", "status": "no_release"},
+        {"repo": "someone/broken", "key": "someone__broken", "id": "x", "name": "x", "reason": "no .pkmod in the latest release", "status": "bad_package"},
+        {"repo": "someone/odd", "key": "someone__odd", "status": "later"},
+        {"repo": "not a repo", "key": "x", "id": "x", "name": "X", "version": "1.0.0", "status": "ok"},
+        {"repo": "someone/noid", "key": "someone__noid", "name": "No id", "version": "1.0.0", "status": "ok"},
+        {"repo": "someone/again", "key": "someone__again", "id": "auto_run", "name": "Second", "version": "2.0.0", "status": "ok"},
+        {"repo": "someone/old", "key": "someone__old", "id": "old_only", "name": "Old", "version": "1.0.0", "game": ["1.0.5"], "needs": ">=0.1.0", "status": "ok"},
+        {"repo": "someone/new", "key": "someone__new", "id": "too_new", "name": "New", "version": "1.0.0", "game": ["2.0.1"], "needs": ">=99.0.0", "status": "ok"},
+        {"repo": "someone/elsewhere", "key": "someone__elsewhere", "id": "other_os", "name": "Other OS", "version": "1.0.0", "game": ["2.0.1"], "needs": ">=0.2.0",
+         "platforms": ["no-such-platform"], "status": "ok"},
+        {"repo": "someone/typed", "key": "someone__typed", "id": "typed", "name": "Typed", "version": "1.0.0", "game": ["2.0.1"], "needs": ">=0.2.0",
+         "authors": "not a list", "description": 7, "network": true, "warnings": {"a": 1}, "download": "nope", "status": "ok"},
+        {"key": "no_repo", "status": "no_release"},
+        "not an object"
       ]}"#;
 
     #[test]
-    fn keeps_whole_descriptions_and_the_labels_of_a_card() {
-        let v = view(&parse(RICH.as_bytes()).unwrap(), false, &[]);
-        assert_eq!(v.mods.len(), 3, "a field of the wrong type is absent, not a lost entry");
+    fn reads_schema_2_and_skips_what_it_cannot_read() {
+        let c = parse(SAMPLE.as_bytes()).unwrap();
+        let keys: Vec<&str> = c.mods.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys, ["someone__auto-run", "someone__soon", "someone__soon__part-two-v", "someone__old", "someone__new", "someone__elsewhere", "someone__typed"],
+            "bad_package, an unknown status, a bad repo, no id, a second auto_run, no repo and a non-object are left out; a placeholder id is no duplicate");
+        let t = &c.mods[6];
+        assert!(t.authors.is_empty() && t.description.is_empty() && t.network.is_empty() && t.warnings.is_empty() && t.download.is_none(), "a wrong type is absent");
+        assert!(c.has_key("someone__soon") && !c.has_key("someone__broken") && !c.has_key(""));
+        assert!(parse(br#"{"schema": 1, "mods": []}"#).is_err() && parse(b"nope").is_err());
+        assert!(parse(br#"{"schema": 2}"#).unwrap().mods.is_empty());
+    }
+
+    #[test]
+    fn shows_what_fits_and_what_is_coming() {
+        let c = parse(SAMPLE.as_bytes()).unwrap();
+        let v = view(&c, false, &[("auto_run".into(), "0.9.0".into())]);
+        let keys: Vec<&str> = v.mods.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys, ["someone__auto-run", "someone__soon", "someone__soon__part-two-v", "someone__typed"], "another game version, a newer core and another platform are not shown");
         let a = &v.mods[0];
-        assert_eq!(a.summary, "Short.");
-        assert_eq!(a.description, "Short. And the rest of it, on and on.");
-        assert_eq!(a.settings, ["First label", "Second label"]);
-        assert_eq!((a.size, a.source.as_str()), (4321, "https://github.com/example/a"));
-        let c = &v.mods[2];
-        assert!(c.description.is_empty() && c.settings.is_empty() && c.group.is_empty());
+        assert!(a.available && a.newer && !a.gameplay && !a.soon && a.installed == "0.9.0");
+        assert_eq!((a.size, a.network.as_slice(), a.warnings.len()), (12345, ["host.example".to_string()].as_slice(), 3));
+        assert_eq!((a.source.as_str(), a.page.as_str()), ("https://github.com/someone/auto-run", "https://github.com/someone/auto-run/releases/tag/v1.0.0"));
+        let s = &v.mods[1];
+        assert!(s.soon && !s.available && s.id.is_empty() && s.installed.is_empty() && s.version.is_empty(), "the placeholders are not shown, nor installed");
+        assert_eq!(s.name, "soon", "a mod with no release is named after its repo");
+        assert_eq!(s.source, "https://github.com/someone/soon");
+        assert_eq!(v.mods[2].name, "soon (part-two-v)", "and the tag prefix its key carries");
+        assert!(!v.mods[3].available, "no download: nothing to install");
+        assert_eq!(v.hub, HUB_SITE);
+    }
+
+    #[test]
+    fn one_repo_may_list_several_mods_each_under_its_own_key() {
+        let one = entry("Dittobyte/modtopia", "auto_run", "1.0.0", "").replace("\"key\": \"Dittobyte__modtopia\"", "\"key\": \"Dittobyte__modtopia__auto-run-v\"");
+        let two = entry("Dittobyte/modtopia", "hide_hud", "1.0.0", "").replace("\"key\": \"Dittobyte__modtopia\"", "\"key\": \"Dittobyte__modtopia__hide-hud-v\"");
+        let c = list(&[one, two]);
+        assert_eq!(c.mods.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), ["Dittobyte__modtopia__auto-run-v", "Dittobyte__modtopia__hide-hud-v"], "the key is read as given");
+        assert!(c.mods.iter().all(download_ok), "both are release files of the one repo");
+        assert!(c.has_key("Dittobyte__modtopia__hide-hud-v") && !c.has_key("Dittobyte__modtopia"));
+    }
+
+    #[test]
+    fn the_mods_recompia_never_shows_are_left_out() {
+        let hidden = crate::mods_hidden::IDS[0];
+        let c = list(&[entry("someone/voices", hidden, "1.0.0", ""), entry("someone/auto-run", "auto_run", "1.0.0", "")]);
+        assert_eq!(c.mods.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["auto_run"]);
+        assert!(!c.has_key("someone__voices"), "nor rated");
     }
 
     #[test]
     fn a_long_description_is_cut_not_dropped() {
         let long = "x".repeat(TEXT_LIMIT + 500);
-        let body = format!(r#"{{"schema": 1, "mods": [{{"id": "a", "name": "A", "version": "1.0.0", "description": "{long}", "game": ["2.0.1"], "needs": ">=0.3.0 <1.0.0"}}]}}"#);
-        let v = view(&parse(body.as_bytes()).unwrap(), false, &[]);
-        assert_eq!(v.mods[0].description.chars().count(), TEXT_LIMIT);
+        let c = list(&[entry("a/b", "a", "1.0.0", &format!(r#""description": "{long}","#))]);
+        assert_eq!(view(&c, false, &[]).mods[0].description.chars().count(), TEXT_LIMIT);
     }
 
     #[test]
-    fn groups_keep_the_hubs_order_and_only_those_with_a_card() {
-        let c = parse(RICH.as_bytes()).unwrap();
-        assert_eq!(c.groups.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(), ["camera", "empty"], "a group without a key or a label is left out");
-        let v = view(&c, false, &[]);
-        assert_eq!(v.groups, [Group { key: "camera".into(), label: "Camera and photos".into() }], "no card is in `empty`");
-        assert_eq!(v.mods[0].group, "camera");
-        assert!(v.mods[1].group.is_empty(), "a group the list does not name is shown under All only");
-        assert!(parse(br#"{"schema": 1, "mods": []}"#).unwrap().groups.is_empty());
-    }
-
-    #[test]
-    fn tested_is_the_hubs_flag_or_a_list_of_game_versions() {
-        let v = view(&parse(RICH.as_bytes()).unwrap(), false, &[]);
-        assert_eq!(v.game, GAME_VERSION);
-        assert_eq!(v.mods[0].tested, ["2.0.1", "1.0.5"], "`true` stands for the versions the entry lists");
-        assert_eq!(v.mods[1].tested, ["2.0.1"]);
-        assert!(v.mods[2].tested.is_empty());
-        assert!(v.mods[1].source.is_empty(), "a source that is not a link the launcher opens is not passed on");
-    }
-
-    #[test]
-    fn reads_the_achievements_block_and_its_absence() {
-        let with = r#"{"schema": 1, "mods": [], "achievements": {"page": "https://pokopia-native.vercel.app/mods/achievements",
-          "stats": "https://achievements.pokopia-native.workers.dev/api/stats", "license": "https://pokopia-native.vercel.app/img/ach/LICENSE.txt", "extra": 1,
-          "list": [{"id": "dex_5", "name": "New Neighbors", "desc": "Have 5 creatures in your creature list.", "cat": "pokedex", "goal": 5,
-                    "picture": "https://pokopia-native.vercel.app/img/ach/dex_5.webp", "new": true}, {"name": "no id"}, {"id": "dex_25", "name": "Busy Street"}]}}"#;
-        let a = parse(with.as_bytes()).unwrap().achievements.unwrap();
-        assert_eq!(a.list.len(), 2, "an entry without an id is left out, not the list");
-        assert_eq!((a.list[0].cat.as_str(), a.list[0].goal), ("pokedex", 5));
-        assert!(a.list[1].picture.is_empty() && a.list[1].cat.is_empty());
-        assert!(a.stats.ends_with("/api/stats"));
-        assert!(parse(br#"{"schema": 1, "mods": []}"#).unwrap().achievements.is_none());
-        assert!(parse(br#"{"schema": 1, "achievements": []}"#).unwrap().achievements.is_none());
-    }
-
-    #[test]
-    fn downloads_come_from_the_hub_server_only() {
-        let good = Download { url: format!("{DOWNLOAD_HOST}mods/a/1.0.0/a-1.0.0.pkmod"), file: "a-1.0.0.pkmod".into(), size: 10, sha256: "a".repeat(64) };
-        assert!(download_ok(&good));
-        let bad = |f: &dyn Fn(&mut Download)| {
-            let mut d = good.clone();
-            f(&mut d);
-            !download_ok(&d)
+    fn downloads_come_from_the_entrys_own_releases_only() {
+        let good = || parse(format!(r#"{{"schema": 2, "mods": [{}]}}"#, entry("Some-One/my.mod", "a", "1.0.0", "")).as_bytes()).unwrap().mods.remove(0);
+        assert!(download_ok(&good()));
+        let bad = |f: &dyn Fn(&mut Entry)| {
+            let mut e = good();
+            f(&mut e);
+            !download_ok(&e)
         };
-        assert!(bad(&|d| d.url = "https://downloads.pokopia-native.workers.dev.evil.example/a.pkmod".into()));
-        assert!(bad(&|d| d.url = "http://downloads.pokopia-native.workers.dev/a.pkmod".into()));
-        assert!(bad(&|d| d.url = "https://github.com/x/a.pkmod".into()));
-        assert!(bad(&|d| d.file = "../a.pkmod".into()));
-        assert!(bad(&|d| d.file = "a.dll".into()));
-        assert!(bad(&|d| d.sha256 = "zz".into()));
-        assert!(bad(&|d| d.size = 0));
-        assert!(hub_link("https://pokopia-native.vercel.app/mods/auto-run") && !hub_link("https://pokopia-native.vercel.app.evil.example/x"));
+        let url = |e: &mut Entry, u: &str| e.download.as_mut().unwrap().url = u.to_string();
+        assert!(!bad(&|e| url(e, "https://github.com/some-one/MY.MOD/releases/download/v1.0.0/a-1.0.0.pkmod")), "the repo is compared without case");
+        assert!(bad(&|e| url(e, "http://github.com/Some-One/my.mod/releases/download/v1.0.0/a-1.0.0.pkmod")));
+        assert!(bad(&|e| url(e, "https://github.com/other/my.mod/releases/download/v1.0.0/a-1.0.0.pkmod")), "another repo");
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod2/releases/download/v1.0.0/a-1.0.0.pkmod")), "a repo that only starts the same");
+        assert!(bad(&|e| url(e, "https://github.com.evil.example/Some-One/my.mod/releases/download/v1.0.0/a-1.0.0.pkmod")));
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/archive/v1.0.0/a-1.0.0.pkmod")), "not a release file");
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/a-1.0.0.pkmod")), "no tag");
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/v1.0.0/x/a-1.0.0.pkmod")), "a deeper path");
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/v1.0.0/b-1.0.0.pkmod")), "another file than the one named");
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/../../x/releases/download/v1/a-1.0.0.pkmod")));
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/v1%2F/a-1.0.0.pkmod")));
+        assert!(bad(&|e| url(e, "https://github.com/Some-One/my.mod/releases/download/v1.0.0/a-1.0.0.pkmod?x=1")));
+        assert!(bad(&|e| url(e, "https://user@github.com/Some-One/my.mod/releases/download/v1.0.0/a-1.0.0.pkmod")));
+        assert!(bad(&|e| url(e, "https://downloads.example/mods/a/1.0.0/a-1.0.0.pkmod")), "the old hub's own server");
+        assert!(bad(&|e| e.repo = "Some-One/../my.mod".into()));
+        assert!(bad(&|e| e.download.as_mut().unwrap().file = "a.dll".into()));
+        assert!(bad(&|e| e.download.as_mut().unwrap().sha256 = "zz".into()));
+        assert!(bad(&|e| e.download.as_mut().unwrap().size = 0));
+        assert!(bad(&|e| e.download = None));
+    }
+
+    #[test]
+    fn only_a_legacy_record_may_download_from_the_old_server() {
+        let old = "https://downloads.pokopia-native.workers.dev/mods/auto_run/1.0.0/auto_run-1.0.0.pkmod";
+        let at = |legacy: bool, url: &str| {
+            let flag = if legacy { r#""legacy": true,"# } else { "" };
+            let mut e = list(&[entry("Dittobyte/modtopia", "auto_run", "1.0.0", flag)]).mods.remove(0);
+            e.download.as_mut().unwrap().url = url.to_string();
+            e
+        };
+        assert!(download_ok(&at(true, old)), "a flagged record");
+        assert!(!download_ok(&at(false, old)), "an unflagged one keeps the GitHub release rule");
+        assert!(download_ok(&at(true, "https://github.com/Dittobyte/modtopia/releases/download/v1.0.0/auto_run-1.0.0.pkmod")), "a flagged record may still use its release");
+        for bad in [
+            "http://downloads.pokopia-native.workers.dev/mods/auto_run/1.0.0/auto_run-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev/other/auto_run-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev/mods/auto_run/1.0.0/other-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev/mods//auto_run-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev/mods/../x/auto_run-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev.evil.example/mods/auto_run-1.0.0.pkmod",
+            "https://downloads.pokopia-native.workers.dev/mods/auto_run-1.0.0.pkmod?x=1",
+        ] {
+            assert!(!download_ok(&at(true, bad)), "{bad}");
+        }
+        assert!(!at(false, old).legacy && list(&[entry("a/b", "b", "1.0.0", r#""legacy": "yes","#)]).mods[0].download.is_some(), "a flag that does not read is no flag");
+    }
+
+    #[test]
+    fn repo_names_are_githubs() {
+        for ok in ["a/b", "Some-One/my.mod", "x/y_z-1"] {
+            assert!(repo_ok(ok), "{ok}");
+        }
+        for bad in ["", "a", "a/", "/b", "a/b/c", "a/..", "a/.", "a b/c", "a/b?", "a_b/c", "a/b%2F"] {
+            assert!(!repo_ok(bad), "{bad}");
+        }
     }
 }

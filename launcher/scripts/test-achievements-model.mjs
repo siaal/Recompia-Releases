@@ -5,11 +5,11 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) { console.log(`FAIL ${what}`); bad++; } };
 
 const item = (id, cat, players) => ({ id, name: id, desc: '', cat, goal: 1, picture: '', players });
-const list = [item('dex_5', 'pokedex', 90), item('dex_25', 'pokedex', 10), item('habitat_5', 'habitats', 10), item('town_2', 'town', 0), item('dish_1', 'dishes', 1)];
+const list = [item('dex_5', 'collect', 90), item('dex_25', 'collect', 10), item('habitat_5', 'build', 10), item('town_2', 'story', 0), item('dish_1', 'hidden', 1)];
 
 const groups = groupList(list);
-check(groups.map((g) => g.cat).join() === 'pokedex,habitats,town,dishes', 'groups in the hub\'s order');
-check(groups[0].items.length === 2 && groups[0].title === 'Creature list' && groups[2].title === 'Towns', 'items sit under their group, with our titles');
+check(groups.map((g) => g.cat).join() === 'collect,build,story,hidden', 'groups in the mod\'s order');
+check(groups[0].items.length === 2 && groups[0].title === 'Collection' && groups[2].title === 'Story', 'items sit under their group, with our titles');
 check(groupList([item('x', 'newgroup', 1)])[0].title === 'Newgroup' && groupList([item('x', '', 1)])[0].title === 'Other', 'an unknown group still has a title');
 
 check(earnedCount(list, { dex_5: 1, dish_1: 2, other_id: 3 }) === 2, 'earned counts only the list\'s ids');

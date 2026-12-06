@@ -225,7 +225,7 @@ static MtToml *number(P *p) {
     if (!isdigit((unsigned char)*b)) { fail(p, "a value TOML does not have: %s", buf); return NULL; }
     if (strpbrk(b, ".eE")) {
         char *e;
-        double v = strtod(buf, &e);
+        double v = mt_strtod_c(buf, &e);
         if (*e) { fail(p, "a bad number: %s", buf); return NULL; }
         MtToml *n = node(MT_T_FLOAT, p->line);
         n->f = v;

@@ -42,6 +42,22 @@ pub fn place_of(window: &tauri::Window) -> Option<WindowPlace> {
     (size.width >= 900.0 && size.height >= 440.0).then_some(WindowPlace { x: pos.x, y: pos.y, width: size.width, height: size.height })
 }
 
+/// A game the launcher started (play.rs, zonith_cmds.rs, crest_cmds.rs) is up: the window gets out of its way when the player asked
+/// for that (launcher.json minimize_on_play, passed as `on`). `restore_after_play` brings it back when the game ends.
+pub fn minimize_for_play(app: &tauri::AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main").filter(|_| on) {
+        let _ = w.minimize();
+    }
+}
+
+/// The game ended: the window minimised for it comes back, in front.
+pub fn restore_after_play(app: &tauri::AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main").filter(|_| on) {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 /// Close handling: an update that is moving files keeps the window open; otherwise the window's place is saved for the next start.
 pub fn on_event(window: &tauri::Window, event: &WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {

@@ -505,6 +505,10 @@ pub(crate) fn run_tool(mut cmd: Command, cancel: &AtomicBool, idle: bool, log: O
                         return Ok(true);
                     }
                     let tail = erx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+                    // a signal the launcher did not send (macOS jetsam took spirv_harness twice in #1163): the memory state then
+                    if let Some(note) = crate::host::memory_state_note() {
+                        say(&format!("memory at the end of {}: {}", name, note));
+                    }
                     say(&format!("FAILED: {} ({}). Last output:\n{}\nLast error output:\n{}", name, st, out_tail.join("\n"), tail));
                     return Err(format!("{} failed ({}). {}", name, st, tail.trim()));
                 }

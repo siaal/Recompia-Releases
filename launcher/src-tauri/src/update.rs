@@ -7,8 +7,8 @@
 //!    repository's release workflow built it from the commit the tag names; anything less refuses the update. The package is
 //!    streamed to `.update/` and hashed as it arrives, and must match that checksum. Nothing outside `.update/` has changed until step 4, so cancel and every failure before it only
 //!    delete it.
-//! 2. The system tar unpacks it to `.update/staged/`, and the tree is checked: launcher and tools/build in `<prefix>-<v>/`, under
-//!    either release naming scheme (release_names.rs).
+//! 2. The system tar unpacks it to `.update/staged/`, and the tree is checked: launcher and tools/build in `Recompia-<v>/`
+//!    (release_names.rs).
 //! 3. `GameCode::prepare` (update_game.rs): the package's own build tools build the game code it needs into the game folder's
 //!    `build/next`, beside the installed build, which stays playable; Play is not blocked until step 4. The part that takes long
 //!    (minutes to an hour) is here, where it can be cancelled and continues from the object cache when Update is pressed again.
@@ -593,7 +593,7 @@ mod tests {
         }
     }
 
-    /// The launcher's name in the fake install and package: the old scheme, as every update before the rename.
+    /// The launcher's name in the fake install and package: the old name, as an install from before the rename has it.
     const PACKAGE_LAUNCHER: &str = Host::HERE.launchers()[1];
 
     /// An install with an old launcher and tools, and an unpacked package with new ones: (temp root, paths, package, work).
@@ -602,7 +602,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         let install = tmp.join("install");
         let work = install.join(UPDATE_DIR);
-        let package = work.join("staged").join("PokopiaRecomp-1.0.0");
+        let package = work.join("staged").join("Recompia-1.0.0");
         for (root, what) in [(&install, "old"), (&package, "new")] {
             fs::create_dir_all(root.join("tools/build")).unwrap();
             fs::write(root.join("tools/build/pkp_build.py"), format!("{what} tools")).unwrap();

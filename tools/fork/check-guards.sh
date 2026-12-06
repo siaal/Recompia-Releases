@@ -13,6 +13,7 @@
 # - release.yml creates releases as drafts and attests them with attest-build-provenance at the commit the launcher was checked with
 # - the launcher updates from the fork (releases.rs REPO) and verifies the attestation before installing (update.rs, attest.rs)
 # - Zonith's setup is downloaded only from an immutable release whose attestation verifies (zonith.rs, zonith_cmds.rs)
+# - Crest is off (crest.rs SUPPORTED, games.js), and no other game downloads from upstream's releases
 # - the Android app updates from the fork (Releases.kt REPO) only to an APK signed with its own key (Updater.kt), and a published
 #   APK is never debug-signed (release.yml)
 set -euo pipefail
@@ -88,6 +89,15 @@ grep -qF 'zonith::verify_origin(l,|sum|crate::attest::verify_release(&agent,zoni
     fail "zonith_cmds.rs no longer verifies the Zonith setup's attestation before downloading it"
 grep -qF 'RELEASES_URL:&str=concat!("https://api.github.com/repos/",zonith_repo!()' <<<"$zon" ||
     fail "zonith.rs RELEASES_URL is no longer the attested repository's (zonith_repo!)"
+
+# No other game installed from upstream's releases: Crest stays off (its releases are neither immutable nor attested), and a game
+# upstream adds later that downloads from its own releases stops the sync here until the fork decides about it
+if git cat-file -e "$rev:launcher/src-tauri/src/crest.rs" 2>/dev/null; then
+    grep -qE '^pub const SUPPORTED: bool = false;' <<<"$(file launcher/src-tauri/src/crest.rs)" || fail "crest.rs SUPPORTED is no longer false: the launcher would download Crest from upstream's releases"
+    grep -qE "^ *id: 'crest'" <<<"$(file launcher/src/games.js)" && fail "games.js shows Crest again"
+fi
+upstream_dl=$(git grep -n -iE 'api\.github\.com/repos/dittobyte/[^/"]+/releases' "$rev" -- 'launcher/src-tauri/src/*.rs' 'launcher/src/*.js' | grep -v "^$rev:launcher/src-tauri/src/crest.rs:" || true)
+[ -z "$upstream_dl" ] || fail "the launcher downloads from upstream's releases: ${upstream_dl#"$rev:"}"
 
 # Android: the fork's releases, signed with the fork's key
 repo=$(grep -oE '^ *const val REPO = "[^"]+"' <<<"$apk_rel" | sed -E 's/.*"([^"]+)"/\1/' || true)

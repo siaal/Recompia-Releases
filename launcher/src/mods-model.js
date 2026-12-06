@@ -26,49 +26,78 @@ export function updatedLine(done) {
   return t('Updated by itself: {list}', { list: done.map((u) => `${u.name} ${u.from} → ${u.to}`).join(', ') });
 }
 
-/** What a Browse card's button is: 'install', 'update' (a newer version than the installed one), 'installed', 'soon' (no download
- *  yet) or 'closed' (the hub says nothing is installable yet). */
-export function cardAction(card, preview) {
-  if (!card.available) return 'soon';
+/** What a Browse card's button is: 'install', 'update' (a newer version than the installed one), 'installed' or 'soon' (listed with
+ *  no release yet, or no download the launcher takes). */
+export function cardAction(card) {
+  if (card.soon || !card.available) return 'soon';
   if (card.installed && !card.newer) return 'installed';
-  if (preview) return 'closed';
   return card.installed ? 'update' : 'install';
 }
 
-/** The hub's card is marked as tried on this game version (`tested` is the list of versions Rust passes on, mods_catalog.rs). */
-export const isTested = (card, game) => !!game && Array.isArray(card.tested) && card.tested.includes(game);
-
-/** The cards of one group; '' is every card. */
-export const filterByGroup = (cards, key) => (key ? cards.filter((c) => c.group === key) : cards);
-
-/** The filter chips: "All" first, then the groups in the hub's order. Nothing when the list has no groups. */
-export function groupChips(groups) {
-  return groups?.length ? [{ key: '', label: t('All') }, ...groups.map((g) => ({ key: g.key, label: g.label }))] : [];
+/** The card's short text: the first line of the package's description, cut at `max` characters. */
+export function cardSummary(card, max = 200) {
+  const first = String(card.description || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first;
 }
 
-/** The chosen group, or '' (All) when a refreshed list no longer has it. */
-export const keepGroup = (groups, key) => (groups?.some((g) => g.key === key) ? key : '');
+/** What the hub's warning codes (mods_catalog.rs CardView.warnings, the hub's contract) mean, one sentence each, in the order shown.
+ *  `network` is said with the mod's hosts (hostsLine); a code this launcher does not know is not shown. */
+const WARNINGS = {
+  native_code: () => t('It carries program code that runs on your PC with your rights and can do anything a program can.'),
+  replaces_functions: () => t('It replaces or takes over functions of the game.'),
+  patches_game_files: () => t('It changes game files or adds files to the game.'),
+  no_source: () => t('Its repository has no source code next to the release.'),
+  no_license: () => t('It names no licence.'),
+  new_repo: () => t('Its repository or its owner\'s account is less than 30 days old.'),
+};
+
+/** "It goes online (a.example, b.example)." for a mod that talks to the internet; '' for one that does not. `network`: a list of hosts
+ *  (the hub), a string (the core) or true. */
+export function hostsLine(m) {
+  const hosts = Array.isArray(m.network) ? m.network.join(', ') : typeof m.network === 'string' ? m.network : '';
+  if (hosts) return t('It goes online ({hosts}).', { hosts });
+  return m.network === true || m.warnings?.includes('network') ? t('It goes online.') : '';
+}
+
+/** The sentences for a card's warnings, without the network one (hostsLine says it). */
+export const warningLines = (card) => Object.keys(WARNINGS).filter((code) => card.warnings?.includes(code)).map((code) => WARNINGS[code]());
+
+/** The notice every community mod gets. */
+export const reviewNotice = () => t('Community mods are not reviewed by anyone. Install only what you trust.');
+
+/** The card has code that runs on the PC (the hub's `native_code`). */
+export const runsCode = (card) => !!card.warnings?.includes('native_code');
+
+// --- ratings (ratings.rs): thumbs up and down, by the hub's ratings key (CardView.key)
+
+/** A card's rating as the page draws it: { up, down, mine } (mine 1, -1 or 0) from mods_ratings' view; null where the card cannot be
+ *  rated (no key, or a build without ratings). */
+export function ratingState(card, ratings) {
+  if (!card.key || !ratings?.available) return null;
+  const c = ratings.counts?.[card.key] || { up: 0, down: 0 };
+  return { up: c.up || 0, down: c.down || 0, mine: ratings.mine?.[card.key] || 0 };
+}
+
+/** The vote a press of `button` (1 up, -1 down) sends: the other vote, or 0 when it is the vote already given (takes it back). */
+export const nextVote = (mine, button) => (mine === button ? 0 : button);
 
 /** A package size for a person: "75 KB", "1.2 MB". */
 export const sizeText = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`);
 
-/** What a card's Details dialog says, all plain text: { title, by, description, settings: [label], facts: [line], links: [{ label, url }] }.
- *  The description falls back to the summary when the hub gave no longer text. `game` is the game version of the list. */
-export function detailsView(card, game) {
+/** What a card's Details dialog says, all plain text: { title, by, description, warnings: [line], facts: [line], links: [{ label, url }] }. */
+export function detailsView(card) {
   const facts = [];
-  if (card.tested?.length) facts.push(t('Tested on game version {versions}.', { versions: card.tested.join(', ') }));
-  else if (game) facts.push(t('The hub has not marked it as tested on game version {version}.', { version: game }));
   if (card.size > 0) facts.push(t('Download size: {size}', { size: sizeText(card.size) }));
-  if (card.gameplay) facts.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
-  if (card.network) facts.push(t('It goes online.'));
+  if (card.gameplay && !card.soon) facts.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
+  const online = hostsLine(card);
   const links = [];
   if (card.page) links.push({ label: t('Mod page'), url: card.page });
   if (card.source) links.push({ label: t('Source'), url: card.source });
   return {
-    title: `${card.name} ${card.version}`,
-    by: byLine(card),
-    description: card.description || card.summary || '',
-    settings: card.settings || [],
+    title: card.version ? `${card.name} ${card.version}` : card.name,
+    by: card.soon ? card.repo : byLine(card),
+    description: card.description || '',
+    warnings: [...warningLines(card), ...(online ? [online] : []), reviewNotice()],
     facts,
     links,
   };
@@ -78,16 +107,20 @@ export function detailsView(card, game) {
 function whatItDoes(m, codeLine) {
   const lines = [byLine(m), codeLine];
   if (m.gameplay) lines.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
-  if (m.network) lines.push(typeof m.network === 'string' ? t('It goes online ({hosts}).', { hosts: m.network }) : t('It goes online.'));
+  const online = hostsLine(m);
+  if (online) lines.push(online);
   return lines;
 }
 
-/** Install (or update) from the hub: { title, lines, ok }. */
+/** Install (or update) from the hub: { title, lines, ok }. It is the yes to the mod's code too (mods_install.rs records it), so for a
+ *  mod with code its first line after the author says what code can do, and every warning the hub gave follows. */
 export function installQuestion(card) {
   const update = !!card.installed;
+  const code = runsCode(card) ? WARNINGS.native_code() : t('A mod with code runs that code on this PC with your rights, like any program you install.');
+  const rest = warningLines(card).filter((l) => l !== code);
   return {
     title: update ? t('Update {name} to {version}?', { name: card.name, version: card.version }) : t('Install {name} {version}?', { name: card.name, version: card.version }),
-    lines: whatItDoes(card, t('A mod with code runs that code on this PC with your rights, like any program you install.')),
+    lines: [...whatItDoes(card, code), ...rest, reviewNotice()],
     ok: update ? t('Update') : t('Install'),
   };
 }
@@ -166,3 +199,24 @@ export const scopeArgs = (kind, id) => (!id ? {} : kind === 'coop' ? { coop: id 
 
 /** The scope a list from Rust (mods.rs ModsView) was made for. */
 export const scopeOf = (kind, view) => (kind === 'coop' ? view.coop : view.profile) ?? null;
+
+// ---- the page's tabs and Native mods
+
+/** The tabs of the Mods page: [id, label]. Co-op has no Browse (installing is Recompia's); both have Native mods, Recompia's own gameplay
+ *  mods (settings-schema.js NATIVE_MODS). */
+export const modsTabs = (kind) => [...(kind === 'coop' ? [] : [['browse', t('Browse')]]), ['installed', t('Installed')], ['native', t('Native mods')]];
+
+/** The tab the page opens on: the one asked for when the page has it, else Browse (Installed in co-op). */
+export function openingTab(kind, wanted) {
+  const ids = modsTabs(kind).map(([id]) => id);
+  return ids.includes(wanted) ? wanted : ids[0];
+}
+
+/** What Native mods are and whose they are. Their keys are the active player's (player_settings.rs), so they follow the profile Play
+ *  uses, in Solo and Co-op alike, not the profile or co-op save picked for the other mods. `profiles`: profiles_list, or null. */
+export function nativeLine(profiles) {
+  const name = profiles?.profiles?.find((p) => p.id === profiles.active)?.name;
+  return name
+    ? t('Built into Recompia, so there is nothing to install. They belong to the profile you play with ({name}), in Solo and in Co-op.', { name })
+    : t('Built into Recompia, so there is nothing to install. They belong to the profile you play with, in Solo and in Co-op.');
+}

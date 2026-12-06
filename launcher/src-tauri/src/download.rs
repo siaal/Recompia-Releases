@@ -65,6 +65,13 @@ pub fn copy_checked(from: &mut dyn Read, to: &mut dyn Write, size: u64, cancel: 
 
 /// Downloads `p` into `dir` unless a file that matches it is there. Ok(false) = cancelled. `progress` gets the bytes so far.
 pub fn fetch(agent: &ureq::Agent, p: &Pinned, dir: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<bool, String> {
+    let mismatch = |file: &str, n: u64, got: &str| format!("{} does not match its published size and SHA-256 ({} bytes, {}): not kept.", file, n, got);
+    fetch_worded(agent, p, dir, cancel, progress, &mismatch)
+}
+
+/// `fetch`, with the caller's sentence for a file that does not match its pin: `mismatch(file, bytes got, SHA-256 got)`. A mod from a
+/// GitHub release is checked against the hub's list, so a mismatch there means the release changed after the list was made.
+pub fn fetch_worded(agent: &ureq::Agent, p: &Pinned, dir: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64), mismatch: &dyn Fn(&str, u64, &str) -> String) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     let dst = dir.join(p.file);
     let want = p.sha256.to_ascii_lowercase();
@@ -91,7 +98,7 @@ pub fn fetch(agent: &ureq::Agent, p: &Pinned, dir: &Path, cancel: &AtomicBool, p
     };
     if n != p.size || got != want {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("{} does not match its published size and SHA-256 ({} bytes, {}): not kept.", p.file, n, got));
+        return Err(mismatch(p.file, n, &got));
     }
     std::fs::rename(&part, &dst).map_err(|e| {
         let _ = std::fs::remove_file(&part);

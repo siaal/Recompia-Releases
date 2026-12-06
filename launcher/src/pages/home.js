@@ -2,6 +2,7 @@
 // releases.
 import './home.css';
 import { brandImg } from '../branding.js';
+import { gameOf, gamesOf } from '../games.js';
 import { api } from '../api.js';
 import { num, t } from '../i18n.js';
 import { fromBackend } from '../backend-text.js';
@@ -97,12 +98,12 @@ export function render(el, ctx) {
       <div class="home-notices" id="notices"></div>
     </section>
     <section class="home-feature" aria-label="${esc(t('More to play'))}">
-      <button class="feature-card coop-card" data-act="coop" aria-label="${esc(t('Recompia: Co-op'))}">
+      ${gamesOf(ctx.game.product).filter((g) => g.feature && g.id !== ctx.game.id).map((g) => `<button class="feature-card ${g.id}-card" data-act="feature" data-game="${g.id}" aria-label="${esc(g.name)}">
         <span class="feature-art" aria-hidden="true"></span>
-        ${brandImg('logo', 'class="feature-logo" alt=""', 'coop')}
-        <span class="feature-text"><strong>${esc(t('Play the story together'))}</strong><span>${esc(t('Up to 4 players, on their own PCs or together on one'))}</span></span>
+        ${brandImg('logo', 'class="feature-logo" alt=""', g.id)}
+        <span class="feature-text"><strong>${esc(g.feature.title)}</strong><span>${esc(g.feature.text)}</span></span>
         <span class="feature-go">${icon('chevron-right')}</span>
-      </button>
+      </button>`).join('')}
       <div class="home-news" id="news" aria-label="${esc(t('Newest releases'))}"></div>
     </section>
   </div>`;
@@ -145,6 +146,7 @@ export function render(el, ctx) {
     const button = part('primary');
     patch(button, `${icon(a.icon, a.busy ? 'spin' : '')}${esc(a.label)}`);
     button.disabled = a.disabled;
+    button.dataset.heroPlay = a.run ?? '';   // the pad's Start presses it only when it plays (main.js)
     button.setAttribute('aria-busy', a.busy);
 
     const update = part('update');
@@ -182,7 +184,7 @@ export function render(el, ctx) {
     if (t.dataset.open) api.openGameFile({ name: t.dataset.open }).catch((err) => toast(errText(err), 'error'));
     switch (t.dataset.act) {
       case 'update': return store.installUpdate();
-      case 'coop': return ctx.go('coop');   // Recompia: Co-op's Home (games.js): the sidebar switches with it
+      case 'feature': return ctx.chooseGame(gameOf(t.dataset.game).id);   // another game of the product (games.js `feature`): the rail switches with it
       case 'cancel': return store.cancelUpdate();
       case 'pause': return store.pauseSetup();
       case 'stop-repack': return store.cancelRepack();

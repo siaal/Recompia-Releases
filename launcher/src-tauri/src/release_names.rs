@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The file names of a release, in both naming schemes while the release files are renamed (two releases: first the updater knows
-//! both, then releases switch): the asset `<prefix>-<version><suffix>` (releases.rs), the top folder `<prefix>-<version>/` it
+//! The file names of a release: the asset `Recompia-<version><suffix>` (releases.rs), the top folder `Recompia-<version>/` it
 //! unpacks to, and the launcher file at that folder's root, which is also its name in an install (update.rs, update_apply.rs).
-//! Every list is new scheme first: a release that carries both installs from its new-scheme files. The new scheme also has its own
-//! platform tokens (`-windows-x64.zip`, ...), which a launcher from before the rename cannot match by suffix, so which asset it
-//! takes never depends on the order GitHub lists them in. Everything outside these names is the same in both schemes (pkp.exe,
-//! pkp.ini, the save, the launcher's data folder).
+//! Releases no longer carry the old-name copy (`PokopiaRecomp-<v>-<old token>`) a launcher from before the rename needed, so only
+//! these names are matched. The launcher file keeps both names: an install from before the rename runs it as the old name, and the
+//! package carries a starter under that name (launcher/stub) so old shortcuts keep working. Everything outside these names is the same
+//! as before the rename (pkp.exe, pkp.ini, the save, the launcher's data folder).
 
 use std::path::{Path, PathBuf};
 
-/// The asset and top folder prefix, new first.
-const PREFIXES: [&str; 2] = ["Recompia", "PokopiaRecomp"];
+/// The asset and top folder prefix.
+const PREFIX: &str = "Recompia";
 
 /// Whose launcher names: a parameter rather than cfg alone, so every host's tests run everywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,19 +38,17 @@ impl Host {
     }
 }
 
-/// The platform's asset suffix in each scheme. `old` is what every launcher before the rename takes by suffix alone, whatever the
-/// prefix: macOS releases so far are `Recompia-<v>-macos-arm64.zip`, an old-token name that stays the old scheme.
+/// The platform's asset suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Suffixes {
-    pub new: &'static str,
-    pub old: &'static str,
+    pub token: &'static str,
 }
 
 impl Suffixes {
-    pub const WINDOWS: Suffixes = Suffixes { new: "-windows-x64.zip", old: "-win64.zip" };
-    pub const LINUX_X64: Suffixes = Suffixes { new: "-linux-x86_64.tar.gz", old: "-linux-x64.tar.gz" };
-    pub const LINUX_ARM64: Suffixes = Suffixes { new: "-linux-aarch64.tar.gz", old: "-linux-arm64.tar.gz" };
-    pub const MACOS: Suffixes = Suffixes { new: "-macos-aarch64.zip", old: "-macos-arm64.zip" };
+    pub const WINDOWS: Suffixes = Suffixes { token: "-windows-x64.zip" };
+    pub const LINUX_X64: Suffixes = Suffixes { token: "-linux-x86_64.tar.gz" };
+    pub const LINUX_ARM64: Suffixes = Suffixes { token: "-linux-aarch64.tar.gz" };
+    pub const MACOS: Suffixes = Suffixes { token: "-macos-aarch64.zip" };
 
     // The macOS zip (launcher/scripts/make-mac.sh) is a flat folder with the launcher binary at its root, no .app; that folder is
     // the install root the update is applied to.
@@ -65,28 +62,20 @@ impl Suffixes {
         Suffixes::LINUX_X64
     };
 
-    /// An asset of the new scheme: `Recompia-<v>` plus the new suffix.
-    pub fn is_new(self, name: &str) -> bool {
-        name.strip_prefix(PREFIXES[0]).is_some_and(|rest| rest.starts_with('-')) && name.ends_with(self.new)
-    }
-
-    /// An asset of the old scheme: any name ending in the old suffix (the first of them wins), whatever its prefix.
-    pub fn is_old(self, name: &str) -> bool {
-        name.ends_with(self.old)
+    /// This platform's package: `Recompia-<v>` plus the suffix.
+    pub fn matches(self, name: &str) -> bool {
+        name.strip_prefix(PREFIX).is_some_and(|rest| rest.starts_with('-')) && name.ends_with(self.token)
     }
 }
 
-/// The unpacked package in `staged`: `<prefix>-<version>/` holding a launcher file and tools/build, any prefix with any launcher name,
-/// new first. Returns the folder and the launcher's name in it. Asked before the install is touched.
+/// The unpacked package in `staged`: `Recompia-<version>/` holding a launcher file and tools/build, either launcher name, new first.
+/// Returns the folder and the launcher's name in it. Asked before the install is touched.
 pub fn find_package(staged: &Path, version: &str, host: Host) -> Result<(PathBuf, &'static str), String> {
     // Every host's archive puts the same tree under its top folder: the launcher, tools/ and the runtime library. That folder is
-    // the install root, and an update replaces what is in it in place. A new-scheme package may also carry a file of the old
-    // launcher name (a stub that starts the new one), so the new name is looked for first.
-    for prefix in PREFIXES {
-        let root = staged.join(format!("{prefix}-{version}"));
-        if !root.join("tools").join("build").is_dir() {
-            continue;
-        }
+    // the install root, and an update replaces what is in it in place. The package also carries a file of the old launcher name
+    // (a stub that starts the new one), so the new name is looked for first.
+    let root = staged.join(format!("{PREFIX}-{version}"));
+    if root.join("tools").join("build").is_dir() {
         if let Some(name) = host.launchers().into_iter().find(|n| root.join(n).is_file()) {
             return Ok((root, name));
         }
@@ -134,22 +123,22 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn each_platform_has_a_new_and_an_old_name_that_never_match_each_others_suffix() {
-        for (sx, new, old) in [
+    fn each_platform_matches_only_its_recompia_package() {
+        for (sx, name, old) in [
             (Suffixes::WINDOWS, "Recompia-1.0.0-windows-x64.zip", "PokopiaRecomp-1.0.0-win64.zip"),
             (Suffixes::LINUX_X64, "Recompia-1.0.0-linux-x86_64.tar.gz", "PokopiaRecomp-1.0.0-linux-x64.tar.gz"),
             (Suffixes::LINUX_ARM64, "Recompia-1.0.0-linux-aarch64.tar.gz", "PokopiaRecomp-1.0.0-linux-arm64.tar.gz"),
             (Suffixes::MACOS, "Recompia-1.0.0-macos-aarch64.zip", "PokopiaRecomp-1.0.0-macos-arm64.zip"),
         ] {
-            assert!(sx.is_new(new) && !sx.is_old(new), "{new}: a launcher from before the rename cannot match it");
-            assert!(sx.is_old(old) && !sx.is_new(old), "{old}");
+            assert!(sx.matches(name), "{name}");
+            assert!(!sx.matches(old), "{old}: the old-name copies are no longer installed");
             for bad in ["PokopiaRecomp-1.0.0", "RecompiaX-1.0.0", ""] {
-                assert!(!sx.is_new(&format!("{bad}{}", sx.new)), "{bad}");
+                assert!(!sx.matches(&format!("{bad}{}", sx.token)), "{bad}");
             }
         }
-        // the macOS release so far: the new prefix around the old token stays the old scheme
-        assert!(Suffixes::MACOS.is_old("Recompia-0.14.2-macos-arm64.zip") && !Suffixes::MACOS.is_new("Recompia-0.14.2-macos-arm64.zip"));
-        assert!(Suffixes::WINDOWS.is_old("Recompia-1.0.0-win64.zip") && !Suffixes::WINDOWS.is_new("Recompia-1.0.0-win64.zip"));
+        // the old tokens under the new prefix (macOS releases before the new tokens) are no match either
+        assert!(!Suffixes::MACOS.matches("Recompia-0.14.2-macos-arm64.zip"));
+        assert!(!Suffixes::WINDOWS.matches("Recompia-1.0.0-win64.zip"));
     }
 
     /// A staged folder with the given top folders, each with tools/build and the given files at its root.
@@ -166,30 +155,19 @@ mod tests {
     }
 
     #[test]
-    fn an_old_scheme_package_is_found_as_before() {
-        let tmp = staged("old", &[("PokopiaRecomp-0.15.0", &["PokopiaLauncher.exe"])]);
-        assert_eq!(find_package(&tmp, "0.15.0", Host::Windows).unwrap(), (tmp.join("PokopiaRecomp-0.15.0"), "PokopiaLauncher.exe"));
-        assert!(find_package(&tmp, "0.15.1", Host::Windows).is_err(), "another version's folder is not this package");
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn a_new_scheme_package_is_found_and_its_new_launcher_wins_over_a_stub() {
+    fn the_package_is_found_and_its_new_launcher_wins_over_a_stub() {
         for (host, [new, old]) in [Host::Windows, Host::Linux, Host::MacOs].map(|h| (h, h.launchers())) {
             let tmp = staged(&format!("new-{host:?}"), &[("Recompia-0.16.0", &[new, old])]);
             assert_eq!(find_package(&tmp, "0.16.0", host).unwrap(), (tmp.join("Recompia-0.16.0"), new));
+            assert!(find_package(&tmp, "0.16.1", host).is_err(), "another version's folder is not this package");
             let _ = fs::remove_dir_all(&tmp);
         }
     }
 
     #[test]
-    fn either_folder_with_either_launcher_is_accepted_new_first() {
-        // the macOS release so far: a new-scheme asset name around an old folder and binary
-        let tmp = staged("mixed", &[("PokopiaRecomp-0.14.2", &["PokopiaLauncher"])]);
-        assert_eq!(find_package(&tmp, "0.14.2", Host::MacOs).unwrap().1, "PokopiaLauncher");
-        let _ = fs::remove_dir_all(&tmp);
-        let tmp = staged("both", &[("PokopiaRecomp-0.16.0", &["PokopiaLauncher"]), ("Recompia-0.16.0", &["PokopiaLauncher"])]);
-        assert_eq!(find_package(&tmp, "0.16.0", Host::MacOs).unwrap().0, tmp.join("Recompia-0.16.0"));
+    fn an_old_name_folder_is_not_a_package() {
+        let tmp = staged("old", &[("PokopiaRecomp-0.15.0", &["PokopiaLauncher.exe"])]);
+        assert!(find_package(&tmp, "0.15.0", Host::Windows).is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 

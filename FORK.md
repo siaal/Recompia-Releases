@@ -18,6 +18,12 @@ gameplay changes. It exists so that its releases can be trusted without trusting
   repository's release workflow on a GitHub-hosted runner, from the commit the release's tag names. Zonith, the launcher's second
   game, is held to the same rule: its setup is downloaded only from an immutable release of the repository named by `zonith_repo!`
   (`launcher/src-tauri/src/zonith.rs`) whose attestation shows that repository's `.github/workflows/release.yml` built it.
+- **No Crest.** Upstream's third game installs from releases that are neither immutable nor attested, so the fork switches it
+  off: `SUPPORTED` is false in `launcher/src-tauri/src/crest.rs` and it has no entry in `launcher/src/games.js`. Its code stays,
+  so upstream's changes to it still merge cleanly. The guards stop a sync that brings it back, or any new game that downloads
+  from upstream's releases.
+- **Source archives on each release.** The GPL and LGPL source archives are attached to every version release. Upstream keeps
+  them on one shared `sources` release, which an immutable release would refuse to add to.
 - **An Android app signed with the fork's key.** The APK is signed with this repository's own key (the `ANDROID_*` secrets; a
   release without them is never published), and the app updates from this fork (`game-build/android/.../update/Releases.kt`,
   `REPO`) only to an APK signed with the same key as the installed one. Upstream's APK has a different key, so a phone moving to

@@ -8,12 +8,10 @@
 # Needs a production launcher build (npm run tauri build -- --bundles appimage), the runtime (PKP_RT_DLL=ON, see
 # docs/linux-port.md) and the linux shader harness (tools/shaders, dotnet publish -r linux-<arch>) in build/.
 #
-# Two archives of the same tree (release_names.rs in the launcher), both left unpacked in <out dir> as well:
+# One archive (release_names.rs in the launcher), also left unpacked in <out dir>:
 #   Recompia-<v>-linux-<x86_64|aarch64>.tar.gz   Recompia-<v>/ with Recompia.AppImage and the starter under the old name,
-#                                                PokopiaLauncher.AppImage (launcher/stub/old-name.sh)
-#   PokopiaRecomp-<v>-linux-<x64|arm64>.tar.gz   the old-name copy: PokopiaRecomp-<v>/ with the full AppImage as
-#                                                PokopiaLauncher.AppImage and no starter, the only one a launcher from before the
-#                                                rename can match and install. It ships for three releases after the rename.
+#                                                PokopiaLauncher.AppImage (launcher/stub/old-name.sh), so shortcuts of an install
+#                                                from before the rename keep working
 set -eu
 out=${1:?usage: make-linux.sh <out dir> [version] [arch]}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,7 +29,6 @@ case "$arch" in
     *) echo "unknown arch $arch (x64 or arm64)" >&2; exit 1 ;;
 esac
 name="Recompia-$version"
-old_name="PokopiaRecomp-$version"
 pkg="$out/$name"
 
 rt="$repo/build/rtdll/libpkp_rt.so"
@@ -43,7 +40,7 @@ harness="$repo/build/harness"
 # made executable instead. A win-x64 publish has spirv_harness.exe and no spirv_harness, which this still catches.
 [ -f "$harness/spirv_harness" ] || { echo "no shader harness at $harness (dotnet publish -r linux-$arch)" >&2; exit 1; }
 
-rm -rf "$pkg" "$out/$old_name"
+rm -rf "$pkg"
 mkdir -p "$pkg/tools/build/sdk" "$pkg/tools/shaders" "$pkg/assets" "$pkg/licenses"
 
 # the programs
@@ -120,13 +117,3 @@ cmp -s "$appimage" "$pkg/Recompia.AppImage" || { echo "Recompia.AppImage is not 
 cmp -s "$repo/launcher/stub/old-name.sh" "$pkg/PokopiaLauncher.AppImage" || { echo "PokopiaLauncher.AppImage is not the starter" >&2; exit 1; }
 tar -C "$out" -czf "$out/$name-linux-$token.tar.gz" "$name"
 echo "built $out/$name-linux-$token.tar.gz"
-
-# the old-name copy: the same tree under the old folder, the full AppImage under the old name, no starter
-cp -a "$pkg" "$out/$old_name"
-rm -f "$out/$old_name/Recompia.AppImage"
-install -m 755 "$appimage" "$out/$old_name/PokopiaLauncher.AppImage"
-readmes "$out/$old_name" PokopiaLauncher.AppImage
-python3 "$repo/launcher/scripts/old-name-manifest.py" "$repo/game-build/release_b/recomplauncher.json" "$out/$old_name/recomplauncher.json"
-cmp -s "$appimage" "$out/$old_name/PokopiaLauncher.AppImage" || { echo "the old-name copy's PokopiaLauncher.AppImage is not the AppImage just built" >&2; exit 1; }
-tar -C "$out" -czf "$out/$old_name-linux-$arch.tar.gz" "$old_name"
-echo "built $out/$old_name-linux-$arch.tar.gz"

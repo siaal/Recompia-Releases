@@ -80,14 +80,75 @@ BOOL QueryThreadCycleTime(HANDLE h, PULONGLONG cycles) {
     return TRUE;
 }
 
-BOOL GetThreadTimes(HANDLE, LPFILETIME created, LPFILETIME exited, LPFILETIME kernel_t, LPFILETIME user_t) {
+namespace {
+
+// The user and kernel CPU time of `t` in 100 ns units. The calling thread's clock was answered for every handle before, so
+// a freeze report showed the watchdog's own few ms on every thread and a spinning thread looked idle (#1163).
+void thread_cpu(ThreadObj* t, uint64_t& user, uint64_t& kernel) {
+    user = kernel = 0;
+    if (t->exited.load()) {
+        user = t->cpu_ns / 100;   // written when the thread exits
+        return;
+    }
+#if defined(__APPLE__)
+    const mach_port_t port = pthread_mach_thread_np(t->th);
+    thread_basic_info_data_t bi{};
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (port != MACH_PORT_NULL && thread_info(port, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&bi), &count) == KERN_SUCCESS) {
+        user = static_cast<uint64_t>(bi.user_time.seconds) * 10000000ull + static_cast<uint64_t>(bi.user_time.microseconds) * 10ull;
+        kernel = static_cast<uint64_t>(bi.system_time.seconds) * 10000000ull + static_cast<uint64_t>(bi.system_time.microseconds) * 10ull;
+        return;
+    }
+#elif defined(__linux__)
+    // /proc/self/task/<tid>/stat fields 14 and 15 (utime, stime, in clock ticks); the comm field may hold spaces, so count
+    // from its closing ')'
+    if (const pid_t tid = t->sig_tid.load()) {
+        char path[64];
+        std::snprintf(path, sizeof path, "/proc/self/task/%d/stat", static_cast<int>(tid));
+        if (FILE* f = std::fopen(path, "r")) {
+            char buf[1024];
+            const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+            std::fclose(f);
+            buf[n] = 0;
+            const char* p = std::strrchr(buf, ')');
+            unsigned long long ut = 0, st = 0;
+            const long hz = sysconf(_SC_CLK_TCK);
+            if (p && hz > 0 && std::sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st) == 2) {
+                user = ut * 10000000ull / static_cast<uint64_t>(hz);
+                kernel = st * 10000000ull / static_cast<uint64_t>(hz);
+                return;
+            }
+        }
+    }
+    clockid_t cid;
     struct timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    const uint64_t cpu = static_cast<uint64_t>(ts.tv_sec) * 10000000ull + static_cast<uint64_t>(ts.tv_nsec) / 100ull;
+    if (pthread_getcpuclockid(t->th, &cid) == 0 && clock_gettime(cid, &ts) == 0) {
+        user = static_cast<uint64_t>(ts.tv_sec) * 10000000ull + static_cast<uint64_t>(ts.tv_nsec) / 100ull;
+        return;
+    }
+#endif
+    if (t->th == pthread_self()) {
+        struct timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        user = static_cast<uint64_t>(ts.tv_sec) * 10000000ull + static_cast<uint64_t>(ts.tv_nsec) / 100ull;
+    }
+}
+
+}  // namespace
+
+BOOL GetThreadTimes(HANDLE h, LPFILETIME created, LPFILETIME exited, LPFILETIME kernel_t, LPFILETIME user_t) {
+    ThreadObj* t = (h == reinterpret_cast<HANDLE>(static_cast<intptr_t>(kPseudoThread))) ? self_thread()
+                                                                                        : as<ThreadObj>(h, Kind::Thread);
+    if (!t) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    uint64_t user = 0, kernel = 0;
+    thread_cpu(t, user, kernel);
     if (created) set_filetime(created, 0);
     if (exited) set_filetime(exited, 0);
-    if (kernel_t) set_filetime(kernel_t, 0);
-    if (user_t) set_filetime(user_t, cpu);
+    if (kernel_t) set_filetime(kernel_t, kernel);
+    if (user_t) set_filetime(user_t, user);
     return TRUE;
 }
 

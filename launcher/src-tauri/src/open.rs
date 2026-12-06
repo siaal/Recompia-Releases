@@ -15,9 +15,10 @@ pub fn open_link(url: String) -> Result<(), String> {
     play::open_url(&url)
 }
 
-/// The links the launcher opens in the browser: GitHub (releases, issues), the project's Discord invite (that exact address, nothing else on discord.gg) and the Modtopia mod hub's pages (mods_catalog.rs). No spaces, quotes or `&`.
+/// The links the launcher opens in the browser: GitHub (releases, issues, a mod's repo and release pages), the project's Discord invite
+/// (that exact address, nothing else on discord.gg) and the community mod hub's site (mods_catalog.rs). No spaces, quotes or `&`.
 pub fn openable_link(url: &str) -> bool {
-    crate::mods_catalog::hub_link(url) || (url.starts_with("https://github.com/") || url == "https://discord.gg/VyRcUUQNKH") && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '&')
+    (url.starts_with("https://github.com/") || url.starts_with(crate::mods_catalog::HUB_SITE) || url == "https://discord.gg/VyRcUUQNKH") && !url.chars().any(|c| c.is_whitespace() || c == '"' || c == '&' || c == '\\')
 }
 
 #[cfg(test)]
@@ -28,8 +29,8 @@ mod link_tests {
     fn only_github_and_the_discord_invite_open() {
         assert!(openable_link("https://github.com/featureJosh/Recompia/releases/tag/v0.8.0"));
         assert!(openable_link("https://discord.gg/VyRcUUQNKH"));
-        assert!(openable_link("https://pokopia-native.vercel.app/mods/auto-run"));
-        for bad in ["http://github.com/x", "https://github.com.evil.example/x", "https://discord.com/invite/x", "https://discord.gg/x", "https://discord.recompia.com", "https://discord.gg/VyRcUUQNKH/x", "https://discord.gg.evil.example/VyRcUUQNKH", "file:///etc/passwd", "javascript:alert(1)", ""] {
+        assert!(openable_link("https://dittobyte.github.io/modtopia/") && openable_link("https://dittobyte.github.io/modtopia/mods/"));
+        for bad in ["https://dittobyte.github.io/modtopia.evil.example/", "https://dittobyte.github.io/other/","http://github.com/x", "https://github.com.evil.example/x", "https://discord.com/invite/x", "https://discord.gg/x", "https://discord.recompia.com", "https://discord.gg/VyRcUUQNKH/x", "https://discord.gg.evil.example/VyRcUUQNKH", "file:///etc/passwd", "javascript:alert(1)", ""] {
             assert!(!openable_link(bad), "{bad:?}");
         }
     }

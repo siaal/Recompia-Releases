@@ -23,6 +23,13 @@ struct SinkStats {
     uint32_t queued_peak_frames = 0;   // most frames queued at one time (sinks that can measure it)
     uint32_t queued_low_frames = 0;    // fewest frames queued after playback had started (the margin against an underrun)
     uint32_t sample_rate = 0;          // the rate of the last open() (0: never opened); turns frame counts into milliseconds
+    // What the device engine itself reports (XAudio2 GetPerformanceData), for glitches a full queue cannot show (#1030).
+    // Sinks that cannot measure them leave device_stats false.
+    bool device_stats = false;
+    uint64_t device_glitches = 0;      // passes the engine could not finish in time, summed across device recoveries
+    uint32_t device_latency_frames = 0;   // the engine's current latency, in its own mix rate's frames
+    uint32_t device_mix_rate = 0;      // the rate the engine mixes at (the device's), 0 if unknown
+    uint32_t device_cpu_permille = 0;  // the engine's audio thread busy share since the previous sample, per mille
 };
 
 class AudioSink {

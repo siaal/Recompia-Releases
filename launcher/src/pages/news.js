@@ -3,6 +3,7 @@
 import './news.css';
 import { api } from '../api.js';
 import { t } from '../i18n.js';
+import { installGameOf } from '../games.js';
 import { errText, esc, icon, toast } from '../ui.js';
 import { store } from '../store.js';
 import { canUpdate } from '../action.js';
@@ -28,6 +29,7 @@ function item(r, s) {
   </button>`;
 }
 
+/** `install`: the game that looks after the product's install (games.js), when it is not the shown one: the update runs from there. */
 function noteHead(r, s, install) {
   if (r.virtual) {
     return `<div class="grow">
@@ -39,8 +41,8 @@ function noteHead(r, s, install) {
   const date = formatDate(r.date, 'long');
   const newer = s.news.update && isNewer(version, s.app?.version);
   const updating = !!s.update;
-  const action = newer && !install
-    ? `<button class="btn primary" data-act="install-game">${esc(t('Go to Recompia'))}</button>`   // games.js `install`: updates run from Recompia
+  const action = newer && install
+    ? `<button class="btn primary" data-act="install-game">${esc(t('Go to {game}', { game: install.name }))}</button>`
     : newer
     ? `<button class="btn primary" data-act="update" ${canUpdate(s) ? '' : 'disabled'}>${updating ? `${icon('loader-circle', 'spin')}${esc(t('Updating'))}` : `${icon('download')}${esc(t('Update'))}`}</button>`
     : '';
@@ -115,7 +117,7 @@ export function render(el, ctx) {
     if (shown && changed) places.set(shown, part('note').scrollTop);
     shown = r.tag;
     patch(part('list'), grouped.map((g) => groupHtml(g, s)).join(''));
-    patch(part('head'), noteHead(r, s, ctx.game?.install !== false));
+    patch(part('head'), noteHead(r, s, ctx.game.install ? null : installGameOf(ctx.game)));
     patch(part('body'), noteBody(r));
     markSelected(changed);
     if (changed) part('note').scrollTop = places.get(r.tag) ?? 0;
@@ -143,7 +145,7 @@ export function render(el, ctx) {
     if (hit.id === 'retry') return check();
     if (hit.dataset.tag) return select(hit.dataset.tag);
     if (hit.dataset.act === 'update') return store.installUpdate();
-    if (hit.dataset.act === 'install-game') return ctx.go('home');   // Recompia's Home, where the update is
+    if (hit.dataset.act === 'install-game') return ctx.switchGame(installGameOf(ctx.game).id);   // its Home, where the update is
     if (hit.dataset.url) api.openLink({ url: hit.dataset.url }).catch((err) => toast(errText(err), 'error'));
   });
 

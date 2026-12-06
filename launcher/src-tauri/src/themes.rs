@@ -2,7 +2,8 @@
 //! The player's own themes. A theme pack is a folder in `<launcher data>/themes/` with a `theme.json` and the pictures it names; the
 //! player adds one as a folder or a .zip (`add`), and the launcher checks it before it is kept. A theme changes the look of the window
 //! (colours, background, logo, rail marks; the page side is src/themes.js) and, through branding.rs, the icon of this window and of
-//! the exes and the Steam shortcut pictures (`load_art`). The launcher ships no theme: every picture comes from the player's PC.
+//! the exes and the Steam shortcut pictures (`load_art`). Beside the player's packs the launcher carries a few community packs of its own
+//! (themes_bundled.rs), kept in a second folder (`themes-community`) and listed as `community`: read the same way, never removed.
 //!
 //! A pack is checked as untrusted: plain file names, real files only (no links), PNG / WebP / JPEG by their first bytes (no SVG),
 //! a size cap on every file and on the pack, colours only as `#hex` or `rgb()` / `rgba()` numbers so no text of a pack reaches the
@@ -35,16 +36,43 @@ const MAX_THEMES: usize = 16;
 const LEDGER_KEEP: usize = 400;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+static COMMUNITY_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Sets the themes folder (once, at start): `themes` in the launcher's local data folder, for the window and `--play` alike.
+/// Sets the themes folders (once, at start): `themes` (the player's) and `themes-community` (the packs the launcher carries, written
+/// there now) in the launcher's local data folder, for the window and `--play` alike.
 pub fn init_default() {
     if let Some(dir) = crate::paths::local_data_dir() {
         let _ = DIR.set(dir.join("themes"));
+        let community = dir.join("themes-community");
+        if let Err(e) = crate::themes_bundled::put_in_place(&community) {
+            eprintln!("themes: the community packs are not all in place: {e}");
+        }
+        let _ = COMMUNITY_DIR.set(community);
     }
 }
 
+/// The player's themes folder.
 pub fn dir() -> Option<&'static Path> {
     DIR.get().map(PathBuf::as_path)
+}
+
+fn community_dir() -> Option<&'static Path> {
+    COMMUNITY_DIR.get().map(PathBuf::as_path)
+}
+
+/// The folder a pack folder lives in: the community folder for a pack the launcher carries, else the player's.
+fn root_of(folder: &str) -> Option<&'static Path> {
+    if crate::themes_bundled::is_bundled(folder) { community_dir() } else { dir() }
+}
+
+/// The `theme-data` protocol: a file of a pack, `<pack folder>/<file>`, from the folder that pack lives in.
+pub fn respond(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    let path = crate::local_files::percent_decode(request.uri().path());
+    let folder = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    match root_of(folder) {
+        Some(root) => crate::local_files::respond(root, request),
+        None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+    }
 }
 
 /// The themes folder, made when it is missing.
@@ -109,6 +137,8 @@ pub struct PackInfo {
     pub themes: Vec<ThemeInfo>,
     /// Why the pack cannot be used; its themes are empty then.
     pub error: Option<String>,
+    /// One the launcher carries (themes_bundled.rs), a community submission: shown as such, never removed.
+    pub community: bool,
 }
 
 /// A pack that was just added.
@@ -345,7 +375,7 @@ fn info_of(folder: &str, t: &ThemeDef) -> ThemeInfo {
     }
 }
 
-fn pack_info(root: &Path, folder: &str) -> PackInfo {
+fn pack_info(root: &Path, folder: &str, community: bool) -> PackInfo {
     match check_pack(root) {
         Ok(m) => PackInfo {
             folder: folder.into(),
@@ -353,24 +383,36 @@ fn pack_info(root: &Path, folder: &str) -> PackInfo {
             version: folder_version(root),
             themes: m.themes.iter().map(|t| info_of(folder, t)).collect(),
             error: None,
+            community,
         },
-        Err(e) => PackInfo { folder: folder.into(), name: folder.into(), version: 0, themes: Vec::new(), error: Some(e) },
+        Err(e) => PackInfo { folder: folder.into(), name: folder.into(), version: 0, themes: Vec::new(), error: Some(e), community },
     }
 }
 
-/// Every pack in the themes folder, the broken ones with their reason.
-pub fn list() -> ThemeList {
-    let Some(dir) = dir() else { return ThemeList::default() };
+/// The player's packs in `dir`, by name, the broken ones with their reason (a folder named like a carried pack is not the player's).
+fn list_in(dir: &Path) -> Vec<PackInfo> {
     let mut packs: Vec<PackInfo> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| id_ok(n))
-        .map(|n| pack_info(&dir.join(&n), &n))
+        .filter(|n| id_ok(n) && !crate::themes_bundled::is_bundled(n))
+        .map(|n| pack_info(&dir.join(&n), &n, false))
         .collect();
     packs.sort_by_key(|p| p.name.to_lowercase());
+    packs
+}
+
+/// The community packs the launcher carries (in their own order), then every pack in the player's themes folder.
+pub fn list() -> ThemeList {
+    let mut packs: Vec<PackInfo> = match community_dir() {
+        Some(root) => crate::themes_bundled::PACKS.iter().map(|p| pack_info(&root.join(p.folder), p.folder, true)).collect(),
+        None => Vec::new(),
+    };
+    if let Some(dir) = dir() {
+        packs.extend(list_in(dir));
+    }
     ThemeList { packs }
 }
 
@@ -439,7 +481,7 @@ fn add_from(src: &Path, dir: &Path, incoming: &Path) -> Result<Added, String> {
     }
     let root = pack_root(incoming)?;
     let m = check_pack(&root)?;
-    let folder = slug(&m.name);
+    let folder = player_folder(&m.name);
     let dest = dir.join(&folder);
     let old = dir.join(format!(".old-{folder}"));
     let _ = fs::remove_dir_all(&old);
@@ -457,10 +499,19 @@ fn add_from(src: &Path, dir: &Path, incoming: &Path) -> Result<Added, String> {
     Ok(Added { name: m.name.trim().to_string(), themes: m.themes.len() })
 }
 
+/// The folder of a player's pack named `name`: its slug, kept clear of the `community-` folders of the packs the launcher carries.
+fn player_folder(name: &str) -> String {
+    let folder = slug(name);
+    if folder.starts_with("community-") { slug(&format!("my {name}")) } else { folder }
+}
+
 /// Removes a pack folder (by its folder name). Its pictures stay in the Steam ledger, so Steam art written from it is still ours to replace.
 pub fn remove(folder: &str) -> Result<(), String> {
     if !id_ok(folder) {
         return Err("That is not a theme pack.".into());
+    }
+    if crate::themes_bundled::is_bundled(folder) {
+        return Err("A community theme comes with the launcher and cannot be removed.".into());
     }
     let path = dir().ok_or("The themes folder is not known yet.")?.join(folder);
     if !path.is_dir() {
@@ -486,8 +537,9 @@ static ART: Mutex<Option<(String, u64, Option<Arc<Art>>)>> = Mutex::new(None);
 
 /// The art of theme `key` (`<pack folder>/<id>`), None when the key names nothing usable or the theme has no such pictures.
 pub fn load_art(key: &str) -> Option<Arc<Art>> {
-    let root = dir()?;
-    let version = folder_version(&root.join(key.split_once('/')?.0));
+    let folder = key.split_once('/')?.0;
+    let root = root_of(folder)?;
+    let version = folder_version(&root.join(folder));
     let mut last = ART.lock().ok()?;
     if let Some((k, v, art)) = last.as_ref() {
         if k == key && *v == version {
@@ -618,7 +670,7 @@ mod tests {
         let root = tmp("list");
         pack(&root.join("camp-pack"), GOOD, &good_files());
         pack(&root.join("broken"), r#"{"format":1,"name":"B","themes":[{"id":"x","name":"X","background":"missing.png"}]}"#, &[]);
-        let packs: Vec<PackInfo> = ["camp-pack", "broken"].iter().map(|f| pack_info(&root.join(f), f)).collect();
+        let packs: Vec<PackInfo> = ["camp-pack", "broken"].iter().map(|f| pack_info(&root.join(f), f, false)).collect();
         assert_eq!(packs[0].error, None);
         assert_eq!(packs[0].themes[0].key, "camp-pack/camp");
         assert_eq!(packs[0].themes[0].background.as_deref(), Some("camp-pack/bg.webp"));
@@ -756,6 +808,46 @@ mod tests {
         let m = check_pack(&example).unwrap();
         assert_eq!(slug(&m.name), "example-colours");
         assert_eq!(m.themes.len(), 2);
+    }
+
+    #[test]
+    fn the_community_packs_the_launcher_carries_are_valid_with_an_icon_the_exe_takes() {
+        let root = tmp("community");
+        crate::themes_bundled::put_in_place(&root).unwrap();
+        for p in crate::themes_bundled::PACKS {
+            let info = pack_info(&root.join(p.folder), p.folder, true);
+            assert!(info.error.is_none(), "{}: {:?}", p.folder, info.error);
+            assert!(info.community && !info.themes.is_empty() && info.themes.iter().all(|t| t.background.is_some() && t.logo.is_some()));
+            for t in &info.themes {
+                assert!(key_ok(&t.key), "{}", t.key);
+                // the same art a player's pack gives: an icon (when the pack has one) is a PNG that becomes the exe's .ico
+                let art = load_art_in(&root, &t.key);
+                if let Some(art) = art {
+                    assert!(art.ico.is_some() && art.window_png.is_some(), "{}", t.key);
+                }
+            }
+        }
+        assert!(load_art_in(&root, "community-cute-pastel/pastel").is_some_and(|a| a.ico.is_some()), "Cute Pastel brings its icon");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_player_pack_never_takes_a_community_folder_and_the_list_keeps_them_apart() {
+        assert_eq!(player_folder("Community: Cute Pastel"), "my-community-cute-pastel");
+        assert_eq!(player_folder("Cute Pastel"), "cute-pastel");
+        let root = tmp("apart");
+        let good = good_files();
+        pack(&root.join("camp-pack"), r#"{"format":1,"name":"Camp","themes":[{"id":"camp","name":"Camp"}]}"#, &good);
+        pack(&root.join("community-cute-pastel"), r#"{"format":1,"name":"Fake","themes":[{"id":"pastel","name":"Fake"}]}"#, &good);
+        let mine = list_in(&root);
+        assert_eq!(mine.iter().map(|p| p.folder.as_str()).collect::<Vec<_>>(), ["camp-pack"], "a folder named like a carried pack is not the player's");
+        assert!(mine.iter().all(|p| !p.community));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_community_pack_cannot_be_removed() {
+        assert!(remove("community-cute-pastel").unwrap_err().contains("cannot be removed"));
     }
 
     #[test]

@@ -20,6 +20,10 @@ char *mt_vfmt(const char *fmt, va_list ap);
 int mt_streq(const char *a, const char *b);   /* NULL-safe */
 int mt_ends_with(const char *s, const char *suffix);   /* ASCII case-insensitive */
 void mt_lower(char *s);
+/* Numbers in TOML and settings text always use '.', whatever the C locale says: a host whose UI toolkit sets LC_NUMERIC to
+   a comma locale (pt_BR, de_DE on Linux) made strtod refuse "0.25" and printf write "0,25". */
+double mt_strtod_c(const char *s, char **end);
+char *mt_num_c(const char *fmt, double d);   /* mt_fmt of one double, its decimal point written as '.' */
 
 typedef struct MtBuf { char *p; size_t n, cap; } MtBuf;
 void mt_buf_add(MtBuf *b, const void *p, size_t n);

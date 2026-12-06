@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Installing a mod from the hub's list, after the player's one yes (the page asks): the package is downloaded from the hub's download
-//! server only (mods_catalog.rs `download_ok`; no redirect is followed) or as one of Recompia's exact additions (mods_additions.rs), checked against the size and SHA-256 the list gives (a mismatch
-//! stops the install), written as `<file>.part` in mods/ and renamed (download.rs), and nothing in it runs. Then the yes is recorded for
+//! Installing a mod from the hub's list, after the player's one yes (the page asks): the package is downloaded only as a release file of
+//! the entry's own GitHub repo (mods_catalog.rs `download_ok`; GitHub's redirect to its file host is followed), checked against the size
+//! and SHA-256 the list gives (a mismatch stops the install: the release changed after the hub resolved it), written as `<file>.part` in
+//! mods/ and renamed (download.rs), and nothing in it runs. Then the yes is recorded for
 //! that exact file (the core's `mt_loader_trust_mod`: a later change to it asks again). `put_in_place` is that shared path: the page's Install
 //! then switches the mod on; the update by itself (mods_update.rs) leaves the switch and the order as they were. A newer version replaces the
 //! older file. `install_best` picks between that and a package the launcher carries (mods_carried.rs).
@@ -14,18 +15,23 @@ use crate::mods::{self, ModsView};
 use crate::mods_carried;
 use crate::mods_catalog::{self, Catalog, CatalogStore, Entry};
 
-/// The one install path: downloads the entry's package (the hub's server only, size and SHA-256 checked, never half a file in mods/),
-/// removes an older version's file, and, when `trust` (the player said yes to this mod's code), records the yes for the new file when it
-/// has code. The mod's switch and place are the core's (by id), so they stay as they were. Nothing is switched on here.
+/// The one install path: downloads the entry's package (a release file of its own repo, size and SHA-256 checked, never half a file in
+/// mods/), removes an older version's file, and, when `trust` (the player said yes to this mod's code), records the yes for the new file
+/// when it has code. The mod's switch and place are the core's (by id), so they stay as they were. Nothing is switched on here.
 pub fn put_in_place(game_dir: &Path, entry: &Entry, trust: bool) -> Result<(), String> {
     let dl = entry.download.as_ref().ok_or_else(|| format!("{} is not out yet.", entry.name))?;
-    if !mods_catalog::download_ok(dl) {
-        return Err(format!("{} cannot be installed: its download is not on the mod hub's server.", entry.name));
+    if !mods_catalog::download_ok(entry) {
+        return Err(format!("{} cannot be installed: its download is not a release file of its own repository.", entry.name));
     }
     let dir = mods::ensure_mods_dir(game_dir)?;
     let before = mods::installed(game_dir, &entry.id);
     let pin = Pinned { file: &dl.file, url: &dl.url, size: dl.size, sha256: &dl.sha256 };
-    download::fetch(&mods_catalog::download_agent(dl), &pin, &dir, &AtomicBool::new(false), &mut |_| {})?;
+    let changed = |file: &str, n: u64, got: &str| {
+        eprintln!("mods: {file} from {} is {n} bytes, SHA-256 {got}; the list says {} bytes, {}", entry.repo, dl.size, dl.sha256);
+        format!("{} cannot be installed: the release changed since the mod list was made. Try again later.", entry.name)
+    };
+    eprintln!("mods: downloading {} {} from {}", entry.id, entry.version, dl.url);
+    download::fetch_worded(&mods_catalog::download_agent(entry), &pin, &dir, &AtomicBool::new(false), &mut |_| {}, &changed)?;
     drop_older(game_dir, before, &dl.file)?;
     if trust {
         mods::trust_file(game_dir, &entry.id)?;
@@ -54,7 +60,7 @@ pub fn install_best(game_dir: &Path, hub: Option<&Entry>, id: &str, trust: bool)
 
 /// The hub's entry for `id` that fits this game and can be installed now, from the list `load` gave.
 pub fn hub_entry<'a>(catalog: &'a Catalog, offline: bool, id: &str) -> Option<&'a Entry> {
-    if offline || catalog.preview {
+    if offline {
         return None;
     }
     catalog.mods.iter().find(|e| e.id == id && mods_catalog::fits(e) && e.download.is_some())
@@ -62,13 +68,8 @@ pub fn hub_entry<'a>(catalog: &'a Catalog, offline: bool, id: &str) -> Option<&'
 
 pub fn install(game_dir: &Path, store: &CatalogStore, cache: &Path, id: &str) -> Result<ModsView, String> {
     let (catalog, offline) = mods_catalog::load(store, cache, false)?;
-    if mods_carried::find(id).is_none() {
-        if offline {
-            return Err("Installing needs the mod hub, which cannot be reached now. Check the internet connection and try again.".into());
-        }
-        if catalog.preview {
-            return Err("The mod hub is not open for installs yet.".into());
-        }
+    if mods_carried::find(id).is_none() && offline {
+        return Err("Installing needs the mod hub, which cannot be reached now. Check the internet connection and try again.".into());
     }
     // the page asked the install question (code runs with the player's rights) before this call
     install_best(game_dir, hub_entry(&catalog, offline, id), id, true)?;

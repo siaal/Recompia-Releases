@@ -30,6 +30,7 @@
 #include "vk_work_track.h"   // the replay's record of GPU work since its last full barrier
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <vulkan/vulkan_beta.h>   // VK_KHR_portability_subset's structs (MoltenVK), for the log line only
 #endif
 
 #include <vk_mem_alloc.h>
@@ -66,6 +67,43 @@ constexpr const char* kTag = "gfx";
 constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
 
 using text::lower;
+
+// What a portability driver (MoltenVK) cannot do. Using one of these anyway is undefined, not an error, and is the lead for
+// materials that only flash on a Mac (glass, a hammer's sheen: Discord report, M4): the next macOS log names them.
+void log_portability_subset(VkPhysicalDevice pd) {
+#if defined(__APPLE__)
+    // the sTypes are in vulkan_core.h only behind VK_ENABLE_BETA_EXTENSIONS: the registry's values, spelled out
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR f = {static_cast<VkStructureType>(1000163000)};
+    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f};
+    vkGetPhysicalDeviceFeatures2(pd, &f2);
+    VkPhysicalDevicePortabilitySubsetPropertiesKHR p = {static_cast<VkStructureType>(1000163001)};
+    VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p};
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    std::string missing;
+    const auto need = [&missing](VkBool32 have, const char* name) {
+        if (!have) missing += missing.empty() ? name : std::string(", ") + name;
+    };
+    need(f.constantAlphaColorBlendFactors, "constantAlphaColorBlendFactors");
+    need(f.events, "events");
+    need(f.imageViewFormatReinterpretation, "imageViewFormatReinterpretation");
+    need(f.imageViewFormatSwizzle, "imageViewFormatSwizzle");
+    need(f.imageView2DOn3DImage, "imageView2DOn3DImage");
+    need(f.multisampleArrayImage, "multisampleArrayImage");
+    need(f.mutableComparisonSamplers, "mutableComparisonSamplers");
+    need(f.pointPolygons, "pointPolygons");
+    need(f.samplerMipLodBias, "samplerMipLodBias");
+    need(f.separateStencilMaskRef, "separateStencilMaskRef");
+    need(f.shaderSampleRateInterpolationFunctions, "shaderSampleRateInterpolationFunctions");
+    need(f.tessellationIsolines, "tessellationIsolines");
+    need(f.tessellationPointMode, "tessellationPointMode");
+    need(f.triangleFans, "triangleFans");
+    need(f.vertexAttributeAccessBeyondStride, "vertexAttributeAccessBeyondStride");
+    NXLOG_I(kTag, "portability subset: missing %s; vertex binding stride alignment %u", missing.empty() ? "nothing" : missing.c_str(),
+            p.minVertexInputBindingStrideAlignment);
+#else
+    (void)pd;
+#endif
+}
 
 const char* type_name(int t) {
     static const char* const names[] = {"other", "integrated", "discrete", "virtual", "cpu"};
@@ -687,7 +725,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // vulkan_beta.h, behind VK_ENABLE_BETA_EXTENSIONS, and enabling the extension needs none of its structs.
     static constexpr const char* kPortabilitySubset = "VK_KHR_portability_subset";
     const bool x_portability_subset = has_dext(kPortabilitySubset);
-    if (x_portability_subset) dev_exts.push_back(kPortabilitySubset);
+    if (x_portability_subset) {
+        dev_exts.push_back(kPortabilitySubset);
+        log_portability_subset(physical_);
+    }
     features_.external_memory_host = has_dext(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (features_.external_memory_host) dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     // Android drivers: guest memory backed by AHardwareBuffers can be imported ([nvn] pool_ahb). Also where the driver offers host-memory

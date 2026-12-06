@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "name": "High Voltage (Miku x Pokemon)",
+  "themes": [
+    {
+      "id": "miku",
+      "name": "High Voltage (Miku x Pokemon)",
+      "background": "bg.webp",
+      "background_position": "50% 56%",
+      "colors": {
+        "base": "#06221f",
+        "accent": "#47e8e2",
+        "color-bg": "#08201f",
+        "color-menu": "#12332f",
+        "color-solid": "#10302c",
+        "color-solid-raised": "#1a423d",
+        "glass-tint": "rgba(6, 30, 28, 0.5)",
+        "glass-tint-strong": "rgba(6, 30, 28, 0.68)",
+        "rail-bg": "rgba(6, 8, 22, 0.78)"
+      },
+      "logo": "logo.webp"
+    }
+  ]
+}

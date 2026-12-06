@@ -5,12 +5,9 @@
 # launcher from there, as on Windows and Linux, and the note in the zip walks them through the one-time Open Anyway macOS asks
 # for. The package ships no game code: Set up lifts and compiles pkp from the player's own dump.
 #
-# Two zips of the same tree (release_names.rs in the launcher), in <play folder>:
+# One zip (release_names.rs in the launcher), in <play folder>:
 #   Recompia-<v>-macos-aarch64.zip     Recompia-<v>/ with Recompia and the starter under the old name, PokopiaLauncher
-#                                      (launcher/stub/old-name.sh)
-#   PokopiaRecomp-<v>-macos-arm64.zip  the old-name copy: PokopiaRecomp-<v>/ with the full binary as PokopiaLauncher and no
-#                                      starter, the only one a launcher from before the rename can match and install. It ships for
-#                                      three releases after the rename.
+#                                      (launcher/stub/old-name.sh), so shortcuts of an install from before the rename keep working
 #
 #   launcher/scripts/make-mac.sh <play folder with Recompia> <payload dir> [version]
 #
@@ -22,7 +19,6 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 # the release version: the launcher's manifest, unless the caller names one (the release workflow passes the tag's)
 version=${3:-$(sed -nE 's/^[[:space:]]*"version": "([^"]+)".*/\1/p' "$repo/launcher/src-tauri/tauri.conf.json" | head -1)}
 name="Recompia-$version"
-old_name="PokopiaRecomp-$version"
 
 [ -x "$here/Recompia" ] || { echo "no launcher binary at $here/Recompia (npm run tauri build -- --no-bundle)" >&2; exit 1; }
 [ -d "$payload/tools/build" ] || { echo "no payload at $payload (launcher/scripts/make-payload.sh)" >&2; exit 1; }
@@ -86,19 +82,5 @@ cmp -s "$repo/launcher/stub/old-name.sh" "$root/PokopiaLauncher" || { echo "Poko
 zip="$here/$name-macos-aarch64.zip"
 rm -f "$zip"
 ditto -c -k --sequesterRsrc --keepParent "$root" "$zip"
-echo "built $zip"
-
-# the old-name copy: the same tree under the old folder, the full binary under the old name, no starter
-old_root="$stage/$old_name"
-mv "$root" "$old_root"
-rm -f "$old_root/Recompia"
-cp "$here/Recompia" "$old_root/PokopiaLauncher"
-xattr -c "$old_root/PokopiaLauncher" 2>/dev/null || true
-note "$old_root" PokopiaLauncher "$old_name"
-python3 "$repo/launcher/scripts/old-name-manifest.py" "$repo/game-build/release_b/recomplauncher.json" "$old_root/recomplauncher.json"
-cmp -s "$here/Recompia" "$old_root/PokopiaLauncher" || { echo "the old-name copy's PokopiaLauncher is not the launcher just built" >&2; exit 1; }
-zip="$here/$old_name-macos-arm64.zip"
-rm -f "$zip"
-ditto -c -k --sequesterRsrc --keepParent "$old_root" "$zip"
 rm -rf "$stage"
 echo "built $zip"

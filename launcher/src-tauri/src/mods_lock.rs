@@ -307,7 +307,7 @@ mod tests {
     }
 
     fn parse_empty() -> Result<Catalog, String> {
-        crate::mods_catalog::parse(br#"{"schema": 1, "preview": false, "mods": []}"#)
+        crate::mods_catalog::parse(br#"{"schema": 2, "mods": []}"#)
     }
 
     #[test]

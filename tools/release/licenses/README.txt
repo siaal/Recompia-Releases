@@ -42,8 +42,10 @@ Source code of GPL and LGPL components
     request at legal.recompia@gmail.com for three years, as that file states.
   Recompia: the release tag in https://github.com/Dittobyte/Recompia, which holds every file this package is built from, including the
     launcher, the runtime, the lifter and the scripts that make this package.
-  PokoHex: the release page of this version carries PokoHex-source-<commit>.tar.gz. It is the PokoHex source at the commit the Save
+  The two source archives below are on the Sources release page, https://github.com/Dittobyte/Recompia/releases/tag/sources (this
+    version's release notes name the exact files).
+  PokoHex: PokoHex-source-<commit>.tar.gz. It is the PokoHex source at the commit the Save
     Editor is built from, with launcher.patch (the changes Recompia makes to it) and build-pokohex.sh, the script that applies them
     and builds the editor and pokohex-extract.
-  libusb: the release page of this version carries libusb-1.0.30.tar.bz2, the source of the libusb 1.0.30 release this package's
+  libusb: libusb-1.0.30.tar.bz2, the source of the libusb 1.0.30 release this package's
     libusb-1.0.dll is built from. The DLL is loaded by name at run time, so any compatible build of libusb-1.0.dll can replace it.

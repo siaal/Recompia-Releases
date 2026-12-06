@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "name": "Cute Pastel",
+  "themes": [
+    {
+      "id": "pastel",
+      "name": "Cute Pastel",
+      "background": "bg.webp",
+      "background_position": "50% 56%",
+      "colors": {
+        "base": "#35081a",
+        "accent": "#fcb3ca",
+        "color-bg": "#3f1626",
+        "color-menu": "#12332f",
+        "color-solid": "#33111d",
+        "color-solid-raised": "#421926",
+        "glass-tint": "rgba(31, 6, 15, 0.5)",
+        "glass-tint-strong": "rgba(31, 6, 15, 0.68)",
+        "rail-bg": "rgba(23, 6, 10, 0.78)"
+      },
+      "logo": "logo.webp",
+      "icon": "icon.png"
+    }
+  ]
+}

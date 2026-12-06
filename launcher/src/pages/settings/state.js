@@ -14,17 +14,20 @@ let lastSection = 'display';   // coming back to Settings lands where the player
 
 export const rememberSection = (id) => { lastSection = id; };
 
-/** The section to open: the one asked for when the game shows it, else the first the game has (a section remembered from another game,
- *  or one a game hides, cannot be drawn). */
-function openingSection(game, wanted) {
-  const ids = sectionsIn(game).map((s) => s.id);
+/** The section to open: the one asked for when it is drawn here, else the first (a section remembered from another game, or one a game
+ *  hides, cannot be drawn). */
+function openingSection(sections, wanted) {
+  const ids = sections.map((s) => s.id);
   return ids.includes(wanted) ? wanted : ids[0];
 }
 
-export function createState({ dump, cfg, dlss, overview, promptIcons }, ctx) {
+/** sections: what this state draws; Settings' own (sectionsIn the game) when absent, a section of its own for a panel (panel.js). */
+export function createState({ dump, cfg, dlss, overview, promptIcons, sections }, ctx) {
   const game = gameOf(ctx.game?.id).id;
+  const shown = sections ?? sectionsIn(game);
   return {
     game,                 // games.js id: which sections, groups and rows are shown
+    sections: shown,      // the sections sectionHtml draws from (st.section is one of them)
     src: makeSource(dump, cfg),
     dlss,
     overview,
@@ -38,7 +41,7 @@ export function createState({ dump, cfg, dlss, overview, promptIcons }, ctx) {
     steamBusy: false,
     themeBusy: false,     // a theme pack is being added or removed (themes.js actions)
     steam: null,          // steam.rs Status: Steam found and running, and whether the game and the launcher shortcuts are in it
-    section: openingSection(game, store.state.dlss ? 'graphics' : ctx.section || lastSection),
+    section: openingSection(shown, store.state.dlss ? 'graphics' : ctx.section || lastSection),
     customOpen: new Set(),   // choice rows showing their number field although the value is a preset
     unsaved: [],             // edits in the queue, not on disk yet
     importing: false,
@@ -73,7 +76,7 @@ export function env(st) {
     backupLine: backupText(st.backups),
     steam: st.steam,
     steamBusy: st.steamBusy,
-    themePacks: getPacks(),
+    themePacks: getPacks().filter((p) => !p.community),   // the player's own: the community packs come with the launcher
     themeBusy: st.themeBusy,
     backupDetail: backupDetail(st.backups),
     importing: st.importing,

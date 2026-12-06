@@ -399,7 +399,7 @@ native stack; `[diag] ftrace` timings are sane.
 > object signed, and the shader harness is a self-contained .NET publish whose assemblies are PE files `codesign` cannot sign,
 > so every signature attempt failed and left the zip unsigned anyway.
 >
-> In-place updates: the zip is the whole macOS artifact, and `update.rs` takes `Recompia-<version>/` (or an older release's `PokopiaRecomp-<version>/`) as the install root
+> In-place updates: the zip is the whole macOS artifact, and `update.rs` takes `Recompia-<version>/` as the install root
 > (`find_package`, `exe_dir()`) — the launcher and `tools/` are replaced in place, as on Windows and Linux. The runtime dylib
 > is in the package twice (beside the launcher, and in `tools/build/sdk`, where Set up copies it from into the game folder);
 > after the swap `update.rs` brings the copies already on disk along with the one the update replaced. Nothing is signed, so

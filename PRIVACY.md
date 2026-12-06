@@ -28,7 +28,8 @@ Questions about privacy: legal.recompia@gmail.com
 | Link Play, internet | The public relay (the Recompia maintainers) | Only after you pick Internet on the Link Play page and host or visit | Pick Same network or Off on the Link Play page |
 | Public IP lookup | ipify, icanhazip | Only for an internet host with an own relay or address | Do not use that option |
 | Online presence | Nobody at present: paused, nothing is sent | Off by default; asked once | Home chip, Settings > Game, or the game's Online tab |
-| Mod list and mod downloads | The mod hub (a third party) | When you open the Mods or Achievements page, or the launcher installs Community Achievements | Do not open those pages (see below for the one automatic install) |
+| Mod list and mod downloads | GitHub (the community mod hub's repository); the project's own mods from the old mod hub's server (a third party) | When you open the Mods or Achievements page, or the launcher installs Community Achievements | Do not open those pages (see below for the one automatic install) |
+| Mod ratings | GitHub (the community mod hub's repository) | Only when you press a thumb; the counts with the mod list | Do not press a thumb |
 | Community Achievements | The Community Achievements service (a third party) | On by default once the mod is installed | Unlock sharing on the Mods page, then switch it off |
 | DLSS download | NVIDIA's GitHub repository | Only when you press the download button (Windows) | Do not press it |
 | Linux and macOS tools | GitHub, PyPI, ziglang.org | During Set up on Linux and macOS, if the tools are missing | Not optional on those systems |
@@ -129,18 +130,37 @@ describes presence as it was and as it will be when it returns.
   repository; ask at the contact address above, giving your online ID if you want something removed.
 - Turn it off: Home chip, Settings > Game, or the game's Online tab. Reset my online ID makes a new ID that is not tied to the old one.
 
-## Mod list and mod downloads (the mod hub)
+## Mod list and mod downloads (the community mod hub)
 
-- What it is for: the Browse tab of the Mods page, mod updates and the Achievements page.
-- Who runs it: the mod hub is a third-party service (`pokopia-native.vercel.app`, downloads from `downloads.pokopia-native.workers.dev`),
-  not the Recompia maintainers. The launcher also lists a few mods the maintainers added, which download from their authors' GitHub
-  release pages (`github.com`, from the file `hub-additions.json` in the launcher).
-- When: the launcher asks the hub for its mod list when you open the Mods or Achievements page, when the launcher has to install
-  Community Achievements, and, only if you switched on automatic mod updates (off by default), once per launcher start. A mod is
-  downloaded only when you install or update it.
-- What is sent: an ordinary HTTPS request with the launcher name and version. No identifier from you. The hub sees your IP address.
+- What it is for: the Browse tab of the Mods page, mod updates and the Achievements page's pictures.
+- Who runs it: the community mod hub is the Modtopia repository on GitHub (`Dittobyte/modtopia`; its site is
+  `dittobyte.github.io/modtopia`). Mods are listed there by their authors without review. The list is read from
+  `raw.githubusercontent.com`. A mod downloads from its author's own GitHub release (`github.com`, which hands the file over from
+  GitHub's file host, `*.githubusercontent.com`). All of these are GitHub (Microsoft). For now the project's own mods still download
+  from the old mod hub's server, `downloads.pokopia-native.workers.dev` (a third party on Cloudflare, not run by the Recompia
+  maintainers); the list marks which ones.
+- When: the launcher reads the mod list when you open the Mods or Achievements page, when the launcher has to install Community
+  Achievements, and, only if you switched on automatic mod updates (off by default), once per launcher start. A mod is downloaded only
+  when you install or update it.
+- What is sent: an ordinary HTTPS request with the launcher name and version. No identifier from you. GitHub, or the old server for
+  the mods it serves, sees your IP address.
 - Kept: the launcher keeps the last list and the pictures on your PC so the pages work offline.
 - Turn it off: do not open those pages. Automatic mod updates are off unless you switch them on in the launcher's settings.
+
+## Mod ratings
+
+- What it is for: the thumbs up and down on the Browse tab of the Mods page.
+- Who runs it: the community mod hub's repository on GitHub (`Dittobyte/modtopia`). The counts are read from
+  `raw.githubusercontent.com`, at the same times as the mod list.
+- When: a rating is sent only when you press a thumb.
+- What is sent: a new issue on the hub's repository through `api.github.com`, opened with the launcher's own token (not your GitHub
+  account, which you do not need). The issue holds a random ID made on your PC once (a UUID, kept in the file `machine-id` in the
+  launcher's settings folder and used for nothing else; it is not tied to your name, an account, your save or your hardware), the mod's
+  key, your vote (up, down, or taken back) and the launcher version. GitHub sees your IP address.
+- Public: the issue, with those four values, is public on GitHub, as are the counts. The hub keeps one vote per random ID and mod.
+- Kept: the launcher keeps your own votes in its settings file (for the buttons) and the last counts on your PC.
+- Turn it off: do not press a thumb. Deleting the `machine-id` file makes a new random ID the next time you rate; the old one is no
+  longer used. A launcher built without the token (built by yourself, for one) has no ratings.
 
 ## Community Achievements
 
@@ -160,8 +180,8 @@ the project, so it is described here in full.
   keeps no IP address and no name; Cloudflare's rate limiter counts requests per address for a minute and stores nothing. The code
   has no expiry for these records. They are not linked to you: deleting the mod's `player.id` file makes a new random ID on the next
   report, and the old one is no longer used.
-- The launcher also fetches the public counts (`GET /api/stats`) and the achievement pictures from the hub to fill the Achievements
-  page. That request sends nothing of yours.
+- The launcher also fetches the public counts (`GET /api/stats`) from that service, and the achievement pictures from the community mod
+  hub's repository (`raw.githubusercontent.com`), to fill the Achievements page. Those requests send nothing of yours.
 - Turn it off: the launcher keeps the mod and its sharing locked on until you unlock them. On the Mods page (or the Achievements
   page) press Unlock sharing, confirm, then switch Share my achievements off in the mod's settings. Your achievements are then
   still recorded on your PC, and no longer counted. Unlock the mod itself to switch it off or remove it. The in-game Mods tab shows the

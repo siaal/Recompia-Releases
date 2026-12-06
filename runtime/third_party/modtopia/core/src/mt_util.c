@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <locale.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -77,6 +78,39 @@ void mt_buf_fmt(MtBuf *b, const char *fmt, ...) {
     va_end(ap);
     mt_buf_str(b, s);
     free(s);
+}
+static const char *locale_point(void) {
+    const char *dp = localeconv()->decimal_point;
+    return dp && *dp ? dp : ".";
+}
+double mt_strtod_c(const char *s, char **end) {
+    const char *dp = locale_point();
+    if (!strcmp(dp, ".")) return strtod(s, end);
+    /* the same text with '.' as the locale's point; `end` maps back by the bytes each '.' grew */
+    size_t dpn = strlen(dp), n = strlen(s);
+    char *t = mt_alloc(n * dpn + 1), *q = t;
+    for (const char *c = s; *c; ++c) {
+        if (*c == '.') { memcpy(q, dp, dpn); q += dpn; } else *q++ = *c;
+    }
+    *q = 0;
+    char *te;
+    double v = strtod(t, &te);
+    if (end) {
+        const char *c = s;
+        for (const char *r = t; r < te && *c; ++c) r += *c == '.' ? dpn : 1;
+        *end = (char *)c;
+    }
+    free(t);
+    return v;
+}
+char *mt_num_c(const char *fmt, double d) {
+    char *s = mt_fmt(fmt, d);
+    const char *dp = locale_point();
+    if (!strcmp(dp, ".")) return s;
+    size_t dpn = strlen(dp);
+    char *p = strstr(s, dp);
+    if (p) { *p = '.'; memmove(p + 1, p + dpn, strlen(p + dpn) + 1); }
+    return s;
 }
 char *mt_buf_take(MtBuf *b) {
     char *r = b->p ? b->p : mt_strdup("");

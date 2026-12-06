@@ -255,7 +255,13 @@ def native_cpu(flags):
     if not cpus:
         raise Fail('Tune for this CPU: the compiler could not name this processor.')
     features = re.findall(r'"-target-feature" "([^"]+)"', text)
-    return '%s:%s' % (cpus[-1], hashlib.sha256(' '.join(sorted(features)).encode()).hexdigest()[:12])
+    return '%s:%s' % (cpus[-1], hashlib.sha256(' '.join(sorted(features)).encode()).hexdigest()[:12]), set(features)
+
+
+# The bundled clang 22.1.8 crashes in the x86 back end on sdk/c_015.cpp (and -O1 too; not -O0) when these four features come
+# together: Intel AVX-512 client parts such as Rocket Lake, Ice Lake and Tiger Lake under Tune for this CPU (#1097, reproduced
+# with the player's own -cc1 line). Without IFMA it compiles; the lifted code has no use for vpmadd52.
+IFMA_CRASH_FEATURES = {'+avx512ifma', '+avx512vl', '+prefer-256-bit', '+slow-pmullq'}
 
 
 def profile_tools(profdata=None):
@@ -289,9 +295,12 @@ def use_options(tune_cpu=False, optimize=False, profile=None, order=None, genera
     link = []
     elf = TARGET or LINUX
     if tune_cpu:
-        cpu = native_cpu(flags)
+        cpu, features = native_cpu(flags)
         flags = [f for f in flags if not f.startswith(('-march=', '-mcpu='))] + ['-mcpu=native']
         STAMP_FORM['-mcpu=native'] = '-mcpu=native:' + cpu
+        if IFMA_CRASH_FEATURES <= features:
+            flags.append('-mno-avx512ifma')
+            print('Tune for this CPU: AVX-512 IFMA left out on this processor (%s): the compiler crashes with it (#1097)' % cpu.split(':')[0], flush=True)
     if generate:
         flags += ['-fprofile-generate=' + os.path.dirname(generate), '-mllvm', '-do-counter-promotion=false']
         STAMP_FORM['-fprofile-generate=' + os.path.dirname(generate)] = '-fprofile-generate'

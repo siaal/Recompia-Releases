@@ -1,29 +1,25 @@
-// The Achievements page, the pure part: the hub's list grouped as the hub orders it, the percentages and the rarest ones, what the
+// The Achievements page, the pure part: the mod's list grouped as the mod orders it, the percentages and the rarest ones, what the
 // player has earned, and what the Community Achievements mod's state means for the page. No DOM and no Tauri, so
 // `node scripts/test-achievements-model.mjs` runs it. The page is pages/achievements.js; the list comes from Rust (achievements.rs
 // AchievementsView), the mod's state from the Mods page's list (mods.rs ModsView).
 import { t } from './i18n.js';
 import { lockAction } from './mods-model.js';
 
-/** The title of a group of the hub's list (its `cat`). The hub names no titles, so these are ours; an unknown group shows its id. */
+/** The title of a group of the mod's list (its `cat`). The list names no titles, so these are ours; an unknown group shows its id. */
 export function categoryTitle(cat) {
   switch (cat) {
-    case 'pokedex': return t('Creature list');
-    case 'habitats': return t('Habitats');
-    case 'items': return t('Items');
-    case 'recipes': return t('Recipes');
-    case 'emotes': return t('Emotes');
-    case 'town': return t('Towns');
-    case 'streak': return t('Days in a row');
-    case 'dishes': return t('Dishes');
-    case 'relics': return t('Relics');
-    case 'photos': return t('Photos');
-    case 'buildings': return t('Buildings');
+    case 'story': return t('Story');
+    case 'explore': return t('Exploration');
+    case 'collect': return t('Collection');
+    case 'build': return t('Building');
+    case 'social': return t('Social');
+    case 'farm': return t('Farming');
+    case 'hidden': return t('Hidden');
     default: return cat ? cat.charAt(0).toUpperCase() + cat.slice(1) : t('Other');
   }
 }
 
-/** The list as groups, in the order each group first appears in the hub's list: [{ cat, title, items }]. */
+/** The list as groups, in the order each group first appears in the mod's list: [{ cat, title, items }]. */
 export function groupList(list) {
   const groups = [];
   for (const item of list) {
@@ -115,12 +111,12 @@ export function modActions(state) {
   return [...out, ...(mod ? [mod] : []), ...(sharing ? [`${sharing}-sharing`] : [])];
 }
 
-/** The achievement pictures' licence (the hub ships it beside them), shown in the launcher. */
-export const PICTURES_LICENCE = `Microsoft Fluent Emoji (https://github.com/microsoft/fluentui-emoji)
+/** The achievement pictures' licence (the Modtopia repository ships it beside them), shown in the launcher. */
+export const PICTURES_LICENCE = `Community Achievements pictures (https://github.com/Dittobyte/modtopia)
 
 MIT License
 
-Copyright (c) Microsoft Corporation.
+Copyright (c) 2026 The Modtopia contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

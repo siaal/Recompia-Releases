@@ -1,43 +1,69 @@
 // What the launcher offers, in two levels. A product is one thing a player installs: Recompia (pkp.exe and its shader cache, set up by this
-// launcher) or Zonith (totk.exe, built by Zonith's own setup, which the launcher downloads and drives: src-tauri/src/zonith*.rs). A game is
+// launcher), Zonith (totk.exe, built by Zonith's own setup, which the launcher downloads and drives: src-tauri/src/zonith*.rs) or Crest (its
+// release package, which the launcher downloads, sets up and starts through Crest's own launcher: src-tauri/src/crest*.rs). A game is
 // one entry on the rail: a product's way to play, with its own Home, pages and Play button. Recompia has two: Recompia (solo) and
 // Recompia: Co-op, which is the same install played together on a co-op save of its own, so it sits under Recompia on the rail and has a
-// hero of its own on Recompia's Home. Zonith has one.
+// hero of its own on Recompia's Home. Zonith and Crest have one each.
 //
-// Game row: { id, product, name, tab, icon, home, pages, mods, install }
+// Product row: { id, name, games, signin }
+//   signin   its online account (Cloud Islands, cloud-signin.js) is asked for on the first of its Homes a launcher start shows
+//
+// Game row: { id, product, name, tab, icon, home, pages, mods, install, look, settings, feature }
 //   product  the PRODUCTS id it belongs to (which install, readiness and update it uses)
 //   name     the full name, for screen readers and messages ('Recompia' and 'Zonith' are names and stay in English)
 //   tab      the short word on its rail entry
 //   icon     the rail entry's icon (ui.js icon name), shown when the product has no mark of its own for that game
 //   home     the page the game opens on (and the pad's B goes back to)
-//   pages    the page ids of main.js PAGES it offers, in no particular order (the top bar keeps PAGES' order)
+//   pages    the page ids of main.js PAGES it offers besides the launcher's own, in no particular order (the top bar keeps PAGES' order)
 //   mods     whose mod set the Mods page edits: 'profiles' (the global defaults or a singleplayer profile), 'coop' (one co-op group) or
 //            null (the game has no Mods page)
 //   install  the game that looks after its product's install (Set up, Update, Repair, Builds); another game of the product leads there
+//   look     null: the player's colours (theme.css's own looks and theme packs, themes.js), with the Colours button and the theme picker;
+//            else the game's own fixed look, theme.css `:root[data-theme="<look>"]` (its art and colours), and no colour choice at all
+//   settings the game has game settings in the launcher (settings-schema.js sections, groups and rows not marked `launcher`)
+//   feature  { title, text }: a card on the Home of its product's install game that leads to it (Co-op on Recompia's Home); absent: none
 //
-// Settings sections, groups and rows (settings-schema.js) may name `games: [...]`; one without it is shown in every game that has a
-// Settings page (shownIn). Zonith has none: its game settings live in its own in-game menu and totk.ini.
+// The launcher's own pages (LAUNCHER_PAGES) are offered in every game: Settings always holds the launcher-wide sections (language, the
+// launcher's options and updates, About), and the shown game's own sections when it has game settings. A section, group or row
+// may also name `games: [...]` to be shown in those games only (shownIn). Zonith has no game settings: they live in its own in-game
+// menu and totk.ini.
+//
+// LOOKS: what the launcher knows of each fixed look besides its CSS: its name and the credit of its art (Settings > About). A look
+// that no game uses yet is kept ready here and in theme.css.
 // Pure: no DOM and no Tauri, so node scripts/test-games.mjs runs it.
 import { t } from './i18n.js';
 
 export const PRODUCTS = [
-  { id: 'recompia', name: 'Recompia', games: ['recompia', 'coop'] },
-  { id: 'zonith', name: 'Zonith', games: ['zonith'] },
+  { id: 'recompia', name: 'Recompia', games: ['recompia', 'coop'], signin: true },
+  { id: 'zonith', name: 'Zonith', games: ['zonith'], signin: false },
+  // the release fork has no Crest (FORK.md): its releases are neither immutable nor attested; crest.rs SUPPORTED is false too
 ];
+
+/** Pages every game offers: the launcher's own. */
+export const LAUNCHER_PAGES = ['settings'];
+
+export const LOOKS = {
+  zonith: { name: 'Zonith', credit: t('Hero art: SteamGridDB community') },
+  crest: { name: 'Crest', credit: t('Hero art: SteamGridDB community') },
+};
 
 export const GAMES = [
   {
     id: 'recompia', product: 'recompia', name: 'Recompia', tab: t('Solo'), icon: 'user', home: 'home', mods: 'profiles', install: true,
-    pages: ['home', 'linkplay', 'mods', 'achievements', 'saveedit', 'news', 'settings', 'setup'],
+    look: null, settings: true,
+    pages: ['home', 'linkplay', 'mods', 'achievements', 'saveedit', 'news', 'setup'],
   },
   {
     // co-op saves are played only from here (coop_save.rs refuses one as the singleplayer save); the install itself is Recompia's
     id: 'coop', product: 'recompia', name: t('Recompia: Co-op'), tab: t('Co-op'), icon: 'users', home: 'coop', mods: 'coop', install: false,
-    pages: ['coop', 'mods', 'news', 'settings'],
+    look: null, settings: true,
+    feature: { title: t('Play the story together'), text: t('Up to 4 players, on their own PCs or together on one') },
+    pages: ['coop', 'mods', 'news'],
   },
   {
     // downloaded, built and started through Zonith's own setup (zonith.rs); nothing of Recompia's install, mods or saves applies
     id: 'zonith', product: 'zonith', name: 'Zonith', tab: 'Zonith', icon: 'gamepad-2', home: 'zonith', mods: null, install: true,
+    look: 'zonith', settings: false,
     pages: ['zonith', 'zonith-news'],
   },
 ];
@@ -53,11 +79,24 @@ export const productOf = (game) => PRODUCTS.find((p) => p.id === (typeof game ==
 /** The games of a product, in rail order. */
 export const gamesOf = (product) => GAMES.filter((g) => g.product === (typeof product === 'string' ? product : product.id));
 
-/** The game offers page `page`. */
-export const hasPage = (game, page) => game.pages.includes(page);
+/** The game of `game`'s product that looks after its install (Set up, Update): the one to go to for them. */
+export const installGameOf = (game) => gamesOf(game.product).find((g) => g.install);
+
+/** The game's product is set up on this launcher's Set up page (Recompia): its first run, its start questions and its update's
+ *  finishing are the launcher's to ask. Another product (Zonith) has a setup of its own. */
+export const setsUp = (game) => gamesOf(game.product).some((g) => g.pages.includes('setup'));
+
+/** The game offers page `page`: one of its own, or one of the launcher's. */
+export const hasPage = (game, page) => game.pages.includes(page) || LAUNCHER_PAGES.includes(page);
+
+/** The player's colour themes apply in the game (it has no fixed look of its own). */
+export const themed = (game) => !game.look;
+
+/** The ids of the games `pred` holds for, in rail order (settings-schema.js names its `games` lists with it). */
+export const gameIds = (pred) => GAMES.filter(pred).map((g) => g.id);
 
 /** The game a page is shown in: `game` itself when it has the page, else the first game of the same product that does, else any game
- *  that does (null: none). Settings from Zonith opens Recompia's, which also holds the launcher's own options. */
+ *  that does (null: none). Settings is every game's own: it never moves to another game. */
 export const gameForPage = (game, page) => {
   if (hasPage(game, page)) return game;
   return GAMES.find((g) => g.product === game.product && hasPage(g, page)) ?? GAMES.find((g) => hasPage(g, page)) ?? null;
@@ -69,5 +108,9 @@ export const stepGame = (id, step) => {
   return GAMES[((i < 0 ? 0 : i) + step + GAMES.length) % GAMES.length];
 };
 
-/** A settings section, group or row is shown in game `id`: it names no games, or names this one. */
-export const shownIn = (item, id) => !item.games || item.games.includes(id);
+/** A settings section, group or row is shown in game `game` (a row or an id): it names no games or names this one, and it is
+ *  launcher-wide (`launcher`, itself or `inLauncher` from the section or group around it) or the game has game settings. */
+export const shownIn = (item, game, inLauncher = false) => {
+  const g = typeof game === 'string' ? gameOf(game) : game;
+  return (!item.games || item.games.includes(g.id)) && (inLauncher || !!item.launcher || g.settings);
+};

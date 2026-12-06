@@ -151,7 +151,9 @@ static int config_save(MtLoader *L, Mod *m) {
         case MT_SET_BOOL: mt_buf_str(&b, m->cfg[i].num ? "true" : "false"); break;
         case MT_SET_NUMBER: {
             double d = m->cfg[i].num;
-            if (d == floor(d) && fabs(d) < 1e15) mt_buf_fmt(&b, "%.1f", d); else mt_buf_fmt(&b, "%.17g", d);
+            char *t = mt_num_c(d == floor(d) && fabs(d) < 1e15 ? "%.1f" : "%.17g", d);
+            mt_buf_str(&b, t);
+            free(t);
             break;
         }
         case MT_SET_CHOICE: mt_toml_quote(&b, s->choices.v[(int)m->cfg[i].num]); break;
@@ -178,7 +180,7 @@ int mt_setting_get_text(MtLoader *L, int mod, int i, char *out, size_t n) {
     if (!m) return MT_ERR_UNKNOWN;
     switch (m->m.settings[i].info.type) {
     case MT_SET_BOOL: snprintf(out, n, "%s", m->cfg[i].num ? "On" : "Off"); break;
-    case MT_SET_NUMBER: snprintf(out, n, "%g", m->cfg[i].num); break;
+    case MT_SET_NUMBER: { char *t = mt_num_c("%g", m->cfg[i].num); snprintf(out, n, "%s", t); free(t); break; }
     case MT_SET_CHOICE: snprintf(out, n, "%s", m->m.settings[i].choices.v[(int)m->cfg[i].num]); break;
     default: snprintf(out, n, "%s", m->cfg[i].text);
     }

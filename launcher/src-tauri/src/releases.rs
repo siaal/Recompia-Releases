@@ -214,11 +214,12 @@ impl Channel {
     }
 }
 
-/// The API's answer without drafts and anything that does not link to github.com. Prereleases (betas and alphas alike) are kept here:
-/// `for_channel` decides.
+/// The API's answer without drafts, anything that does not link to github.com and releases whose tag is not a version (the permanent
+/// `sources` release that holds the GPL and LGPL source archives). Prereleases (betas and alphas alike) are kept here: `for_channel`
+/// decides.
 pub fn parse_releases(body: &[u8]) -> Result<Vec<GhRelease>, String> {
     let all: Vec<GhRelease> = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    Ok(all.into_iter().filter(|r| !r.draft && !r.tag_name.is_empty() && github(&r.html_url)).collect())
+    Ok(all.into_iter().filter(|r| !r.draft && Version::parse(&r.tag_name).is_some() && github(&r.html_url)).collect())
 }
 
 /// The releases a channel sees (What's New, the update). Stable drops prereleases, so for a Stable player nothing differs from before
@@ -236,11 +237,10 @@ pub fn pickable(list: Vec<GhRelease>, channel: Channel) -> Vec<GhRelease> {
     list.into_iter().filter(|r| r.prerelease == experimental).collect()
 }
 
-/// This platform's package of a release: the new scheme's when the release has one (release_names.rs), else the first that ends in
-/// the old suffix, prefix ignored, which is what every launcher before the rename takes.
-fn asset_for<'a>(r: &'a GhRelease, suffix: Suffixes) -> Option<&'a Asset> {
-    let fits = |a: &&Asset| !a.name.contains(['/', '\\']) && github(&a.browser_download_url);
-    r.assets.iter().filter(fits).find(|a| suffix.is_new(&a.name)).or_else(|| r.assets.iter().filter(fits).find(|a| suffix.is_old(&a.name)))
+/// This platform's package of a release: `Recompia-<v><suffix>` (release_names.rs). A release from before the rename carries only
+/// old-name archives and cannot be installed from here.
+fn asset_for(r: &GhRelease, suffix: Suffixes) -> Option<&Asset> {
+    r.assets.iter().find(|a| !a.name.contains(['/', '\\']) && github(&a.browser_download_url) && suffix.matches(&a.name))
 }
 
 fn sums_of(r: &GhRelease) -> Option<&Asset> {
@@ -500,7 +500,7 @@ mod channel_tests {
     use super::*;
 
     fn rel(tag: &str, prerelease: bool) -> String {
-        let asset = format!("PokopiaRecomp-{}-linux-x64.tar.gz", tag.trim_start_matches('v'));
+        let asset = format!("Recompia-{}-linux-x86_64.tar.gz", tag.trim_start_matches('v'));
         format!(
             r#"{{"tag_name":"{tag}","name":"{tag}","html_url":"https://github.com/featureJosh/Recompia/releases/tag/{tag}","draft":false,"prerelease":{prerelease},"assets":[{{"name":"{asset}","size":1,"browser_download_url":"https://github.com/featureJosh/Recompia/releases/download/{tag}/{asset}"}},{{"name":"SHA256SUMS.txt","size":1,"browser_download_url":"https://github.com/featureJosh/Recompia/releases/download/{tag}/SHA256SUMS.txt"}}]}}"#
         )
@@ -609,6 +609,12 @@ mod channel_tests {
         assert_eq!(all.len(), 2, "an alpha is a prerelease like any other: Experimental lists it");
         let all = list_of(&[("v0.8.1-beta.2", true), ("v0.8.1-beta.1", true), ("v0.8.0", false)]);
         assert_eq!(for_channel(all, Channel::Experimental).len(), 3);
+    }
+
+    #[test]
+    fn the_sources_release_is_never_listed() {
+        let all = list_of(&[("sources", false), ("v0.8.0", false)]);
+        assert_eq!(all.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(), ["v0.8.0"], "its tag is not a version");
     }
 
     #[test]
@@ -729,14 +735,13 @@ mod channel_tests {
     }
 
     #[test]
-    fn a_release_with_both_name_schemes_installs_from_the_new_one_in_either_order() {
+    fn a_release_with_an_old_name_copy_too_installs_from_the_recompia_package_in_either_order() {
         let (new, old) = ("Recompia-1.0.0-windows-x64.zip", "PokopiaRecomp-1.0.0-win64.zip");
         assert_eq!(asset_picked(&[old, new]).as_deref(), Some(new));
         assert_eq!(asset_picked(&[new, old]).as_deref(), Some(new));
         assert_eq!(asset_picked(&[new, "Recompia-1.0.0-linux-x86_64.tar.gz"]).as_deref(), Some(new));
         let t = target_for_tag(&with_assets(&[old, new]), "v1.0.0", Suffixes::WINDOWS).unwrap();
         assert_eq!((t.asset.as_str(), t.asset_url.ends_with(new)), (new, true), "the name and its download go together");
-        // the same on every platform, and the old-token macOS name of today next to the new one
         for (sx, new, old) in [
             (Suffixes::LINUX_X64, "Recompia-1.0.0-linux-x86_64.tar.gz", "PokopiaRecomp-1.0.0-linux-x64.tar.gz"),
             (Suffixes::LINUX_ARM64, "Recompia-1.0.0-linux-aarch64.tar.gz", "PokopiaRecomp-1.0.0-linux-arm64.tar.gz"),
@@ -748,15 +753,12 @@ mod channel_tests {
     }
 
     #[test]
-    fn a_release_with_only_old_names_installs_from_the_first_old_suffix_match() {
-        assert_eq!(asset_picked(&["PokopiaRecomp-1.0.0-win64.zip"]).as_deref(), Some("PokopiaRecomp-1.0.0-win64.zip"));
-        // the prefix is never looked at, as in every launcher before the rename
-        assert_eq!(asset_picked(&["Recompia-1.0.0-win64.zip"]).as_deref(), Some("Recompia-1.0.0-win64.zip"));
-        assert_eq!(asset_picked(&["other-win64.zip", "PokopiaRecomp-1.0.0-win64.zip"]).as_deref(), Some("other-win64.zip"));
-        // macOS today: new prefix, old token
-        let mac = "Recompia-1.0.0-macos-arm64.zip";
-        assert_eq!(asset_picked_for(Suffixes::MACOS, &[mac]).as_deref(), Some(mac));
-        assert!(builds(&with_assets(&["PokopiaRecomp-1.0.0-win64.zip"]), "0.9.0", Suffixes::WINDOWS)[0].installable);
+    fn a_release_with_only_old_names_is_not_installable() {
+        for old in ["PokopiaRecomp-1.0.0-win64.zip", "Recompia-1.0.0-win64.zip", "other-win64.zip"] {
+            assert_eq!(asset_picked(&[old]), None, "{old}");
+        }
+        assert_eq!(asset_picked_for(Suffixes::MACOS, &["Recompia-1.0.0-macos-arm64.zip"]), None);
+        assert!(!builds(&with_assets(&["PokopiaRecomp-1.0.0-win64.zip"]), "0.9.0", Suffixes::WINDOWS)[0].installable);
     }
 
     #[test]
@@ -772,7 +774,7 @@ mod channel_tests {
         }
         assert_eq!(asset_picked(&["Recompia-1.0.0-linux-x86_64.tar.gz"]), None, "another platform's package is not this one");
         assert_eq!(asset_picked(&["Recompia-1.0.0-linux-x64.tar.gz"]), None);
-        // a new-token name without the new prefix is not the new scheme, and not the old suffix either
+        // the platform token without the Recompia prefix is no match
         assert_eq!(asset_picked(&["other-1.0.0-windows-x64.zip"]), None);
     }
 

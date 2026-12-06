@@ -20,8 +20,10 @@ down the left, with its own Home, page tabs along the top and Play button:
   404 and the Home says "Coming soon". Not offered on macOS. A debug build reads the list from `PKP_ZONITH_RELEASES_URL` when set
   (the attestation is still looked up in the real repository, so a stand-in release cannot be installed).
 
-Each game has its own picture and colours (`html[data-game]`, `theme.css`); the Colours button themes Recompia. Zonith's picture is
-`src/art/zonith-sky.svg`, rendered to webp by `python scripts/render-zonith-art.py`.
+What each game offers is one row in `src/games.js`: its pages, whether it has game settings, and its look. Recompia and its Co-op take
+the player's colours (the Colours button, the theme picker and theme packs); a game with a `look` of its own (Zonith) always shows its
+fixed art and colours (`theme.css` `:root[data-theme="<look>"]`), with no Colours button. Zonith's picture is a hero picture from the
+SteamGridDB community (`src/art/zonith-hero-*.webp`).
 
 **Controller**: the d-pad or left stick moves, A selects, B goes back, LB/RB switch pages, LT/RT switch games, Start presses the shown
 Home's Play, the right stick scrolls. A bar along the bottom shows these while a pad is in use. On Linux, where WebKitGTK has no
@@ -32,8 +34,14 @@ Gamepad API, the launcher reads the pad itself while its window has the focus (`
 
 The launcher has three looks of its own (Sunrise, Dusk, Meadow; the palette button on the rail cycles them). A player can add their own
 themes: **Settings > About > Themes > Add a theme pack** takes a folder or a .zip, checks it and keeps it in the launcher's data folder
-(`themes/`, **Open folder** shows it). The Theme row, and the palette button, then offer every theme of every pack. The launcher ships no
-theme art and no theme: every picture comes from the player's PC. Themes colour Recompia and Co-op; Zonith keeps its own look.
+(`themes/`, **Open folder** shows it). The Theme row, and the palette button, then offer every theme of every pack. Themes colour
+Recompia and Co-op; Zonith keeps its own look.
+
+The launcher also carries a few packs submitted by the community (`src-tauri/community-themes/`, built into the launcher by
+`src-tauri/src/themes_bundled.rs`). At start they are written to `themes-community/` beside the player's folder and then read like any
+other pack (checked by `themes.rs`, served by the `theme-data` protocol, their icon and Steam pictures applied by `branding.rs`). The
+picker lists them under **Community** ("Community: Cute Pastel"); they cannot be removed. A new one is a folder there plus its files in
+`PACKS`.
 
 A pack is a folder (or a .zip holding one folder) with a `theme.json` and the pictures it names. `examples/theme-example/` is a starting
 point (colours only). Only `format`, `name` and each theme's `id` and `name` are required; whatever a theme leaves out stays the

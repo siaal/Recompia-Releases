@@ -1,26 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Achievements page: a mirror of the Modtopia community tracker. The list comes with the mod hub's catalog (mods_catalog.rs, one
-//! session copy, one kept copy), everyone's counts from the Community Achievements service, the active player's own from the mod's
-//! `earned.tsv`, and the pictures from the hub site. The launcher only ever GETs: the mod is the one that reports (to the service, under a random
-//! number), so nothing of the player's goes out from here. The mod's state on the page is read through mods.rs (the Mods page's list).
+//! The Achievements page: a mirror of the Modtopia community tracker. The list is the launcher's own copy of the mod's
+//! (`carried/achievements.json`, the version of the package the launcher carries, mods_carried.rs), everyone's counts come from the
+//! Community Achievements service, the active player's own from the mod's `earned.tsv`, and the pictures from the mod's folder of the
+//! Modtopia repository. The launcher only ever GETs: the mod is the one that reports (to the service, under a random number), so
+//! nothing of the player's goes out from here. The mod's state on the page is read through mods.rs (the Mods page's list).
 //!
-//! What is fetched, and from where, is fixed here: the counts only from `STATS_HOST`, pictures only from the hub site (`mods_catalog::HUB_SITE`),
-//! no redirects, a size cap on each. The last counts are kept in the launcher's settings folder, the pictures too (fetched once each), so
-//! the page works offline. Pictures reach the page as `data:` URLs because the launcher's CSP lets pages load only `'self' data:` images.
+//! What is fetched, and from where, is fixed here: the counts only from `STATS_URL`, pictures only from `PICTURES`, no redirects, a size
+//! cap on each. The last counts are kept in the launcher's settings folder, the pictures too (fetched once each), so the page works
+//! offline. Pictures reach the page as `data:` URLs because the launcher's CSP lets pages load only `'self' data:` images.
 
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use crate::download;
-use crate::mods_catalog::{self, Achievement, CatalogStore};
 
-/// The Community Achievements service: the only address the counts are read from.
+/// The Community Achievements service: the only host the counts are read from.
 pub const STATS_HOST: &str = "https://achievements.pokopia-native.workers.dev/";
+/// Where the pictures are: the mod's own folder in the Modtopia repository, `<id>.png` each.
+pub const PICTURES: &str = "https://raw.githubusercontent.com/Dittobyte/modtopia/main/catalog/community-achievements/images/";
+
+/// Everyone's counts: the service's `GET /api/stats`.
+fn stats_url() -> String {
+    format!("{STATS_HOST}api/stats")
+}
+
+/// One achievement of the mod's list (names and sentences are the mod's, in English).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Achievement {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub desc: String,
+    /// the group it is listed under; the list's order is the mod's order
+    #[serde(default)]
+    pub cat: String,
+    #[serde(default)]
+    pub goal: u64,
+}
+
+impl Achievement {
+    /// Its picture's address (`picture_ok` checks it before any GET).
+    fn picture(&self) -> String {
+        format!("{PICTURES}{}.png", self.id)
+    }
+}
+
+#[derive(Deserialize)]
+struct List {
+    /// the carried package's version this list is from (a test holds them together)
+    #[cfg_attr(not(test), allow(dead_code))]
+    mod_version: String,
+    list: Vec<Achievement>,
+}
+
+fn read_list(text: &str) -> Result<List, String> {
+    serde_json::from_str(text).map_err(|e| format!("achievements.json cannot be read: {e}"))
+}
+
+/// The mod's list, as the launcher carries it (empty, and logged, if the file does not read: a test makes sure it does).
+static LIST: LazyLock<Vec<Achievement>> = LazyLock::new(|| match read_list(include_str!("../carried/achievements.json")) {
+    Ok(l) => l.list,
+    Err(e) => {
+        eprintln!("achievements: {e}");
+        Vec::new()
+    }
+});
 const STATS_LIMIT: u64 = 64 << 10;
 const PICTURE_LIMIT: u64 = 512 << 10;
 /// How many pictures are fetched at once on the first look.
@@ -113,11 +162,6 @@ pub struct Stats {
     pub earned: HashMap<String, u64>,
 }
 
-/// A counts address the launcher reads: on the service's host, over https, nothing that changes the host or the request.
-pub fn stats_url_ok(url: &str) -> bool {
-    url.starts_with(STATS_HOST) && url.len() > STATS_HOST.len() && !url.contains(['@', '\\', ' ', '"', '?', '#', '&']) && url.is_ascii()
-}
-
 /// Reads the service's answer to `GET /api/stats`: `{"players": n, "earned": {"<id>": n}}`. Entries that are not numbers are left out.
 pub fn parse_stats(body: &[u8]) -> Result<Stats, String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("The counts cannot be read: {}", e))?;
@@ -180,9 +224,10 @@ fn fetch_stats(url: &str) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-/// A picture the launcher takes: on the hub site over https, a plain `.webp` or `.png` file name. Gives the file name and its media type.
+/// A picture the launcher takes: in the mod's pictures folder (`PICTURES`) over https, a plain `.webp` or `.png` file name. Gives the
+/// file name and its media type.
 pub fn picture_ok(url: &str) -> Option<(&str, &'static str)> {
-    let rest = url.strip_prefix(mods_catalog::HUB_SITE)?;
+    let rest = url.strip_prefix(PICTURES)?;
     let name = rest.rsplit('/').next()?;
     let plain = !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
     let mime = if name.ends_with(".webp") { "image/webp" } else if name.ends_with(".png") { "image/png" } else { return None };
@@ -201,9 +246,9 @@ fn data_url(bytes: &[u8], mime: &str) -> String {
     format!("data:{};base64,{}", mime, base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// One picture as a `data:` URL: the kept file, else (when `fetch` and the hub answers) one GET that is then kept. "" for none.
-fn picture_data(dir: &Path, a: &Achievement, fetch: bool, down: &AtomicBool) -> String {
-    let Some((name, mime)) = picture_ok(&a.picture) else { return String::new() };
+/// One picture as a `data:` URL: the kept file, else (when `fetch` and GitHub answers) one GET that is then kept. "" for none.
+fn picture_data(dir: &Path, url: &str, fetch: bool, down: &AtomicBool) -> String {
+    let Some((name, mime)) = picture_ok(url) else { return String::new() };
     let kept = dir.join(name);
     if let Some(b) = std::fs::read(&kept).ok().filter(|b| image_ok(b, mime)) {
         return data_url(&b, mime);
@@ -211,7 +256,7 @@ fn picture_data(dir: &Path, a: &Achievement, fetch: bool, down: &AtomicBool) -> 
     if !fetch || down.load(Ordering::SeqCst) {
         return String::new();
     }
-    let got = download::agent(false).get(&a.picture).call().map_err(|e| e.to_string()).and_then(|resp| {
+    let got = download::agent(false).get(url).call().map_err(|e| e.to_string()).and_then(|resp| {
         let mut body = Vec::new();
         resp.into_reader().take(PICTURE_LIMIT + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
         if body.len() as u64 > PICTURE_LIMIT || !image_ok(&body, mime) {
@@ -229,24 +274,24 @@ fn picture_data(dir: &Path, a: &Achievement, fetch: bool, down: &AtomicBool) -> 
             data_url(&body, mime)
         }
         Err(e) => {
-            eprintln!("achievement picture {}: {}", a.picture, e);
-            down.store(true, Ordering::SeqCst);   // the hub does not answer: the rest are not tried this time
+            eprintln!("achievement picture {}: {}", url, e);
+            down.store(true, Ordering::SeqCst);   // GitHub does not answer: the rest are not tried this time
             String::new()
         }
     }
 }
 
-/// The pictures of the list in order, a few fetched at once.
-fn pictures(dir: &Path, list: &[Achievement], fetch: bool) -> Vec<String> {
+/// The pictures of `urls` in order, a few fetched at once.
+fn pictures(dir: &Path, urls: &[String], fetch: bool) -> Vec<String> {
     let down = AtomicBool::new(false);
-    let mut out = vec![String::new(); list.len()];
-    let per = list.len().div_ceil(PICTURE_THREADS).max(1);
+    let mut out = vec![String::new(); urls.len()];
+    let per = urls.len().div_ceil(PICTURE_THREADS).max(1);
     std::thread::scope(|s| {
-        for (items, slots) in list.chunks(per).zip(out.chunks_mut(per)) {
+        for (items, slots) in urls.chunks(per).zip(out.chunks_mut(per)) {
             let down = &down;
             s.spawn(move || {
-                for (a, slot) in items.iter().zip(slots.iter_mut()) {
-                    *slot = picture_data(dir, a, fetch, down);
+                for (url, slot) in items.iter().zip(slots.iter_mut()) {
+                    *slot = picture_data(dir, url, fetch, down);
                 }
             });
         }
@@ -279,15 +324,11 @@ pub struct StatsView {
 /// The Achievements page.
 #[derive(Serialize, Clone, Debug)]
 pub struct AchievementsView {
-    /// the hub's list has the achievements block
-    pub available: bool,
-    /// the list is the kept copy (the hub could not be reached)
-    pub offline: bool,
     /// the mod's id, to find it in the Mods page's list (modsList)
     pub mod_id: &'static str,
-    /// in the hub's order; each item names its group in `cat`
+    /// in the mod's order; each item names its group in `cat`
     pub list: Vec<ItemView>,
-    /// None when no counts are known (the hub names no address the launcher reads, or nothing was ever fetched)
+    /// None when no counts are known (nothing was ever fetched)
     pub stats: Option<StatsView>,
     /// the active player's `earned.tsv`: achievement id to the unix time it was earned
     pub earned: HashMap<String, i64>,
@@ -295,23 +336,18 @@ pub struct AchievementsView {
 
 /// The files the page keeps in the launcher's settings folder.
 pub struct Kept {
-    pub catalog: PathBuf,
     pub stats: PathBuf,
     pub pictures: PathBuf,
 }
 
-/// Builds the page. `refresh` reads the hub's list and the counts again; otherwise this session's copies are used.
-pub fn view(game_dir: &Path, catalog: &CatalogStore, stats: &StatsStore, kept: &Kept, refresh: bool) -> Result<AchievementsView, String> {
-    let (catalog, offline) = mods_catalog::load(catalog, &kept.catalog, refresh)?;
+/// Builds the page. `refresh` reads the counts again; otherwise this session's copy is used.
+pub fn view(game_dir: &Path, stats: &StatsStore, kept: &Kept, refresh: bool) -> Result<AchievementsView, String> {
     let earned = read_earned(game_dir);
-    let Some(block) = catalog.achievements else {
-        return Ok(AchievementsView { available: false, offline, mod_id: MOD_ID, list: Vec::new(), stats: None, earned });
-    };
-    let counts = if stats_url_ok(&block.stats) { load_stats(stats, &block.stats, &kept.stats, refresh) } else { None };
-    let pics = pictures(&kept.pictures, &block.list, !offline);
-    let list = block
-        .list
-        .into_iter()
+    let counts = load_stats(stats, &stats_url(), &kept.stats, refresh);
+    let pics = pictures(&kept.pictures, &LIST.iter().map(Achievement::picture).collect::<Vec<_>>(), true);
+    let list = LIST
+        .iter()
+        .cloned()
         .zip(pics)
         .map(|(a, picture)| ItemView {
             players: counts.as_ref().map(|(s, _)| s.earned.get(&a.id).copied().unwrap_or(0)),
@@ -324,8 +360,6 @@ pub fn view(game_dir: &Path, catalog: &CatalogStore, stats: &StatsStore, kept: &
         })
         .collect();
     Ok(AchievementsView {
-        available: true,
-        offline,
         mod_id: MOD_ID,
         list,
         stats: counts.map(|(s, from_copy)| StatsView { players: s.players, kept: from_copy }),
@@ -347,20 +381,25 @@ mod tests {
     }
 
     #[test]
-    fn counts_come_from_the_service_host_only() {
-        assert!(stats_url_ok("https://achievements.pokopia-native.workers.dev/api/stats"));
-        for bad in [
-            "http://achievements.pokopia-native.workers.dev/api/stats",
-            "https://achievements.pokopia-native.workers.dev.evil.example/api/stats",
-            "https://achievements.pokopia-native.workers.dev@evil.example/api/stats",
-            "https://achievements.pokopia-native.workers.dev/",
-            "https://achievements.pokopia-native.workers.dev/api/stats?x=1",
-            "https://evil.example/api/stats",
-            "https://pokopia-native.vercel.app/api/stats",
-            "",
-        ] {
-            assert!(!stats_url_ok(bad), "{bad}");
+    fn counts_come_from_the_service_host() {
+        assert_eq!(stats_url(), format!("{STATS_HOST}api/stats"));
+        assert!(STATS_HOST.starts_with("https://") && STATS_HOST.ends_with('/'));
+    }
+
+    #[test]
+    fn the_carried_list_reads_and_is_the_carried_packages() {
+        let l = read_list(include_str!("../carried/achievements.json")).unwrap();
+        assert_eq!(l.mod_version, crate::mods_carried::find(MOD_ID).unwrap().version, "the list follows the package the launcher carries");
+        assert_eq!(LIST.len(), l.list.len());
+        assert!(LIST.len() > 40);
+        for a in LIST.iter() {
+            assert!(picture_ok(&a.picture()).is_some(), "{} has a picture address the launcher takes", a.id);
+            assert!(!a.name.is_empty() && !a.cat.is_empty() && a.goal > 0, "{}", a.id);
         }
+        let mut ids: Vec<&str> = LIST.iter().map(|a| a.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), LIST.len(), "ids are unique");
     }
 
     #[test]
@@ -431,23 +470,27 @@ mod tests {
     }
 
     #[test]
-    fn pictures_come_from_the_hub_site_only() {
-        assert_eq!(picture_ok("https://pokopia-native.vercel.app/img/ach/dex_5.webp"), Some(("dex_5.webp", "image/webp")));
-        assert_eq!(picture_ok("https://pokopia-native.vercel.app/img/ach/a-b.png"), Some(("a-b.png", "image/png")));
+    fn pictures_come_from_the_mods_pictures_folder_only() {
+        const AT: &str = "https://raw.githubusercontent.com/Dittobyte/modtopia/main/catalog/community-achievements/images";
+        assert_eq!(picture_ok(&format!("{AT}/fresh_start.png")), Some(("fresh_start.png", "image/png")));
+        assert_eq!(picture_ok(&format!("{AT}/a-b.webp")), Some(("a-b.webp", "image/webp")));
         for bad in [
-            "https://pokopia-native.vercel.app.evil.example/img/ach/dex_5.webp",
-            "https://evil.example/img/ach/dex_5.webp",
-            "http://pokopia-native.vercel.app/img/ach/dex_5.webp",
-            "https://pokopia-native.vercel.app/img/ach/dex_5.svg",
-            "https://pokopia-native.vercel.app/img/ach/dex_5.webp?x=1",
-            "https://pokopia-native.vercel.app/img/ach/../x.webp",
-            "https://pokopia-native.vercel.app/img/ach/.webp",
-            "https://pokopia-native.vercel.app/img/ach/",
-            "https://pokopia-native.vercel.app/img/ach/a b.png",
-            "https://pokopia-native.vercel.app/img/ach/a@b.png",
-            "",
+            format!("{AT}.evil.example/fresh_start.png"),
+            format!("{AT}2/fresh_start.png"),
+            "https://raw.githubusercontent.com/Dittobyte/modtopia/main/catalog/other/images/fresh_start.png".to_string(),
+            "https://raw.githubusercontent.com.evil.example/Dittobyte/modtopia/main/catalog/community-achievements/images/a.png".to_string(),
+            "https://evil.example/images/fresh_start.png".to_string(),
+            format!("{AT}/fresh_start.png").replace("https://", "http://"),
+            format!("{AT}/fresh_start.svg"),
+            format!("{AT}/fresh_start.png?x=1"),
+            format!("{AT}/../x.png"),
+            format!("{AT}/.png"),
+            format!("{AT}/"),
+            format!("{AT}/a b.png"),
+            format!("{AT}/a@b.png"),
+            String::new(),
         ] {
-            assert!(picture_ok(bad).is_none(), "{bad}");
+            assert!(picture_ok(&bad).is_none(), "{bad}");
         }
     }
 
@@ -470,8 +513,8 @@ mod tests {
         let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         png.push(1);
         std::fs::write(dir.join("a.png"), &png).unwrap();
-        let a = |p: &str| Achievement { id: "a".into(), name: "A".into(), desc: String::new(), cat: String::new(), goal: 1, picture: p.into() };
-        let got = pictures(&dir, &[a("https://pokopia-native.vercel.app/img/ach/a.png"), a("https://pokopia-native.vercel.app/img/ach/b.png"), a("https://evil.example/c.png"), a("")], false);
+        let at = |name: &str| format!("{PICTURES}{name}");
+        let got = pictures(&dir, &[at("a.png"), at("b.png"), "https://evil.example/c.png".to_string(), String::new()], false);
         assert!(got[0].starts_with("data:image/png;base64,") && got[1..].iter().all(|p| p.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }

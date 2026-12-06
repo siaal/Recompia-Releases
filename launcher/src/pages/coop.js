@@ -8,6 +8,7 @@
 import './coop.css';
 import { api } from '../api.js';
 import { t } from '../i18n.js';
+import { installGameOf } from '../games.js';
 import { PUBLIC_RELAY, RELAY_PORT, addressRows } from '../linkplay-model.js';
 import { formatDate } from '../markdown.js';
 import { MAX_PLAYERS, MAX_SCREENS, START_AS, askOnce, choosePad, chooseScreen, creatorName, hosting, isSplit, mismatchText, nameOf, needsPlayers, others, ownRelay, relayGuess, relayProblem, roleLine, runningLine, windowPads, windowScreens } from '../coop-model.js';
@@ -183,7 +184,7 @@ export async function render(el, ctx) {
         </div>
         <div class="coop-buttons">
           ${v.creator && !isSplit(v) ? `<button class="btn" data-act="invite" data-id="${esc(p.id)}" ${needsPlayers(v) ? 'disabled' : ''}>${icon('send')}${esc(t('Invite code'))}</button>` : ''}
-          <button class="btn primary" data-act="play" data-hero-play data-id="${esc(p.id)}" ${playOff ? 'disabled' : ''}>${icon(running ? 'loader-circle' : 'play', running ? 'spin' : '')}${esc(running ? t('Playing') : isSplit(v) ? t('Play split screen') : hosting(v, choice) ? t('Play as host') : t('Play and join'))}</button>
+          <button class="btn primary" data-act="play" data-hero-play="play" data-id="${esc(p.id)}" ${playOff ? 'disabled' : ''}>${icon(running ? 'loader-circle' : 'play', running ? 'spin' : '')}${esc(running ? t('Playing') : isSplit(v) ? t('Play split screen') : hosting(v, choice) ? t('Play as host') : t('Play and join'))}</button>
         </div>
       </div>
     </article>`;
@@ -487,7 +488,7 @@ export async function render(el, ctx) {
     else if (act === 'play') play(id);
     else if (act === 'dismiss') { findings.delete(id); draw(); }
     else if (act === 'mods') ctx.go('mods', { scope: id });
-    else if (act === 'recompia') ctx.go('home');   // Solo's Home: Set up, Update or the game files, whichever is needed
+    else if (act === 'recompia') ctx.switchGame(installGameOf(ctx.game).id);   // the install game's Home (Solo): Set up, Update or the game files, whichever is needed
   });
   el.addEventListener('change', (e) => {
     const what = /^split-(layout|screen|pad|sound)-/.exec(e.target.name || e.target.id)?.[1];

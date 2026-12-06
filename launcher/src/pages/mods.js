@@ -1,4 +1,5 @@
-// Mods: the player's Modtopia mods (Installed) and the Modtopia mod hub's list (Browse). The core behind them, the trust rule and the
+// Mods: the player's Modtopia mods (Installed) and the community mod hub's list (Browse: listed without review, so every card's
+// warnings and the review notice are shown, and installing asks with all of them). The core behind them, the trust rule and the
 // hook plan are in Rust (mods.rs, mods_catalog.rs, mods_install.rs); what a row or a card says and the questions are ../mods-model.js.
 // Every change answers with the new list, which is drawn whole; the plan it wrote may need Set up again, which the store's readiness
 // says (kind 'mods') and this page offers with the same Set up as Home. A mod or setting the launcher keeps on (mods_lock.rs, Community
@@ -6,6 +7,9 @@
 // installed mod shows as one collapsed line (name, switch, chips) and opens to its description, settings and actions.
 // In Recompia: Co-op (games.js `mods: 'coop'`) the page edits one co-op group's set only: no Browse, no install, order or remove (the
 // mods folder is the install's, looked after from Recompia), and never the global defaults.
+// Native mods (both games) are Recompia's own gameplay mods: Settings > Gameplay's rows, drawn and saved by the Settings page's own panel
+// (settings/panel.js, settings-schema.js NATIVE_MODS) in a part of their own. They are the active player's keys, so the scope picker
+// above the other mods never applies to them.
 import './mods.css';
 import { api } from '../api.js';
 import { t } from '../i18n.js';
@@ -14,7 +18,9 @@ import { confirm, errText, esc, field, icon, row, segmented, select, slider, toa
 import { store } from '../store.js';
 import { gamePhase } from '../action.js';
 import { modLine, modState, sharingText } from '../achievements-model.js';
-import { allowQuestion, badges, byLine, canMove, cardAction, detailsView, filterByGroup, groupChips, installQuestion, isSlider, isTested, keepGroup, keepScope, lockAction, scopeArgs, scopeOf, scopeOptions, settingValue, unlockQuestion } from '../mods-model.js';
+import { allowQuestion, badges, byLine, canMove, cardAction, cardSummary, detailsView, installQuestion, isSlider, keepScope, lockAction, modsTabs, nativeLine, nextVote, openingTab, ratingState, reviewNotice, runsCode, scopeArgs, scopeOf, scopeOptions, settingValue, unlockQuestion } from '../mods-model.js';
+import { NATIVE_MODS } from '../settings-schema.js';
+import { mountPanel } from './settings/panel.js';
 
 const gameActive = (s) => ['starting', 'running', 'finishing'].includes(gamePhase(s.game));
 
@@ -25,7 +31,11 @@ const questionHtml = (q) => q.lines.map((l) => `<p>${esc(l)}</p>`).join('');
 export async function render(el, ctx) {
   const kind = ctx.game?.mods ?? 'profiles';   // whose sets the scope picks from: 'profiles' or 'coop'
   const coop = kind === 'coop';
-  let tab = coop ? 'installed' : 'browse';
+  let tab = openingTab(kind, ctx.tab);
+  let native = null;      // the Native mods panel (settings/panel.js), made the first time its tab opens
+  let nativeLoading = false;
+  let nativeError = '';
+  let left = false;       // the page was left: a panel still on its way is put away at once
   const open = new Set(); // ids of the installed mods shown opened (kept across redraws)
   let view = null;        // mods_list
   let scopes = null;      // [{ id, name }]: the singleplayer profiles, or the co-op groups
@@ -34,19 +44,24 @@ export async function render(el, ctx) {
   let listError = '';
   let catalog = null;     // mods_catalog
   let catalogError = '';
-  let group = '';         // the Browse filter chip: a group key, '' = All
-  let busy = false;       // a change or an install is on its way: every control waits
+  let ratings = null;     // mods_ratings: { available, counts, mine, offline }; null until read (or when it could not be)
+  let rating = false;     // a vote is on its way
+  let busy = false;      // a change or an install is on its way: every control waits
   const profileBusy = (s) => busy || gameActive(s) || s.starting || !!s.task;
   let autoUpdate = false; // launcher.json mods_auto_update (the switch for the hub's updates)
 
   el.innerHTML = `<div class="page mods">
     <div class="mods-head">
       <h1>${esc(t('Mods'))}</h1>
-      ${coop ? '' : segmented('mods-tab', [['browse', t('Browse')], ['installed', t('Installed')]], tab, { label: t('Mods') })}
+      ${segmented('mods-tab', modsTabs(kind), tab, { label: t('Mods') })}
     </div>
     <div class="mods-part" id="mods-banners"></div>
     <div class="mods-part" id="mods-prefs"></div>
     <div class="mods-part" id="mods-body"></div>
+    <div class="mods-part set mods-native" id="mods-native" hidden>
+      <div class="cluster mods-native-head"><p class="faint mods-note grow" id="mods-native-note">${esc(nativeLine(null))}</p><span class="set-saved" id="set-saved" role="status"></span></div>
+      <div class="set-body" id="set-body"></div>
+    </div>
   </div>`;
   const part = (id) => el.querySelector(`#${id}`);
 
@@ -59,7 +74,7 @@ export async function render(el, ctx) {
       out.push(`<div class="banner warn">${icon('triangle-alert')}<div class="grow">${esc(fromBackend(s.app.readiness.detail))}</div>
         <button class="btn sm" data-act="setup" ${s.task || s.starting ? 'disabled' : ''}>${icon('wrench')}${esc(t('Set up again'))}</button></div>`);
     }
-    if (gameActive(s)) out.push(`<div class="banner info">${icon('info')}<div class="grow">${esc(t('Close the game to change your mods.'))}</div></div>`);
+    if (gameActive(s) && tab !== 'native') out.push(`<div class="banner info">${icon('info')}<div class="grow">${esc(t('Close the game to change your mods.'))}</div></div>`);
     return out.join('');
   }
 
@@ -159,51 +174,51 @@ export async function render(el, ctx) {
     return `${order}${view.mods.map((m, i) => modHtml(m, i, view.mods)).join('')}${folder}`;
   }
 
-  function cardHtml(c) {
-    const act = cardAction(c, catalog.preview);
+  /** One card of Browse; `i` is its place in the list (a mod with no release yet has no id, and one repo may list several mods). */
+  function cardHtml(c, i) {
+    const act = cardAction(c);
     const dis = busy ? 'disabled' : '';
     const button = {
-      install: `<button class="btn primary sm" data-act="install" data-id="${esc(c.id)}" ${dis}>${icon('download')}${esc(t('Install'))}</button>`,
-      update: `<button class="btn primary sm" data-act="install" data-id="${esc(c.id)}" ${dis}>${icon('download')}${esc(t('Update to {version}', { version: c.version }))}</button>`,
+      install: `<button class="btn primary sm" data-act="install" data-id="${i}" ${dis}>${icon('download')}${esc(t('Install'))}</button>`,
+      update: `<button class="btn primary sm" data-act="install" data-id="${i}" ${dis}>${icon('download')}${esc(t('Update to {version}', { version: c.version }))}</button>`,
       installed: `<span class="chip ok">${icon('check')}${esc(t('Installed'))}</span>`,
       soon: `<span class="chip">${esc(t('Coming soon'))}</span>`,
-      closed: `<button class="btn sm" disabled>${icon('download')}${esc(t('Install'))}</button>`,
     }[act];
-    const chips = [{ text: c.gameplay ? t('Changes gameplay') : t('Looks only'), kind: c.gameplay ? 'warn' : '' }];
-    if (c.network) chips.push({ text: t('Goes online'), kind: '' });
-    if (isTested(c, catalog.game)) chips.push({ text: t('Tested'), kind: 'ok' });
+    const chips = c.soon ? [] : [{ text: c.gameplay ? t('Changes gameplay') : t('Looks only'), kind: c.gameplay ? 'warn' : '' }];
+    if (runsCode(c)) chips.push({ text: t('Runs code on your PC'), kind: 'warn' });
+    if (c.network.length || c.warnings.includes('network')) chips.push({ text: t('Goes online'), kind: '' });
+    const summary = cardSummary(c);
+    const r = ratingState(c, ratings);
+    const thumb = (vote, ic, n, label) => `<button class="btn quiet sm mod-vote ${r.mine === vote ? 'on' : ''}" data-act="rate" data-id="${i}" data-vote="${vote}"
+        aria-pressed="${r.mine === vote}" title="${esc(label)}" aria-label="${esc(label)}" ${rating ? 'disabled' : ''}>${icon(ic)}<span class="num">${n}</span></button>`;
+    const votes = r ? thumb(1, 'thumbs-up', r.up, t('Thumbs up')) + thumb(-1, 'thumbs-down', r.down, t('Thumbs down')) : '';
     return `<section class="mod glass card-mod">
       <div class="mod-head">
         <div class="grow">
           <h2 class="mod-name"><span class="clip">${esc(c.name)}</span> <span class="faint num">${esc(c.version)}</span></h2>
-          <p class="mod-by">${esc(byLine(c))}</p>
+          <p class="mod-by">${esc(c.soon ? c.repo : byLine(c))}</p>
         </div>
       </div>
-      ${c.summary ? `<p class="mod-desc">${esc(c.summary)}</p>` : ''}
+      ${summary ? `<p class="mod-desc">${esc(summary)}</p>` : ''}
       <div class="cluster">${chips.map(chip).join('')}${c.installed && c.newer ? `<span class="chip">${esc(t('{version} installed', { version: c.installed }))}</span>` : ''}</div>
-      <div class="cluster mod-actions"><button class="btn quiet sm" data-act="details" data-id="${esc(c.id)}">${icon('info')}${esc(t('Details'))}</button>${linkButton(c.page, t('Mod page'))}<span class="grow"></span>${button}</div>
+      <div class="cluster mod-actions"><button class="btn quiet sm" data-act="details" data-id="${i}">${icon('info')}${esc(t('Details'))}</button>${linkButton(c.page || c.source, t('Mod page'))}${votes}<span class="grow"></span>${button}</div>
     </section>`;
-  }
-
-  /** The group chips of Browse (only when the hub names groups): one button each, the chosen one pressed. */
-  function groupsHtml() {
-    const chips = groupChips(catalog.groups);
-    if (!chips.length) return '';
-    return `<div class="cluster mods-groups" role="group" aria-label="${esc(t('Mod groups'))}">${chips.map((g) => `<button class="chip" data-act="group" data-id="${esc(g.key)}" aria-pressed="${g.key === group}">${esc(g.label)}</button>`).join('')}</div>`;
   }
 
   function browseHtml() {
     if (catalogError) return `<div class="banner danger">${icon('circle-x')}<div class="grow">${esc(catalogError)}</div><button class="btn sm" data-act="refresh">${esc(t('Try again'))}</button></div>`;
     if (!catalog) return `<div class="empty">${icon('loader-circle', 'spin')}</div>`;
-    const links = `<div class="cluster mods-links">${linkButton(catalog.hub, t('Mod hub'))}${linkButton(catalog.submit, t('Submit a mod'))}
+    const links = `<div class="cluster mods-links">${linkButton(catalog.hub, t('Mod hub'))}${linkButton(catalog.hub, t('Submit a mod'))}
         <button class="btn quiet sm" data-act="refresh" ${busy ? 'disabled' : ''}>${icon('refresh-cw')}${esc(t('Refresh'))}</button></div>`;
     const offline = catalog.offline ? `<div class="banner warn">${icon('triangle-alert')}<div class="grow">${esc(t('The mod hub cannot be reached: this is the last list the launcher saw. Installing needs the hub.'))}</div></div>` : '';
-    const preview = catalog.preview ? `<div class="banner warn">${icon('triangle-alert')}<div class="grow">${esc(t('The mod hub is not open for installs yet: this is what is coming.'))}</div></div>` : '';
-    const shown = filterByGroup(catalog.mods, group);
-    const cards = shown.length
-      ? shown.map(cardHtml).join('')
-      : `<div class="empty glass">${icon('puzzle')}<strong>${esc(catalog.mods.length ? t('No mods in this group') : t('No mods for this game version yet'))}</strong></div>`;
-    return offline + preview + groupsHtml() + cards + links;
+    const notice = `<div class="banner info">${icon('info')}<div class="grow">${esc(reviewNotice())}</div></div>`;
+    const rated = !ratings ? '' : ratings.available ? t('Rate a mod with thumbs up or down; you do not need to install it. Counts update within a few minutes.')
+      : t('Ratings are not available in this build.');
+    const ratingNote = rated ? `<p class="faint mods-rating-note">${esc(rated)}</p>` : '';
+    const cards = catalog.mods.length
+      ? catalog.mods.map(cardHtml).join('')
+      : `<div class="empty glass">${icon('puzzle')}<strong>${esc(t('No mods for this game version yet'))}</strong></div>`;
+    return offline + notice + ratingNote + cards + links;
   }
 
   // a redraw keeps the focus on the same control (the pad and the keyboard must not lose their place)
@@ -211,18 +226,46 @@ export async function render(el, ctx) {
     const a = document.activeElement;
     if (!el.contains(a)) return null;
     if (a.id) return `#${CSS.escape(a.id)}`;
-    if (a.dataset.act) return `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${CSS.escape(a.dataset.id)}"]` : ''}`;
+    if (a.dataset.act) return `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${CSS.escape(a.dataset.id)}"]` : ''}${a.dataset.vote ? `[data-vote="${a.dataset.vote}"]` : ''}`;
     return a.name ? `input[name="${a.name}"]:checked` : null;
   }
 
   function draw(key = focusKey()) {
     part('mods-banners').innerHTML = bannersHtml();
     part('mods-prefs').innerHTML = prefsHtml();
-    part('mods-body').innerHTML = tab === 'installed' ? installedHtml() : browseHtml();
+    part('mods-body').innerHTML = tab === 'installed' ? installedHtml() : tab === 'browse' ? browseHtml() : nativeErrorHtml();
+    part('mods-native').hidden = tab !== 'native' || !native;
     if (key) el.querySelector(key)?.focus({ preventScroll: true });
   }
 
+  function nativeErrorHtml() {
+    if (nativeError) return `<div class="banner danger">${icon('circle-x')}<div class="grow selectable">${esc(nativeError)}</div><button class="btn sm" data-act="native-reload">${esc(t('Try again'))}</button></div>`;
+    return native ? '' : `<div class="empty">${icon('loader-circle', 'spin')}</div>`;
+  }
+
   // --- the calls
+
+  /** The Native mods panel, the first time its tab opens (or after a failed read). Whose mods they are comes from the profiles. */
+  async function loadNative() {
+    if (native || nativeLoading) return;
+    nativeLoading = true;
+    nativeError = '';
+    draw();
+    try {
+      native = await mountPanel(part('mods-native'), ctx, NATIVE_MODS);
+      if (left) return native.dispose();
+    } catch (e) {
+      nativeError = errText(e);
+    } finally {
+      nativeLoading = false;
+    }
+    draw();
+    try {
+      el.querySelector('#mods-native-note').textContent = nativeLine(await api.profilesList());
+    } catch (e) {
+      console.warn('profiles_list', e);
+    }
+  }
 
   async function loadList() {
     try {
@@ -240,12 +283,41 @@ export async function render(el, ctx) {
     if (refresh) { catalog = null; catalogError = ''; draw(); }
     try {
       catalog = await api.modsCatalog({ refresh });
-      group = keepGroup(catalog.groups, group);
       catalogError = '';
     } catch (e) {
       catalogError = errText(e);
     }
     draw();
+    loadRatings(refresh);
+  }
+
+  /** The counts are an extra on the cards: a failure leaves them out, never the list. */
+  async function loadRatings(refresh = false) {
+    try {
+      ratings = await api.modsRatings({ refresh });
+    } catch (e) {
+      console.warn('mods_ratings', e);
+    }
+    draw();
+  }
+
+  /** A thumb on card `i`: its vote, or 0 when it is the vote already given. */
+  async function rate(i, button) {
+    const c = catalog?.mods[Number(i)];
+    const r = c && ratingState(c, ratings);
+    if (!r || rating) return;
+    const key = focusKey();
+    rating = true;
+    draw(key);
+    try {
+      ratings = await api.modsRate(c.key, nextVote(r.mine, button));
+      toast(t('Thanks. Counts update within a few minutes.'), 'ok');
+    } catch (e) {
+      toast(errText(e), 'error');
+    } finally {
+      rating = false;
+      draw(key);
+    }
   }
 
   /** Runs one change; its answer is the new list. The Home button and this page's banner follow the plan it wrote. */
@@ -294,23 +366,24 @@ export async function render(el, ctx) {
     await apply(() => api.modsSetEnabled({ id: m.id, on, allow, ...scopeArgs(kind, scope), inherit }));
   }
 
-  async function install(id) {
-    const c = catalog?.mods.find((x) => x.id === id);
-    if (!c) return;
+  /** `i`: the card's place in the list (cardHtml). */
+  async function install(i) {
+    const c = catalog?.mods[Number(i)];
+    if (!c || cardAction(c) === 'soon') return;
     const q = installQuestion(c);
     if (!await confirm({ title: q.title, html: questionHtml(q), ok: q.ok })) return;
-    const ok = await apply(() => api.modsInstall({ id }), t('{name} is installed', { name: c.name }));
+    const ok = await apply(() => api.modsInstall({ id: c.id }), t('{name} is installed', { name: c.name }));
     if (ok) await loadCatalog();
   }
 
-  /** The whole description, the settings it adds, what the hub says about testing, size and links. Plain text only. */
-  async function details(id) {
-    const c = catalog?.mods.find((x) => x.id === id);
+  /** The whole description, the hub's warnings, size and links. Plain text only. */
+  async function details(i) {
+    const c = catalog?.mods[Number(i)];
     if (!c) return;
-    const d = detailsView(c, catalog.game);
+    const d = detailsView(c);
     const html = `<p class="mod-by">${esc(d.by)}</p>
       ${d.description ? `<p class="mod-long selectable">${esc(d.description)}</p>` : ''}
-      ${d.settings.length ? `<h3 class="mod-sub">${esc(t('Settings you can change'))}</h3><ul class="mod-set-list">${d.settings.map((s) => `<li class="selectable">${esc(s)}</li>`).join('')}</ul>` : ''}
+      <h3 class="mod-sub">${esc(t('Good to know'))}</h3><ul class="mod-set-list">${d.warnings.map((s) => `<li class="selectable">${esc(s)}</li>`).join('')}</ul>
       ${d.facts.map((f) => `<p>${esc(f)}</p>`).join('')}
       ${d.links.length ? `<div class="cluster">${d.links.map((l) => linkButton(l.url, l.label)).join('')}</div>` : ''}`;
     await confirm({ title: d.title, html, ok: t('Close'), alert: true, onAct: (b) => api.openLink({ url: b.dataset.url }).catch((err) => toast(errText(err), 'error')) });
@@ -345,8 +418,10 @@ export async function render(el, ctx) {
       tab = c.value;
       draw();
       if (tab === 'browse' && !catalog && !catalogError) loadCatalog();
+      if (tab === 'native') loadNative();
       return;
     }
+    if (c.closest('#mods-native')) return;   // the panel's own rows: settings/panel.js saves them
     if (c.id === 'mods-auto-update') return saveAutoUpdate(c.checked);
     if (c.id === 'mods-scope') {
       if (busy) return;
@@ -383,11 +458,12 @@ export async function render(el, ctx) {
       case 'lock': return setLock(id, true);
       case 'install': return install(id);
       case 'details': return details(id);
-      case 'group': group = id; return draw();
+      case 'rate': return rate(id, Number(b.dataset.vote));
       case 'folder': return api.openModsDir().catch((err) => toast(errText(err), 'error'));
       case 'link': return api.openLink({ url: b.dataset.url }).catch((err) => toast(errText(err), 'error'));
       case 'refresh': return loadCatalog(true);
       case 'reload': return loadList();
+      case 'native-reload': return loadNative();
       case 'setup': return store.perform('setup', ctx.go);
     }
   });
@@ -400,6 +476,8 @@ export async function render(el, ctx) {
 
   api.getConfig().then((c) => { autoUpdate = !!c?.mods_auto_update; draw(); }).catch((e) => console.warn('get_config', e));
   draw();
-  if (!coop) loadCatalog();
+  if (tab === 'browse') loadCatalog();
+  if (tab === 'native') loadNative();
   await loadList();
+  return () => { left = true; native?.dispose(); };
 }

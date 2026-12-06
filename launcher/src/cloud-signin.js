@@ -4,8 +4,9 @@
 // Leaving the screen while it waits stops the sign-in: nothing is written.
 import './cloud-signin.css';
 import { api } from './api.js';
-import { errText, toast } from './ui.js';
+import { errText, esc, toast } from './ui.js';
 import { brandImg } from './branding.js';
+import { PRODUCTS, gamesOf } from './games.js';
 import { welcomeAtStart } from './cloud-signin-model.js';
 
 /** The sign-in state, or null when the launcher cannot say (the chip is left out). */
@@ -44,10 +45,12 @@ export async function welcomeOwed() {
  * small islets below, each picture floating on its own (cloud-signin.css, art/floating-*.png). Recompia's logo in Co-op too: the
  * account is the same. `size`: a class for the place (the sign-in screen: welcome).
  */
-export const hero = (size = '') =>
-  `<div class="float-hero ${size}">${brandImg('logo', 'class="float-logo" alt="Recompia"', 'recompia')}` +
-  '<div class="float-isles" aria-hidden="true"><span class="float-isle"><span class="float-falls"></span></span>' +
-  '<span class="float-islet float-islet-a"></span><span class="float-islet float-islet-b"></span></div></div>';
+export const hero = (size = '') => {
+  const owner = PRODUCTS.find((p) => p.signin);   // the product the account belongs to (games.js `signin`): its first game's wordmark
+  return `<div class="float-hero ${size}">${brandImg('logo', `class="float-logo" alt="${esc(owner.name)}"`, gamesOf(owner)[0].id)}` +
+    '<div class="float-isles" aria-hidden="true"><span class="float-isle"><span class="float-falls"></span></span>' +
+    '<span class="float-islet float-islet-a"></span><span class="float-islet float-islet-b"></span></div></div>';
+};
 
 /**
  * Follows a sign-in for the sign-in screen: hands every state to `take`, reading it again about once a second while it

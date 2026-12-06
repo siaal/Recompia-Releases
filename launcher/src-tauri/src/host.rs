@@ -103,6 +103,8 @@ pub fn native_warm_up(game_dir: &Path, cancel: &std::sync::atomic::AtomicBool, g
     // the run ends with the exit code 124 when --max-seconds is up; a crash only means fewer blocks were collected
     let limit = std::time::Duration::from_secs(crate::shaders::WARMUP_SECONDS as u64 + 240);
     let start = std::time::Instant::now();
+    let started_at = std::time::SystemTime::now();
+    let mut status = None;
     loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
@@ -110,7 +112,8 @@ pub fn native_warm_up(game_dir: &Path, cancel: &std::sync::atomic::AtomicBool, g
             let _ = std::fs::remove_dir_all(&scratch);
             return Err("cancelled".into());
         }
-        if let Ok(Some(_)) = child.try_wait() {
+        if let Ok(Some(s)) = child.try_wait() {
+            status = Some(s);
             break;
         }
         if start.elapsed() > limit {
@@ -120,10 +123,85 @@ pub fn native_warm_up(game_dir: &Path, cancel: &std::sync::atomic::AtomicBool, g
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
+    let ended = WarmUpEnd {
+        code: status.and_then(|s| s.code()),
+        signal: status.and_then(exit_signal),
+        killed: status.is_none(),
+        seconds: start.elapsed().as_secs(),
+        froze: freeze_report_since(game_dir, started_at),
+    };
+    // a run that froze or stopped early collected only what it reached: said in setup.log, which otherwise read "No shader
+    // was missing" for any end (#1163)
+    if let Some(log) = log {
+        log(&format!("[warmup] {}", ended.describe()));
+    }
     // kept beside the cache: a warm-up that collects nothing leaves no other trace of why (#727)
     let _ = std::fs::rename(scratch.join("warmup.log"), crate::shaders::cache_dir(game_dir).join("warmup.log"));
     let _ = std::fs::remove_dir_all(&scratch);
-    native_translate_shaders(game_dir, cancel, gentle, log)
+    let line = native_translate_shaders(game_dir, cancel, gentle, log)?;
+    Ok(line.or_else(|| (!ended.clean()).then(|| format!("The warm-up run {}. Shaders it did not reach are prepared the first time the game needs them.", ended.short()))))
+}
+
+/// How the warm-up's game run ended. 124 is the clean end: --max-seconds was up (pkp_main deadline_thread).
+struct WarmUpEnd {
+    code: Option<i32>,
+    signal: Option<i32>,
+    /// still running at the launcher's own limit
+    killed: bool,
+    seconds: u64,
+    /// the report the freeze watchdog wrote during the run, if any
+    froze: Option<PathBuf>,
+}
+
+impl WarmUpEnd {
+    fn clean(&self) -> bool {
+        self.code == Some(124) && self.froze.is_none()
+    }
+
+    fn short(&self) -> String {
+        if self.froze.is_some() {
+            format!("froze after {} s", self.seconds)
+        } else if self.killed {
+            format!("was stopped after {} s", self.seconds)
+        } else if let Some(sig) = self.signal {
+            format!("crashed after {} s (signal {sig})", self.seconds)
+        } else {
+            match self.code {
+                Some(124) => format!("finished after {} s", self.seconds),
+                Some(c) => format!("stopped after {} s (exit code {c})", self.seconds),
+                None => format!("ended after {} s", self.seconds),
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        let mut s = format!("warm-up run {}", self.short());
+        if let Some(p) = &self.froze {
+            s += &format!("; freeze report {}", p.display());
+        }
+        if !self.clean() {
+            s += &format!(" (a clean run lasts {} s and ends with exit code 124); its log is shader_cache/warmup.log", crate::shaders::WARMUP_SECONDS);
+        }
+        s
+    }
+}
+
+#[cfg(unix)]
+fn exit_signal(s: std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&s)
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// A freeze report in `game_dir` written since `since`: the game's name, or the runtime library's that runtimes before
+/// #1163 gave it on Linux and macOS.
+fn freeze_report_since(game_dir: &Path, since: std::time::SystemTime) -> Option<PathBuf> {
+    ["pkp_freeze.txt", "libpkp_rt_freeze.txt"].iter().map(|n| game_dir.join(n)).find(|p| {
+        std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= since)
+    })
 }
 
 /// Linux and macOS, before every Play: what shaders::prepare is on Windows. A cache that never received a run-time block (Set up's
@@ -523,6 +601,24 @@ pub fn memory_is_short() -> bool {
     level.is_some_and(|l| l >= 4) || ratio.is_some_and(|f| f < 0.06)
 }
 
+/// macOS: the kernel's pressure level and the free share, for a log line when a tool dies of a signal. None elsewhere.
+#[cfg(target_os = "macos")]
+pub fn memory_state_note() -> Option<String> {
+    let level = memory_pressure_level().map_or("unknown".to_string(), |l| match l {
+        1 => "normal".to_string(),
+        2 => "warning".to_string(),
+        4 => "critical".to_string(),
+        n => format!("level {n}"),
+    });
+    let free = free_memory_ratio().map_or("unknown".to_string(), |f| format!("{:.0} %", f * 100.0));
+    Some(format!("pressure {level}, free {free}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn memory_state_note() -> Option<String> {
+    None
+}
+
 /// Windows and Linux: nothing to watch here -- the game's own memguard ([memory] limit_gb) is the guard.
 #[cfg(not(target_os = "macos"))]
 pub fn memory_is_short() -> bool {
@@ -749,6 +845,30 @@ mod tests {
         rows(3);
         std::fs::write(crate::shaders::cache_dir(&dir).join("warmup_tried"), "").unwrap();
         assert!(!native_needs_warm_up(&dir), "Play tried it already");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_up_end_says_how_the_run_ended() {
+        let end = |code, signal, killed, froze: Option<&str>| WarmUpEnd { code, signal, killed, seconds: 61, froze: froze.map(PathBuf::from) };
+        assert!(end(Some(124), None, false, None).clean());
+        assert!(!end(Some(124), None, false, Some("g/pkp_freeze.txt")).clean(), "a freeze report means it froze, whatever the code");
+        assert_eq!(end(Some(124), None, false, Some("g/pkp_freeze.txt")).short(), "froze after 61 s");
+        assert_eq!(end(None, Some(9), false, None).short(), "crashed after 61 s (signal 9)");
+        assert_eq!(end(Some(3), None, false, None).short(), "stopped after 61 s (exit code 3)");
+        assert_eq!(end(None, None, true, None).short(), "was stopped after 61 s");
+        assert!(end(Some(3), None, false, None).describe().contains("shader_cache/warmup.log"));
+    }
+
+    #[test]
+    fn freeze_report_counts_only_this_run() {
+        let dir = std::env::temp_dir().join(format!("pkp_freeze_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libpkp_rt_freeze.txt"), "old").unwrap();
+        let since = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        assert!(freeze_report_since(&dir, since).is_none(), "a report from before the run");
+        assert_eq!(freeze_report_since(&dir, std::time::UNIX_EPOCH), Some(dir.join("libpkp_rt_freeze.txt")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,4 +1,4 @@
-// Achievements: a mirror of the Modtopia community tracker. The hub's list with everyone's counts and the pictures (Rust, achievements.rs:
+// Achievements: a mirror of the Modtopia community tracker. The mod's list with everyone's counts and the pictures (Rust, achievements.rs:
 // the launcher only reads, never reports), what this player has earned (the mod's earned.tsv), and the state of the Community Achievements
 // mod with the one action that fits it. What the page says and groups is ../achievements-model.js. The mod's switch and its sharing
 // setting go through the Mods page's commands (mods.rs), so there is one way into the mods folder. The launcher keeps the mod and its
@@ -87,7 +87,7 @@ export async function render(el, _ctx) {
   }
 
   function creditsHtml() {
-    return `<p class="faint ach-note">${esc(t('Counts from the Modtopia community service: players of the parent project and Recompia together. Names and descriptions are the hub\'s own, in English. Pictures: Microsoft Fluent Emoji (MIT).'))}</p>
+    return `<p class="faint ach-note">${esc(t('Counts from the Modtopia community service: players of the parent project and Recompia together. Names and descriptions are the mod\'s own, in English. Pictures: the Modtopia contributors (MIT).'))}</p>
       <div class="cluster"><button class="btn quiet sm" data-act="licence">${icon('file-text')}${esc(t('Pictures\' licence'))}</button></div>`;
   }
 
@@ -100,16 +100,10 @@ export async function render(el, _ctx) {
       body.innerHTML = `<div class="empty">${icon('loader-circle', 'spin')}</div>`;
       return;
     }
-    const offline = view.offline ? banner('warn', 'triangle-alert', t('The mod hub cannot be reached: this is the last list the launcher saw.')) : '';
-    if (!view.available) {
-      body.innerHTML = `${offline}<div class="empty glass">${icon('trophy')}<strong>${esc(t('The list of achievements is not available right now'))}</strong>
-        <span>${esc(t('Try again later, with the internet connection on.'))}</span></div>${modHtml()}`;
-      return;
-    }
     let counts = '';
     if (!view.stats) counts = banner('info', 'info', t('Everyone\'s counts are not available right now.'));
     else if (view.stats.kept) counts = banner('warn', 'triangle-alert', t('The counts cannot be reached: these are the last ones the launcher saw.'));
-    body.innerHTML = `${offline}${counts}${modHtml()}${summaryHtml()}${rarestHtml()}
+    body.innerHTML = `${counts}${modHtml()}${summaryHtml()}${rarestHtml()}
       ${groupList(view.list).map((g) => `<section class="ach-group"><h2>${esc(g.title)}</h2>${g.items.map(itemHtml).join('')}</section>`).join('')}
       ${creditsHtml()}`;
   }

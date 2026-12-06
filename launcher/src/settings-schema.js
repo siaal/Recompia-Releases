@@ -8,7 +8,9 @@
 // A source is { pkp, controls, config, controls_exists }: read_settings' `section.key` maps plus get_config.
 // An edit is { file, section, key, value }. file 'pkp' and 'controls' go to write_settings, 'config' to save_config.
 //
-// A section: { id, icon (a Font Awesome solid name for faIcon), label, groups }.
+// A section: { id, icon (a Font Awesome solid name for faIcon), label, groups, launcher }. A section, group or row marked `launcher` is
+// launcher-wide (every game shows it, games.js shownIn); everything else is a game setting, shown only in a game with game settings.
+// `games: [...]` narrows any of them to those games.
 // Field: { id, label, type, at, def, options, min, max, step, suffix, ... }
 //   type     segmented | select | choice | size | toggle | slider | path | clock
 //   at       where it lives: controls(), pkp() or config(); an array when it has two keys
@@ -26,7 +28,7 @@
 import { num, t } from './i18n.js';
 import { playTimeLine } from './play-time-model.js';
 import { previewItem } from './prompt-pack-model.js';
-import { shownIn } from './games.js';
+import { LOOKS, gameIds, gameOf, shownIn, themed } from './games.js';
 import controlsSchema from '../../runtime/docs/controls_schema.json' with { type: 'json' };
 import gameIniSchema from '../../runtime/docs/pkp_ini_schema.json' with { type: 'json' };
 
@@ -382,6 +384,16 @@ function gameplayRows() {
   ]);
 }
 
+/** The gameplay mods' rows, made once: Settings > Gameplay and the Mods page's Native mods (NATIVE_MODS) draw these same objects, so
+ *  both read and write the same keys through the same fields (FIELDS) and the same writer. */
+const GAMEPLAY_ROWS = gameplayRows();
+const GAMEPLAY_NOTE = { id: 'gameplay_note', type: 'note', note: () => ({ text: t('New ways of playing: switch each one on or off here. They take effect the next time the game starts, and they need the game built with this version (Set up again once after an update).') }) };
+
+/** The Mods page's Native mods (pages/mods.js through pages/settings/panel.js): a section of its own, never one of Settings' pills. The keys
+ *  are the active player's (scope player in the schema: player_settings.rs routes them to the active profile's player.ini), so they are
+ *  the same in Solo and Co-op and do not follow the Mods page's profile or co-op save picker. */
+export const NATIVE_MODS = { id: 'native_mods', groups: [{ title: '', rows: [GAMEPLAY_NOTE, ...GAMEPLAY_ROWS] }] };
+
 export const DLSS_DOWNLOAD = {
   title: t('Download DLSS?'),
   html: `<p>NVIDIA licenses this file separately, so it does not come with the launcher. It comes from NVIDIA's DLSS repository on GitHub, and its version and hash are checked.</p>
@@ -395,6 +407,15 @@ export const IMPORT_FACTS = t('Your current save moves to a backup folder first,
 // (coop_launch.rs) and plays its own save folder, so the Online rows, profiles, saves, backups and the game clock are singleplayer
 // only; the install (game files, Set up, shaders, Steam, art, updates, repair) is looked after from Recompia.
 const SINGLEPLAYER = ['recompia'];
+// Recompia's own rows among the launcher-wide ones (its Discord, its bug reports, its legal note): both its games
+const RECOMPIA = gameIds((g) => g.product === 'recompia');
+// the player's colours: only the games that take them (games.js `look`)
+const THEMED = gameIds(themed);
+
+/** One credit row per fixed look whose art is not ours (games.js LOOKS), in the games that show it (none yet: no row). */
+const lookCredits = () => Object.entries(LOOKS).map(([look, l]) => ({
+  id: `${look}_art_credit`, games: gameIds((g) => g.look === look), label: l.name, type: 'info', value: l.credit,
+}));
 
 export const SECTIONS = [
   {
@@ -719,8 +740,9 @@ export const SECTIONS = [
       {
         title: t('Gameplay'),
         rows: [
-          { id: 'gameplay_note', type: 'note', note: () => ({ text: t('New ways of playing: switch each one on or off here. They take effect the next time the game starts, and they need the game built with this version (Set up again once after an update).') }) },
-          ...gameplayRows(),
+          GAMEPLAY_NOTE,
+          { id: 'gameplay_native_mods', label: t('Native mods'), type: 'info', value: t('Also under Mods > Native mods'), actions: [{ act: 'native-mods', label: t('Open'), icon: 'puzzle' }] },
+          ...GAMEPLAY_ROWS,
         ],
       },
       {
@@ -774,7 +796,6 @@ export const SECTIONS = [
             id: 'romfs_mod_note', games: SINGLEPLAYER, type: 'note',
             note: () => ({ text: t("Choose the folder that holds the same files and folders as the game's romfs (for example LD_C0_R.BIN at its top level), not the folder around it. Its files replace the game's files with the same path.") }),
           },
-          { id: 'minimize_on_play', label: t('Minimise while playing'), type: 'toggle', at: config('minimize_on_play'), def: false },
           { id: 'discord_presence', label: t('Show on Discord while playing'), type: 'toggle', at: config('discord_presence'), def: false },
         ],
       },
@@ -799,19 +820,26 @@ export const SECTIONS = [
     ],
   },
   {
-    id: 'about',
-    icon: 'circle-info',
-    label: t('About'),
+    // the launcher's own: every game shows it (a game without game settings shows only this and About)
+    id: 'launcher',
+    icon: 'rocket',
+    label: t('Launcher'),
+    launcher: true,
     groups: [
       {
         title: '',
         rows: [
+          // not a file setting: the language is per PC like the colours (i18n.js), so the row has no `at` and pages/settings.js hands the pick to setLanguage
+          { id: 'language', label: t('Language'), type: 'language' },
+          // read by every game's Play (play.rs, zonith_cmds.rs)
+          { id: 'minimize_on_play', label: t('Minimise while playing'), type: 'toggle', at: config('minimize_on_play'), def: false },
           { id: 'version', label: t('Version'), type: 'info', value: (env) => env.version, selectable: true },
           // the channel and version picker (pages/version-picker.js): the same two dropdowns as next to Play. launcher.json `channel` and
-          // `picked_version` are saved by the picker itself (a pick can start an install), so the row has no `at`
-          { id: 'version_pick', games: SINGLEPLAYER, label: t('Update channel'), type: 'version' },
+          // `picked_version` are saved by the picker itself (a pick can start an install), so the row has no `at`. The launcher comes in
+          // Recompia's release (update.rs), so its channel and its update are the launcher's in every game
+          { id: 'version_pick', label: t('Update channel'), type: 'version' },
           {
-            id: 'version_note', games: SINGLEPLAYER, type: 'note', when: (v, env) => !!env.pickerNote,
+            id: 'version_note', type: 'note', when: (v, env) => !!env.pickerNote,
             note: (env) => ({ text: env.pickerNote }),
           },
           {
@@ -823,29 +851,18 @@ export const SECTIONS = [
             ],
           },
           {
-            id: 'updates', games: SINGLEPLAYER, label: t('Updates'), type: 'info', value: (env) => env.updateText,
+            id: 'updates', label: t('Updates'), type: 'info', value: (env) => env.updateText,
             actions: (env) => [
               ...(env.canUpdate ? [{ act: 'update', label: t('Update'), icon: 'download', primary: true }] : []),
               { act: 'check-updates', label: t('Check for updates'), icon: 'refresh-cw', disabled: env.checking },
             ],
           },
-          // not a file setting: the language is per PC like the colours (i18n.js), so the row has no `at` and pages/settings.js hands the pick to setLanguage
-          { id: 'language', label: t('Language'), type: 'language' },
-          { id: 'licence', label: t('Licence'), type: 'info', value: 'GPL-3.0-or-later' },
-          { id: 'built_with', label: t('Built with'), type: 'info', value: t('Tauri 2, Lucide (ISC), Inter (OFL)') },
-          { id: 'repo', label: t('Source code'), type: 'info', actions: (env) => [open(`${SOURCE_URL}/tree/v${env.version}`, 'GitHub')] },
-          // every launcher option (--play --profile, --set-up, --host) in one table; cli.rs --help points at the same page
-          { id: 'command_line', label: t('Command line options'), type: 'info', actions: (env) => [open(`${SOURCE_URL}/blob/v${env.version}/docs/command-line.md`, 'GitHub')] },
-          { id: 'licences', label: t('Licences'), type: 'info', actions: [{ act: 'licences-open', label: t('Open folder'), icon: 'folder-open' }] },
-          { id: 'privacy', label: t('Privacy'), type: 'info', actions: [open(PRIVACY_URL, 'GitHub')] },
-          { id: 'community', label: t('Community'), type: 'info', value: t('Recompia Discord: help, testing and chat'), actions: [open(DISCORD_URL, t('Join Discord'))] },
-          { id: 'meadow-credit', label: 'Meadow', type: 'info', value: t('Original artwork made for the project') },
-          { id: 'bug', label: t('Report a bug'), type: 'info', actions: [open(`${REPO_URL}/issues/new/choose`)] },
         ],
       },
       {
-        // the launcher's colours and pictures (themes.js, src-tauri/src/themes.rs); per PC, so no row has an `at`
-        title: t('Themes'),
+        // the launcher's colours and pictures (themes.js, src-tauri/src/themes.rs); per PC, so no row has an `at`. Only in the games that
+        // take the player's colours
+        title: t('Themes'), games: THEMED,
         rows: [
           {
             id: 'themes_note', type: 'note',
@@ -869,6 +886,30 @@ export const SECTIONS = [
             note: (env) => ({ kind: 'danger', text: env.themePacks.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`).join(' ') }),
           },
           { id: 'theme_folder', label: t('Themes folder'), type: 'info', actions: [{ act: 'theme-open-folder', label: t('Open folder'), icon: 'folder-open' }] },
+          { id: 'meadow-credit', label: 'Meadow', type: 'info', value: t('Original artwork made for the project') },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'about',
+    icon: 'circle-info',
+    label: t('About'),
+    launcher: true,
+    groups: [
+      {
+        title: '',
+        rows: [
+          { id: 'licence', label: t('Licence'), type: 'info', value: 'GPL-3.0-or-later' },
+          { id: 'built_with', label: t('Built with'), type: 'info', value: t('Tauri 2, Lucide (ISC), Inter (OFL)') },
+          { id: 'repo', label: t('Source code'), type: 'info', actions: (env) => [open(`${SOURCE_URL}/tree/v${env.version}`, 'GitHub')] },
+          // every launcher option (--play --profile, --set-up, --host) in one table; cli.rs --help points at the same page. They start Recompia
+          { id: 'command_line', games: RECOMPIA, label: t('Command line options'), type: 'info', actions: (env) => [open(`${SOURCE_URL}/blob/v${env.version}/docs/command-line.md`, 'GitHub')] },
+          { id: 'licences', label: t('Licences'), type: 'info', actions: [{ act: 'licences-open', label: t('Open folder'), icon: 'folder-open' }] },
+          { id: 'privacy', label: t('Privacy'), type: 'info', actions: [open(PRIVACY_URL, 'GitHub')] },
+          { id: 'community', games: RECOMPIA, label: t('Community'), type: 'info', value: t('Recompia Discord: help, testing and chat'), actions: [open(DISCORD_URL, t('Join Discord'))] },
+          ...lookCredits(),
+          { id: 'bug', games: RECOMPIA, label: t('Report a bug'), type: 'info', actions: [open(`${REPO_URL}/issues/new/choose`)] },
         ],
       },
       {
@@ -892,7 +933,7 @@ export const SECTIONS = [
         ],
       },
       {
-        title: '',
+        title: '', games: RECOMPIA,
         rows: [{
           id: 'legal', type: 'note',
           note: () => ({ text: t('No game files are included. You need your own copy of the game, from a console you own. This project is not affiliated with or endorsed by Nintendo, The Pokemon Company or Koei Tecmo.') }),
@@ -973,11 +1014,19 @@ export function isAvailable(f, src) {
 
 export const isEnabled = (f, src, env) => isAvailable(f, src) && !f.lock?.(env);
 
-/** The sections shown in game `id` (games.js), each holding only its groups and rows shown there; a section left empty is gone. FIELDS
- *  keeps every row whatever the game: a row hidden in one game still reads and writes the same key. */
-export const sectionsIn = (id) => SECTIONS.filter((s) => shownIn(s, id))
-  .map((s) => ({ ...s, groups: s.groups.filter((g) => shownIn(g, id)).map((g) => ({ ...g, rows: g.rows.filter((r) => shownIn(r, id)) })) }))
-  .filter((s) => s.groups.some((g) => g.rows.length));
+/** The sections shown in game `id` (games.js), each holding only its groups and rows shown there; a section left empty is gone. A
+ *  section or group marked `launcher` makes all it holds launcher-wide. FIELDS keeps every row whatever the game: a row hidden in one
+ *  game still reads and writes the same key. */
+export const sectionsIn = (id) => {
+  const game = gameOf(id);
+  return SECTIONS.filter((s) => shownIn(s, game))
+    .map((s) => ({
+      ...s,
+      groups: s.groups.filter((g) => shownIn(g, game, !!s.launcher))
+        .map((g) => ({ ...g, rows: g.rows.filter((r) => shownIn(r, game, !!(s.launcher || g.launcher))) })),
+    }))
+    .filter((s) => s.groups.some((g) => g.rows.length));
+};
 
 /** The rows of a group with `expand` entries unfolded and hidden rows gone. */
 export const rowsOf = (group, values, env) => group.rows.flatMap((r) => (r.expand ? r.expand(env) : [r])).filter((r) => isVisible(r, values, env));

@@ -12,17 +12,20 @@ num() {  # num JQ_FILTER -> a plain number
   jq -r "$1" "$in"
 }
 
-# Drafts are not public: leave them out. A platform file is a win64 zip or a linux-x64 tarball.
-plat='[.assets[]? | select(.name | test("win64|linux-x64")) | .download_count] | add // 0'
-win='[.assets[]? | select(.name | test("win64")) | .download_count] | add // 0'
-lin='[.assets[]? | select(.name | test("linux-x64")) | .download_count] | add // 0'
+# Drafts are not public: leave them out, and the permanent `sources` release (source archives, not a version). A platform file is a
+# Windows x64 zip or a Linux x64 tarball: -windows-x64.zip and -linux-x86_64.tar.gz, and the old-name copies older releases carry
+# (-win64.zip, -linux-x64.tar.gz).
+plat='[.assets[]? | select(.name | test("win64|windows-x64|linux-x64|linux-x86_64")) | .download_count] | add // 0'
+win='[.assets[]? | select(.name | test("win64|windows-x64")) | .download_count] | add // 0'
+lin='[.assets[]? | select(.name | test("linux-x64|linux-x86_64")) | .download_count] | add // 0'
+rel='(.draft | not) and (.tag_name | startswith("v"))'
 
-win_all=$(num "[.[] | select(.draft | not) | $win] | add // 0")
-lin_all=$(num "[.[] | select(.draft | not) | $lin] | add // 0")
+win_all=$(num "[.[] | select($rel) | $win] | add // 0")
+lin_all=$(num "[.[] | select($rel) | $lin] | add // 0")
 all=$((win_all + lin_all))
-latest=$(num "[.[] | select((.draft | not) and (.prerelease | not))] | first | if . == null then 0 else ($plat) end")
-test_n=$(num "[.[] | select((.draft | not) and .prerelease) | $plat] | add // 0")
-test_tag=$(num "[.[] | select((.draft | not) and .prerelease)] | first | .tag_name // empty")
+latest=$(num "[.[] | select($rel and (.prerelease | not))] | first | if . == null then 0 else ($plat) end")
+test_n=$(num "[.[] | select($rel and .prerelease) | $plat] | add // 0")
+test_tag=$(num "[.[] | select($rel and .prerelease)] | first | .tag_name // empty")
 
 fmt() { awk -v n="$1" 'BEGIN { if (n >= 1000) printf "%.1fk", n / 1000; else print n }'; }
 

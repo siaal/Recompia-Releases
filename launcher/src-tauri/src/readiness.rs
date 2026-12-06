@@ -155,6 +155,19 @@ pub fn setup_started(dir: &Path) -> bool {
     !shaders::read_marker(dir).romfs.is_empty() || dir.join("build").join("state.json").is_file()
 }
 
+/// Linux and macOS: why Set up cannot start from the chosen game files, as the Windows path says it (no_files, bad_files).
+/// None when dump::scan picks a candidate, the same check setup_run makes first.
+fn native_dump_refusal(cfg: &Config) -> Option<Readiness> {
+    if cfg.dump_dir.trim().is_empty() {
+        return Some(Readiness::of("no_files", "Choose your game files first."));
+    }
+    let report = dump::scan(&cfg.dump_dir);
+    if report.chosen.is_some() {
+        return None;
+    }
+    Some(Readiness::of("bad_files", format!("The game files at {} are not usable: {}", cfg.dump_dir, report.errors.join(" "))))
+}
+
 /// The one answer to "can Play run": the Play command and the page's main button both come here, so they cannot disagree.
 pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
     // macOS: the game is a native build and reads its own pkp.ini. When the package carries the builder, pkp does not exist
@@ -164,12 +177,18 @@ pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
         let tools = crate::paths::exe_dir().join("tools");
         let package_b = crate::gamebuild::is_package_b(&tools);
         let exe = crate::host::game_exe(dir);
+        // Set up starts from dump::scan (setup_run): a remembered folder that was moved or deleted must ask for the files again,
+        // not offer a Set up that stops at once with "Choose usable game files first." on every press (#1070)
+        let setup = |detail: &str| match native_dump_refusal(cfg) {
+            Some(r) => refuse(r),
+            None => refuse(Readiness::of("setup", detail)),
+        };
         if package_b {
             if cfg.dump_dir.trim().is_empty() {
                 return refuse(Readiness::of("no_files", "Choose your game files first."));
             }
             if !exe.is_file() || !crate::gamebuild::is_built(dir, &tools, cfg.build_options_for(dir)) {
-                return refuse(Readiness::of("setup", "Press Set up to build the game from your files and prepare its shaders."));
+                return setup("Press Set up to build the game from your files and prepare its shaders.");
             }
         } else if !exe.is_file() {
             return refuse(Readiness::of(
@@ -181,7 +200,7 @@ pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
             return refuse(Readiness::of("no_files", format!("pkp.ini was not found in {}. It needs [fs] exefs and [fs] romfs.", dump::fwd(dir))));
         }
         if !crate::shaders::is_complete(dir) {
-            return refuse(Readiness::of("setup", "Press Set up to extract and translate the game's shaders."));
+            return setup("Press Set up to extract and translate the game's shaders.");
         }
         return Probe { readiness: Readiness::of("ready", ""), paths: None, dump: None };
     }

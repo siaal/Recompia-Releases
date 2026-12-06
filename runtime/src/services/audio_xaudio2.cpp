@@ -198,6 +198,18 @@ private:
     std::atomic<uint32_t> queue_low_frames_{0xffffffffu};
     std::atomic<bool> started_{false};   // a buffer has been submitted since open()
     std::atomic<bool> starved_{false};   // the device is out of buffers now; an underrun is counted once per such stretch
+
+    // The engine's own counters (sample_engine, write thread only while Running). Glitches restart at 0 with each engine, so
+    // the sum over earlier engines is kept apart.
+    void sample_engine() noexcept;
+    std::chrono::steady_clock::time_point engine_sampled_{};
+    uint64_t engine_glitches_raw_ = 0;            // this engine's GlitchesSinceEngineStarted at the last sample
+    uint32_t glitch_warns_ = 0;                   // samples with a miss logged on their own so far
+    std::atomic<uint64_t> glitches_before_{0};    // glitches of the engines before this one
+    std::atomic<uint64_t> glitches_now_{0};
+    std::atomic<uint32_t> engine_latency_{0};
+    std::atomic<uint32_t> engine_cpu_permille_{0};
+    std::atomic<uint32_t> mix_rate_{0};
 };
 
 bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
@@ -264,6 +276,19 @@ bool XAudio2Sink::create_device(bool initial) {
         teardown_device();
         return false;
     }
+
+    // the device's own mix format: a source at another rate is resampled by the engine, a cost and a quality step the queue
+    // counters never show (#1030)
+    {
+        XAUDIO2_VOICE_DETAILS md{};
+        master_->GetVoiceDetails(&md);
+        mix_rate_.store(md.InputSampleRate, std::memory_order_relaxed);
+        NXLOG_I("audio", "xaudio2: device mixes %u ch at %u Hz; the game's %u ch at %u Hz %s", md.InputChannels, md.InputSampleRate, channels,
+                sample_rate, md.InputSampleRate == sample_rate ? "go through unchanged" : "are resampled to it");
+    }
+    glitches_before_.fetch_add(engine_glitches_raw_, std::memory_order_relaxed);
+    engine_glitches_raw_ = 0;
+    engine_sampled_ = {};
 
     // Stereo is plain PCM; 5.1 needs WAVEFORMATEXTENSIBLE with the channel mask.
     WAVEFORMATEXTENSIBLE wfx{};
@@ -380,11 +405,34 @@ uint32_t XAudio2Sink::write(const int16_t* pcm, uint32_t frames) {
         adopt_device();
         st = state_.load(std::memory_order_acquire);
     }
+    if (st == kRunning) sample_engine();
     const uint32_t accepted = (pcm && frames) ? (st == kRunning ? submit(pcm, frames) : standin_write(frames)) : 0;
     frames_written_.fetch_add(frames, std::memory_order_relaxed);
     frames_accepted_.fetch_add(accepted, std::memory_order_relaxed);
     frames_dropped_.fetch_add(frames - accepted, std::memory_order_relaxed);
     return accepted;
+}
+
+// Twice a second at most: GetPerformanceData is cheap, but the stats line is every 10 s.
+void XAudio2Sink::sample_engine() noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    if (!engine_ || now - engine_sampled_ < std::chrono::milliseconds(500)) return;
+    engine_sampled_ = now;
+    XAUDIO2_PERFORMANCE_DATA pd{};
+    engine_->GetPerformanceData(&pd);
+    // the first 20 samples with a miss are logged on their own; later ones only in the 10 s stats line's glitch count
+    if (pd.GlitchesSinceEngineStarted > engine_glitches_raw_ && glitch_warns_ < 20 && ++glitch_warns_) {
+        NXLOG_W("audio", "xaudio2: the engine missed %llu pass(es) since the last sample (%llu with this device); latency %u frames, "
+                "audio thread %u of %llu cycles",
+                static_cast<unsigned long long>(pd.GlitchesSinceEngineStarted - engine_glitches_raw_),
+                static_cast<unsigned long long>(pd.GlitchesSinceEngineStarted), pd.CurrentLatencyInSamples,
+                static_cast<unsigned>(pd.AudioCyclesSinceLastQuery), static_cast<unsigned long long>(pd.TotalCyclesSinceLastQuery));
+    }
+    engine_glitches_raw_ = pd.GlitchesSinceEngineStarted;
+    glitches_now_.store(glitches_before_.load(std::memory_order_relaxed) + pd.GlitchesSinceEngineStarted, std::memory_order_relaxed);
+    engine_latency_.store(pd.CurrentLatencyInSamples, std::memory_order_relaxed);
+    if (pd.TotalCyclesSinceLastQuery)
+        engine_cpu_permille_.store(static_cast<uint32_t>(pd.AudioCyclesSinceLastQuery * 1000ull / pd.TotalCyclesSinceLastQuery), std::memory_order_relaxed);
 }
 
 uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames) {
@@ -511,6 +559,11 @@ SinkStats XAudio2Sink::stats() {
     const uint32_t low = queue_low_frames_.load(std::memory_order_relaxed);
     s.queued_low_frames = low == 0xffffffffu ? 0 : low;
     s.sample_rate = rate_;
+    s.device_stats = true;
+    s.device_glitches = glitches_now_.load(std::memory_order_relaxed);
+    s.device_latency_frames = engine_latency_.load(std::memory_order_relaxed);
+    s.device_mix_rate = mix_rate_.load(std::memory_order_relaxed);
+    s.device_cpu_permille = engine_cpu_permille_.load(std::memory_order_relaxed);
     return s;
 }
 

@@ -36,6 +36,22 @@ ModuleObj* main_module() {
     return g_main_module;
 }
 
+// The running program's file (empty when the system cannot say).
+std::string executable_path() {
+    char buf[4096];
+#if defined(__APPLE__)
+    uint32_t n = static_cast<uint32_t>(sizeof buf);
+    if (_NSGetExecutablePath(buf, &n) == 0) return buf;
+#else
+    const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n > 0) {
+        buf[n] = 0;
+        return buf;
+    }
+#endif
+    return {};
+}
+
 }  // namespace
 
 // ==================================================================================================================
@@ -128,7 +144,13 @@ DWORD nxos_get_module_file_name(HMODULE mod, char* out, DWORD cap) {
     if (!out || cap == 0) return 0;
     std::string path;
     if (!mod) {
-        path = main_module()->path;
+        // Windows answers the program (pkp.exe), not this library. main_module() is the library dladdr names (libpkp_rt.dylib /
+        // .so), which made every "<exe>_crash.txt" / "_freeze.txt" / "_fatal.txt" a libpkp_rt_*.txt the launcher never looks
+        // for (#1163): the executable path comes first, the library only when the system cannot say it.
+#if !defined(__ANDROID__)
+        path = executable_path();
+#endif
+        if (path.empty()) path = main_module()->path;
 #if defined(__ANDROID__)
         // An app has no program folder of its own: the runtime library sits in the read-only nativeLibraryDir. Files the runtime
         // keeps "next to the exe" (crash and freeze reports, asset folders) belong in the game folder, the working directory
@@ -145,20 +167,7 @@ DWORD nxos_get_module_file_name(HMODULE mod, char* out, DWORD cap) {
         }
         path = m->path;
     }
-    if (path.empty()) {
-#if defined(__APPLE__)
-        char buf[4096];
-        uint32_t n = static_cast<uint32_t>(sizeof buf);
-        if (_NSGetExecutablePath(buf, &n) == 0) path = buf;
-#else
-        char buf[4096];
-        const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-        if (n > 0) {
-            buf[n] = 0;
-            path = buf;
-        }
-#endif
-    }
+    if (path.empty()) path = executable_path();
     const size_t n = std::min<size_t>(path.size(), cap - 1);
     std::memcpy(out, path.data(), n);
     out[n] = 0;

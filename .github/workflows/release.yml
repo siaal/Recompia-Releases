@@ -4,9 +4,10 @@
 # only the toolchain it needs; four package jobs put a platform's three artifacts together; publish uploads every archive and
 # writes one SHA256SUMS.txt and a build provenance attestation for every archive. Nothing in a package comes from an earlier
 # release: what is not built here is downloaded from its own project and checked against a pinned SHA-256 (the Windows tools in
-# fetch-windows-tools.ps1). Each package job makes two archives of one tree (release_names.rs in the launcher): Recompia-<v>-<token>
-# with Recompia(.exe|.AppImage) and the starter under the old name, and the old-name copy PokopiaRecomp-<v>-<old token> with the full
-# launcher under the old name, the only archive a launcher from before the rename can match (shipped for three releases after it). The two Linux architectures are separate jobs on their own runners (ubuntu-22.04 and
+# fetch-windows-tools.ps1). Each package job makes one archive (release_names.rs in the launcher): Recompia-<v>-<token> with
+# Recompia(.exe|.AppImage) and the starter under the old name, so shortcuts of an install from before the rename keep working. The GPL
+# and LGPL source archives (sources job) are attached to every version release with its packages: an immutable release takes no file
+# after it is published, so the fork keeps no shared `sources` release. The two Linux architectures are separate jobs on their own runners (ubuntu-22.04 and
 # ubuntu-22.04-arm): nothing is cross-compiled, so a native arm64 package is built by the same commands as the x64 one.
 # Android is a fifth package beside them: android-toolchain (the phone's own clang, cached) and android-apk (the app, one APK),
 # published with the archives.
@@ -41,6 +42,9 @@ env:
   RYUBING_COMMIT: a82350bb774f70fcbd41c9987bf67a3775409963
   # MoltenVK, the Vulkan driver of the macOS package: the release archive the runtime links against and the package ships
   MOLTENVK_VERSION: v1.4.2
+  # the libusb source release the Windows package's unchanged libusb-1.0.dll is built from (sources job; runtime/cmake/gfx_deps.cmake)
+  LIBUSB_VERSION: 1.0.30
+  LIBUSB_SHA256: fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf
   # the release this run publishes: the pushed tag, or a manual run's release_tag; empty = build only
   REL_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
 
@@ -52,6 +56,8 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      pokohex_source: ${{ steps.src.outputs.pokohex_source }}
+      libusb_source: ${{ steps.src.outputs.libusb_source }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +80,17 @@ jobs:
           # every other job reads these: one place validates the ref and parses the tag
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+      # The file names of the GPL and LGPL source archives this build ships, named once here: the sources job builds them under
+      # these names and the release notes link to them on the permanent `sources` release.
+      - name: Source archive names
+        id: src
+        run: |
+          short=$(tr -d ' \r\n' < launcher/pokohex/PIN | cut -c1-12)
+          echo "POKOHEX_SOURCE=PokoHex-source-$short.tar.gz" >> "$GITHUB_ENV"
+          echo "LIBUSB_SOURCE=libusb-$LIBUSB_VERSION.tar.bz2" >> "$GITHUB_ENV"
+          echo "pokohex_source=PokoHex-source-$short.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "libusb_source=libusb-$LIBUSB_VERSION.tar.bz2" >> "$GITHUB_OUTPUT"
 
       - name: Create the release
         if: env.REL_TAG != ''
@@ -101,7 +118,7 @@ jobs:
           printf '%s\n' "$notes" > build-notes.md
           if [ "$PRERELEASE" = true ]; then
             # what was merged since the previous release; a failure here never blocks the release
-            if prev=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null) && [ -n "$prev" ]; then
+            if prev=$(gh release list --exclude-drafts --limit 20 --json tagName --jq '[.[].tagName | select(startswith("v"))][0] // empty' 2>/dev/null) && [ -n "$prev" ]; then
               { git fetch --quiet --unshallow origin 2>/dev/null || true; git fetch --quiet origin "+refs/tags/$prev:refs/tags/$prev" 2>/dev/null || true; } || true
               changes=$(git log --merges --format='%H' "$prev..HEAD" 2>/dev/null | while read -r h; do
                 subject=$(git show -s --format='%s' "$h")
@@ -118,6 +135,9 @@ jobs:
           fi
           # the release fork (FORK.md): what this build is and how to check a download
           printf '\n\n### About this build\nBuilt from source by [%s](https://github.com/%s) ([FORK.md](https://github.com/%s/blob/main/FORK.md)): no earlier release is reused, and every archive is attested. Check one with `gh attestation verify <archive> -R %s --signer-workflow %s/.github/workflows/release.yml`.\n' "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" >> build-notes.md
+          # the GPL and LGPL source offer: the sources job's archives are attached to this release
+          printf '\n\nSource code of the GPL and LGPL components in this build: %s and %s, attached to this release.\n' \
+            "$POKOHEX_SOURCE" "$LIBUSB_SOURCE" >> build-notes.md
           build=$(grep -m1 -E "^## ${VERSION//./\\.} \(build ([^)]+)\)" CHANGELOG.md | tr -d '\r' | sed -E 's/^## [^(]*\(build ([^)]+)\).*/\1/' || true)
           title="Recompia $VERSION"
           if [ -n "$build" ]; then title="$title (build $build)"; elif [ "$PRERELEASE" = true ]; then title="$title (Testing)"; fi
@@ -383,6 +403,8 @@ jobs:
 
       - name: Launcher
         working-directory: launcher
+        env:
+          RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}   # mod ratings (ratings_token.rs); a build without it has none
         run: |
           if ($env:REL_TAG) {   # the launcher window shows its own version
             $c = 'src-tauri/tauri.conf.json'; (Get-Content -Raw $c) -replace '"version": "[^"]*"', "`"version`": `"$env:VERSION`"" | Set-Content -NoNewline $c
@@ -494,24 +516,15 @@ jobs:
 
       - name: Check the packages
         run: |
-          # make-release.ps1 already compared each launcher file with the one built for it; here: the two layouts
+          # make-release.ps1 already compared each launcher file with the one built for it; here: the layout
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           function Names([string]$zip) { $a = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path); try { $a.Entries.FullName } finally { $a.Dispose() } }
           $new = Names "build/rel/Recompia-$env:VERSION-windows-x64.zip"
-          $old = Names "build/rel/PokopiaRecomp-$env:VERSION-win64.zip"
           foreach ($f in 'Recompia.exe', 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py',
                       'tools/build/pgo/pkp_pgo.py', 'tools/build/pgo/tools/llvm-profdata.exe', 'tools/build/pgo/tools/libclang_rt.profile.a') {
             if ("Recompia-$env:VERSION/$f" -notin $new) { throw "missing $f in the Recompia zip" }
           }
-          foreach ($f in 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py') {
-            if ("PokopiaRecomp-$env:VERSION/$f" -notin $old) { throw "missing $f in the old-name zip" }
-          }
-          if ("PokopiaRecomp-$env:VERSION/Recompia.exe" -in $old) { throw 'the old-name zip carries Recompia.exe' }
-          # RecompLauncher starts the first program its recomplauncher.json names that is there: in the old-name zip, its own launcher
-          $a = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "build/rel/PokopiaRecomp-$env:VERSION-win64.zip").Path)
-          try { $r = [IO.StreamReader]::new($a.GetEntry("PokopiaRecomp-$env:VERSION/recomplauncher.json").Open()); $m = $r.ReadToEnd() | ConvertFrom-Json; $r.Dispose() } finally { $a.Dispose() }
-          foreach ($part in $m.start, $m.prepare) { if ($part -and $part.program[0] -ne 'PokopiaLauncher.exe') { throw "the old-name zip's recomplauncher.json starts $($part.program[0]) first" } }
-          if ($new.Count -ne $old.Count + 1) { throw "the two zips differ by more than the starter ($($new.Count) and $($old.Count) entries)" }
+          if (@(Get-ChildItem build/rel/*.zip).Count -ne 1) { throw 'build/rel holds more than the Recompia zip' }
           Get-ChildItem build/rel/*.zip | ForEach-Object { "{0}  {1:N0} MiB" -f $_.Name, ($_.Length / 1MB) }
 
       - uses: actions/upload-artifact@v4
@@ -654,6 +667,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1     # linuxdeploy is an AppImage itself; no FUSE on the runner
           NO_STRIP: true
+          RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}   # mod ratings (ratings_token.rs); a build without it has none
         run: |
           if [ -n "$REL_TAG" ]; then   # the launcher window shows its own version
             sed -i -E "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" src-tauri/tauri.conf.json
@@ -792,32 +806,23 @@ jobs:
           mkdir -p build/rel
           sh launcher/scripts/make-linux.sh build/rel "$VERSION"
           # what the launcher and Set up look for: a missing one is a broken package, not a slow one
-          # both trees (make-linux.sh leaves them unpacked next to the archives)
-          new="build/rel/Recompia-$VERSION"
-          old="build/rel/PokopiaRecomp-$VERSION"
-          for pkg in "$new" "$old"; do
-            for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
-                     tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
-                     tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
-                     tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
-                     LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
-                     licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt \
-                     tools/build/pgo/pkp_pgo.py tools/build/pgo/tools/llvm-profdata tools/build/pgo/tools/libclang_rt.profile.a; do
-              test -e "$pkg/$f" || { echo "::error::missing $f in $pkg"; find "$pkg" -maxdepth 3 | head -40; exit 1; }
-            done
-            test -x "$pkg/tools/build/pgo/tools/llvm-profdata"
-            test -x "$pkg/tools/harness/spirv_harness"
-            test -x "$pkg/PokopiaLauncher.AppImage"
+          # the tree (make-linux.sh leaves it unpacked next to the archive)
+          pkg="build/rel/Recompia-$VERSION"
+          for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
+                   tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
+                   tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
+                   tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
+                   LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
+                   licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt \
+                   tools/build/pgo/pkp_pgo.py tools/build/pgo/tools/llvm-profdata tools/build/pgo/tools/libclang_rt.profile.a; do
+            test -e "$pkg/$f" || { echo "::error::missing $f in $pkg"; find "$pkg" -maxdepth 3 | head -40; exit 1; }
           done
-          # the new tree: the AppImage under the new name, the starter script under the old one; the old-name copy: the AppImage
-          # under the old name and no starter
-          test -x "$new/Recompia.AppImage"
-          [ "$(head -c 2 "$new/PokopiaLauncher.AppImage")" = '#!' ] || { echo "::error::the starter is not a script"; exit 1; }
-          cmp -s "$new/Recompia.AppImage" "$old/PokopiaLauncher.AppImage" || { echo "::error::the old-name copy's launcher differs"; exit 1; }
-          test ! -e "$old/Recompia.AppImage" || { echo "::error::the old-name copy carries Recompia.AppImage"; exit 1; }
-          # RecompLauncher starts the first program its recomplauncher.json names that is there: in the old-name copy, its own launcher
-          python3 -c 'import json, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(any(not m[p]["program"][0].startswith("PokopiaLauncher") for p in ("start", "prepare") if p in m))' "$old/recomplauncher.json" \
-            || { echo "::error::the old-name copy's recomplauncher.json starts another launcher first"; exit 1; }
+          test -x "$pkg/tools/build/pgo/tools/llvm-profdata"
+          test -x "$pkg/tools/harness/spirv_harness"
+          test -x "$pkg/PokopiaLauncher.AppImage"
+          # the AppImage under the new name, the starter script under the old one
+          test -x "$pkg/Recompia.AppImage"
+          [ "$(head -c 2 "$pkg/PokopiaLauncher.AppImage")" = '#!' ] || { echo "::error::the starter is not a script"; exit 1; }
           ls -la build/rel
 
       - name: Smoke test (the AppImage starts and finds tools/)
@@ -976,6 +981,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
           NO_STRIP: true
+          RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}
         run: |
           if [ -n "$REL_TAG" ]; then
             sed -i -E "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" src-tauri/tauri.conf.json
@@ -1102,35 +1108,25 @@ jobs:
       - name: Package
         run: |
           mkdir -p build/rel
-          # arm64: the third argument names the tarballs (-linux-aarch64.tar.gz and the old-name copy's -linux-arm64.tar.gz, the
-          # suffixes release_names.rs looks for); make-linux.sh auto-detects only on a native run, and this job must not depend on
-          # what uname says.
+          # arm64: the third argument names the tarball (-linux-aarch64.tar.gz, the suffix release_names.rs looks for);
+          # make-linux.sh auto-detects only on a native run, and this job must not depend on what uname says.
           sh launcher/scripts/make-linux.sh build/rel "$VERSION" arm64
           # what the launcher and Set up look for: a missing one is a broken package, not a slow one
-          # both trees (make-linux.sh leaves them unpacked next to the archives)
-          new="build/rel/Recompia-$VERSION"
-          old="build/rel/PokopiaRecomp-$VERSION"
-          for pkg in "$new" "$old"; do
-            for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
-                     tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
-                     tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
-                     tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
-                     LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
-                     licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt; do
-              test -e "$pkg/$f" || { echo "::error::missing $f in $pkg"; find "$pkg" -maxdepth 3 | head -40; exit 1; }
-            done
-            test -x "$pkg/tools/harness/spirv_harness"
-            test -x "$pkg/PokopiaLauncher.AppImage"
+          # the tree (make-linux.sh leaves it unpacked next to the archive)
+          pkg="build/rel/Recompia-$VERSION"
+          for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
+                   tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
+                   tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
+                   tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
+                   LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
+                   licenses/appimage/SOURCES.txt licenses/appimage/LIBRARIES.txt; do
+            test -e "$pkg/$f" || { echo "::error::missing $f in $pkg"; find "$pkg" -maxdepth 3 | head -40; exit 1; }
           done
-          # the new tree: the AppImage under the new name, the starter script under the old one; the old-name copy: the AppImage
-          # under the old name and no starter
-          test -x "$new/Recompia.AppImage"
-          [ "$(head -c 2 "$new/PokopiaLauncher.AppImage")" = '#!' ] || { echo "::error::the starter is not a script"; exit 1; }
-          cmp -s "$new/Recompia.AppImage" "$old/PokopiaLauncher.AppImage" || { echo "::error::the old-name copy's launcher differs"; exit 1; }
-          test ! -e "$old/Recompia.AppImage" || { echo "::error::the old-name copy carries Recompia.AppImage"; exit 1; }
-          # RecompLauncher starts the first program its recomplauncher.json names that is there: in the old-name copy, its own launcher
-          python3 -c 'import json, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(any(not m[p]["program"][0].startswith("PokopiaLauncher") for p in ("start", "prepare") if p in m))' "$old/recomplauncher.json" \
-            || { echo "::error::the old-name copy's recomplauncher.json starts another launcher first"; exit 1; }
+          test -x "$pkg/tools/harness/spirv_harness"
+          test -x "$pkg/PokopiaLauncher.AppImage"
+          # the AppImage under the new name, the starter script under the old one
+          test -x "$pkg/Recompia.AppImage"
+          [ "$(head -c 2 "$pkg/PokopiaLauncher.AppImage")" = '#!' ] || { echo "::error::the starter is not a script"; exit 1; }
           ls -la build/rel
 
       - name: Smoke test (the AppImage starts and finds tools/)
@@ -1292,6 +1288,8 @@ jobs:
 
       - name: Launcher
         working-directory: launcher
+        env:
+          RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}
         run: |
           if [ -n "$REL_TAG" ]; then   # the launcher window and the bundle show the release's version
             sed -i '' -E "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" src-tauri/tauri.conf.json
@@ -1364,46 +1362,33 @@ jobs:
 
       - name: Check the packages
         run: |
-          new_zip="work/play/Recompia-$VERSION-macos-aarch64.zip"
-          old_zip="work/play/PokopiaRecomp-$VERSION-macos-arm64.zip"
+          zip="work/play/Recompia-$VERSION-macos-aarch64.zip"
           rm -rf work/check && mkdir -p work/check
-          for zip in "$new_zip" "$old_zip"; do
-            test -s "$zip"
-            unzip -q "$zip" -d work/check
-            # no .app and no signature: the zip is unpacked and the launcher started from there (the note explains Open Anyway)
-            if unzip -Z1 "$zip" | grep -q '\.app/'; then echo "$zip carries an app bundle"; exit 1; fi
-            du -h "$zip"
-          done
-          new="work/check/Recompia-$VERSION"
-          old="work/check/PokopiaRecomp-$VERSION"
+          test -s "$zip"
+          unzip -q "$zip" -d work/check
+          # no .app and no signature: the zip is unpacked and the launcher started from there (the note explains Open Anyway)
+          if unzip -Z1 "$zip" | grep -q '\.app/'; then echo "$zip carries an app bundle"; exit 1; fi
+          du -h "$zip"
+          root="work/check/Recompia-$VERSION"
           # the in-place updater's package: update.rs takes the top folder as the install root
-          unzip -Z1 "$new_zip" | grep -qx "Recompia-$VERSION/tools/build/pkp_build.py" || { echo "the Recompia zip has no tools/build at its root"; exit 1; }
-          unzip -Z1 "$old_zip" | grep -qx "PokopiaRecomp-$VERSION/tools/build/pkp_build.py" || { echo "the old-name zip has no tools/build at its root"; exit 1; }
-          for root in "$new" "$old"; do
-            for f in tools/build/sdk/libpkp_rt.dylib tools/build/sdk/libvulkan.1.dylib tools/build/sdk/kbm_icons \
-                     tools/build/sdk/fonts tools/build/pkp_build.py tools/pokohex/pokohex-extract \
-                     libpkp_rt.dylib "How to open Recompia.txt" LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt; do
-              test -e "$root/$f" || { echo "missing $f in $root"; ls -R "$root" | head -60; exit 1; }
-            done
-            # the launcher execs the apphost directly (host.rs), so presence is not enough
-            test -x "$root/tools/harness/spirv_harness" || { echo "the shader harness in $root is not executable"; exit 1; }
-            test -x "$root/PokopiaLauncher"
+          unzip -Z1 "$zip" | grep -qx "Recompia-$VERSION/tools/build/pkp_build.py" || { echo "the Recompia zip has no tools/build at its root"; exit 1; }
+          for f in tools/build/sdk/libpkp_rt.dylib tools/build/sdk/libvulkan.1.dylib tools/build/sdk/kbm_icons \
+                   tools/build/sdk/fonts tools/build/pkp_build.py tools/pokohex/pokohex-extract \
+                   libpkp_rt.dylib "How to open Recompia.txt" LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt; do
+            test -e "$root/$f" || { echo "missing $f in $root"; ls -R "$root" | head -60; exit 1; }
           done
-          # the new tree: the binary under the new name, the starter script under the old one; the old-name copy: the binary under
-          # the old name and no starter
-          test -x "$new/Recompia"
-          file "$new/Recompia" | grep -q arm64
-          [ "$(head -c 2 "$new/PokopiaLauncher")" = '#!' ] || { echo "the starter is not a script"; exit 1; }
-          cmp -s "$new/Recompia" "$old/PokopiaLauncher" || { echo "the old-name copy's launcher differs"; exit 1; }
-          test ! -e "$old/Recompia" || { echo "the old-name copy carries Recompia"; exit 1; }
-          # RecompLauncher starts the first program its recomplauncher.json names that is there: in the old-name copy, its own launcher
-          python3 -c 'import json, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(any(not m[p]["program"][0].startswith("PokopiaLauncher") for p in ("start", "prepare") if p in m))' "$old/recomplauncher.json" \
-            || { echo "the old-name copy's recomplauncher.json starts another launcher first"; exit 1; }
+          # the launcher execs the apphost directly (host.rs), so presence is not enough
+          test -x "$root/tools/harness/spirv_harness" || { echo "the shader harness in $root is not executable"; exit 1; }
+          test -x "$root/PokopiaLauncher"
+          # the binary under the new name, the starter script under the old one
+          test -x "$root/Recompia"
+          file "$root/Recompia" | grep -q arm64
+          [ "$(head -c 2 "$root/PokopiaLauncher")" = '#!' ] || { echo "the starter is not a script"; exit 1; }
 
       - name: Checksums
         run: |
           cd work/play
-          shasum -a 256 "Recompia-$VERSION-macos-aarch64.zip" "PokopiaRecomp-$VERSION-macos-arm64.zip" | sed -E 's/  / */' > macos.sha256
+          shasum -a 256 "Recompia-$VERSION-macos-aarch64.zip" | sed -E 's/  / */' > macos.sha256
           cat macos.sha256
 
       - uses: actions/upload-artifact@v4
@@ -1411,7 +1396,6 @@ jobs:
           name: Recompia-${{ env.VERSION }}-macos-aarch64
           path: |
             work/play/Recompia-${{ env.VERSION }}-macos-aarch64.zip
-            work/play/PokopiaRecomp-${{ env.VERSION }}-macos-arm64.zip
             work/play/macos.sha256
           compression-level: 0
 
@@ -1576,12 +1560,18 @@ jobs:
           path: work/licenses
           compression-level: 6
 
-  # The source the GPL and LGPL components of the packages are built from, attached to the release next to the archives: PokoHex
-  # at the commit in launcher/pokohex/PIN with the patch and the script that build the Save Editor, and the libusb 1.0.30 source
-  # release (the Windows package carries its unchanged libusb-1.0.dll).
+  # The source the GPL and LGPL components of the packages are built from: PokoHex at the commit in launcher/pokohex/PIN with the
+  # patch and the script that build the Save Editor, and the libusb source release (the Windows package carries its unchanged
+  # libusb-1.0.dll). They live on one permanent release, tag `sources`, never on the version release: an archive is uploaded there
+  # only when that release does not hold that exact file name yet, so a version whose PIN and libusb did not change adds nothing.
+  # The version release's notes name the two files (release job, "Source archive names").
   sources:
+    needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      POKOHEX_SOURCE: ${{ needs.release.outputs.pokohex_source }}
+      LIBUSB_SOURCE: ${{ needs.release.outputs.libusb_source }}
     steps:
       - uses: actions/checkout@v4
 
@@ -1589,15 +1579,14 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(tr -d ' \r\n' < launcher/pokohex/PIN)
-          short=$(printf '%s' "$pin" | cut -c1-12)
-          top="work/stage/PokoHex-source-$short"
+          top="work/stage/${POKOHEX_SOURCE%.tar.gz}"
           mkdir -p "$top/PokoHex" work/sources
           git -c core.autocrlf=false clone -q https://github.com/berichan/PokoHex work/pokohex-src
           git -C work/pokohex-src archive --format=tar "$pin" | tar -x -C "$top/PokoHex"
           cp launcher/pokohex/PIN launcher/pokohex/launcher.patch launcher/scripts/build-pokohex.sh "$top/"
-          tar -C work/stage -czf "work/sources/PokoHex-source-$short.tar.gz" "PokoHex-source-$short"
-          curl -fsSL -o work/sources/libusb-1.0.30.tar.bz2 https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2
-          echo "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf  work/sources/libusb-1.0.30.tar.bz2" | sha256sum -c -
+          tar -C work/stage -czf "work/sources/$POKOHEX_SOURCE" "${POKOHEX_SOURCE%.tar.gz}"
+          curl -fsSL -o "work/sources/$LIBUSB_SOURCE" "https://github.com/libusb/libusb/releases/download/v$LIBUSB_VERSION/$LIBUSB_SOURCE"
+          echo "$LIBUSB_SHA256  work/sources/$LIBUSB_SOURCE" | sha256sum -c -
           ls -la work/sources
 
       - uses: actions/upload-artifact@v4

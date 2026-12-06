@@ -99,15 +99,23 @@ pub fn run_update(app: &AppHandle, st: &update::UpdateState, wanted: Option<Want
 
 fn update_steps(app: &AppHandle, st: &update::UpdateState, wanted: Option<Wanted>, log: &setuplog::SetupLog) -> Result<(), String> {
     let _claim = st.claim().ok_or("An update is already running.")?;
-    // the launcher restarts to finish its update, and a Zonith download would be cut off
-    if crate::zonith_cmds::job_running() {
-        return Err("Zonith is downloading. Let it finish or cancel it first.".into());
+    // the launcher restarts to finish its update: Zonith's download or game would be cut off or lost track of
+    if let Some(why) = crate::zonith_cmds::busy_reason() {
+        return Err(why.into());
+    }
+    if crate::crest_cmds::job_running() {
+        return Err("Crest is downloading or setting up. Let it finish or cancel it first.".into());
     }
     // Set up builds in the game folder the update prepares in. The game may run: the update downloads and prepares meanwhile, and
     // waits for it to close before files move (`busy`, asked until then)
     const SETUP_RUNS: &str = "Setup is running. Pause it first, then update.";
     ensure_idle(app, &[Need::Setup(SETUP_RUNS)])?;
-    let busy = || ensure_idle(app, &[Need::Setup(SETUP_RUNS), Need::Game("The game is running. Close it first, then update.")]).err();
+    // asked until the files move: Zonith's game may be started (or Recompia's) while the update downloads
+    let busy = || {
+        ensure_idle(app, &[Need::Setup(SETUP_RUNS), Need::Game("The game is running. Close it first, then update.")])
+            .err()
+            .or_else(|| crate::zonith_cmds::busy_reason().map(String::from))
+    };
     let version = update_version(app).ok_or("This build does not update itself.")?;
     // the newest newer build, or the one the player picked
     let (target, older) = match &wanted {

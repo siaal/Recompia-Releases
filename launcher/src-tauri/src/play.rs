@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::config::Config;
 use crate::coop_launch::{Group, Launch};
@@ -37,11 +37,7 @@ pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool, coop
             |status| set_status(&app, status),
             |command| start_other_windows(coop.as_ref(), command),
             || {
-                if minimize {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.minimize();
-                    }
-                }
+                crate::window::minimize_for_play(&app, minimize);
                 let online = crate::online::Watch::start(&app, &dir);
                 move || online.finish()
             },
@@ -49,12 +45,7 @@ pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool, coop
         match result {
             Ok(status) => {
                 set_status(&app, status);
-                if minimize {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
-                }
+                crate::window::restore_after_play(&app, minimize);
             }
             Err(message) => set_status(&app, Status { state: GameState::Exited, crashed: true, message, ..Default::default() }),
         }

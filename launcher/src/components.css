@@ -111,6 +111,7 @@ body.pad-nav .slider input:focus::-webkit-slider-thumb { outline: 3px solid var(
 }
 .rail-tool:hover { background: var(--surface-1); color: var(--color-text); }
 .rail-tool[aria-current="page"] { color: var(--color-accent); }
+.rail-tool[hidden] { display: none; }   /* the Colours button in a game with a fixed look (main.js drawNav) */
 /* names on hover, beside the rail */
 .nav-tip { display: none; }
 :is(.rail-tool, .rail-game):is(:hover, :focus-visible) .nav-tip {

@@ -23,7 +23,7 @@ fn retryable(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) // access denied, sharing and lock violation
 }
 
-fn mv(from: &Path, to: &Path) -> io::Result<()> {
+pub fn mv(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
@@ -277,10 +277,10 @@ mod tests {
 
     #[test]
     fn a_macos_package_replaces_the_install_root_in_place() {
-        // what make-mac.sh zips: <prefix>-<version>/ with the launcher, tools/ and the runtime library at its root
+        // what make-mac.sh zips: Recompia-<version>/ with the launcher, tools/ and the runtime library at its root
         let tmp = std::env::temp_dir().join(format!("nxrt-apply-macos-{}", std::process::id()));
         let (install, staged, work) = (tmp.join("Contents").join("MacOS"), tmp.join("staged"), tmp.join("update"));
-        let package = staged.join("PokopiaRecomp-0.11.0");
+        let package = staged.join("Recompia-0.11.0");
         fs::create_dir_all(package.join("tools").join("build")).unwrap();
         fs::create_dir_all(install.join("tools").join("build")).unwrap();
         fs::create_dir_all(&work).unwrap();
@@ -363,22 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn an_old_scheme_package_on_a_renamed_install_goes_back_to_the_old_name() {
-        // going back to a build from before the rename (Choose a version): the stub of the old name gives way to the full launcher
-        let (tmp, install, work) = across("back", "Recompia.exe", "PokopiaRecomp-0.9.0", &[("PokopiaLauncher.exe", "older launcher")]);
-        fs::write(install.join("PokopiaLauncher.exe"), "stub").unwrap();
-        let (applied, to) = swap_across(&install, &work, "Recompia.exe", "0.9.0");
-        assert_eq!(to, install.join("PokopiaLauncher.exe"));
-        assert_eq!(read(&to).as_deref(), Some("older launcher"));
-        assert_eq!(read(&install.join("Recompia.exe.old")).as_deref(), Some("old launcher"));
-        assert_eq!(read(&install.join("PokopiaLauncher.exe.old")).as_deref(), Some("stub"));
-        assert!(applied.undo().is_empty());
-        assert_eq!(read(&install.join("Recompia.exe")).as_deref(), Some("old launcher"));
-        assert_eq!(read(&install.join("PokopiaLauncher.exe")).as_deref(), Some("stub"));
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn a_launcher_the_player_renamed_keeps_its_name_whatever_the_package_calls_it() {
         let (tmp, install, work) =
             across("mine", "Play.exe", "Recompia-1.0.0", &[("Recompia.exe", "new launcher"), ("PokopiaLauncher.exe", "stub")]);
@@ -399,17 +383,6 @@ mod tests {
         assert_eq!(read(&to).as_deref(), Some("new launcher"));
         assert_eq!(read(&install.join("PokopiaLauncher.exe")).as_deref(), Some("stub"));
         assert_eq!(read(&install.join("pokopialauncher.exe.old")).as_deref(), Some("old launcher"));
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn an_old_scheme_update_of_an_old_scheme_install_is_the_swap_it_always_was() {
-        let (tmp, install, work) = across("same", "PokopiaLauncher.exe", "PokopiaRecomp-1.0.0", &[("PokopiaLauncher.exe", "new launcher")]);
-        let (_, to) = swap_across(&install, &work, "PokopiaLauncher.exe", "1.0.0");
-        assert_eq!(to, install.join("PokopiaLauncher.exe"));
-        assert_eq!(read(&to).as_deref(), Some("new launcher"));
-        assert_eq!(read(&install.join("PokopiaLauncher.exe.old")).as_deref(), Some("old launcher"));
-        assert!(!install.join("Recompia.exe").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

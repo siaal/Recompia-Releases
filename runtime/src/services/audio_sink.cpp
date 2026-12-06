@@ -235,6 +235,13 @@ private:
                             static_cast<unsigned long long>(st.underruns),
                             static_cast<unsigned long long>(st.frames_dropped - last.frames_dropped),
                             (st.frames_written - last.frames_written) / secs, st.sample_rate);
+                    // the device engine's own view: a full queue with missed engine passes is still broken sound (#1030)
+                    if (st.device_stats)
+                        NXLOG_I("audio", "sink %s device: glitches +%llu (%llu), latency %.1f ms, mixes at %u Hz, engine thread %.1f%%",
+                                s->name(), static_cast<unsigned long long>(st.device_glitches - last.device_glitches),
+                                static_cast<unsigned long long>(st.device_glitches),
+                                st.device_mix_rate ? 1000.0 * st.device_latency_frames / st.device_mix_rate : 0.0, st.device_mix_rate,
+                                st.device_cpu_permille / 10.0);
                 }
                 last = st;
                 window_start = now;
