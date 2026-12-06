@@ -158,21 +158,31 @@ struct State {
 };
 State g;
 
-// aim::set_pointer's ray (native touch: a finger held on the world), taken in place of the follow camera's view while it is set. Written
+// aim::set_pointer's ray (native touch: a finger on the world), taken in place of the follow camera's view while it is set. Written
 // on the main thread, read by the hooks on the game thread.
 // `on` is read first without the lock, so with native touch off (never set) the hooks take no lock.
+// gen counts the rays set (a set_pointer with another ray, a clear_pointer): the row and reach hooks record what they found along the
+// pointer's ray under the gen they read it with (record_pointer), and aim::pointer_target answers only for the current gen.
+constexpr uint32_t kNoPointer = ~0u;   // the view a hook walked was not the pointer's
 struct Pointer {
     std::mutex m;
     std::atomic<bool> on{false};
     View view;
+    uint32_t gen = 0;
+    uint32_t answer_gen = kNoPointer;   // the gen of the last answer; in: its first solid cell is within 1 + extra cells
+    bool in = false;
+    int cell[3] = {};
 };
 Pointer g_pointer;
 
-bool pointer_view(View& v) {
+// gen: the pointer's gen when v is the pointer's ray (left alone otherwise).
+bool pointer_view(View& v, uint32_t* gen = nullptr) {
     if (!g_pointer.on.load(std::memory_order_acquire)) return false;
     std::lock_guard<std::mutex> lock(g_pointer.m);
-    if (g_pointer.on.load(std::memory_order_relaxed)) v = g_pointer.view;
-    return g_pointer.on.load(std::memory_order_relaxed);
+    if (!g_pointer.on.load(std::memory_order_relaxed)) return false;
+    v = g_pointer.view;
+    if (gen) *gen = g_pointer.gen;
+    return true;
 }
 
 // The follow camera of the local player's character ch while it is the active one, else 0.
@@ -189,8 +199,9 @@ uint64_t follow_camera(uint64_t ch) {
 
 // The follow camera cam's view now. The crosshair is the view's centre: with the over-the-shoulder camera (pkp_view_offset.h) the view is
 // moved off the follow camera's eye and look-at by an offset, so the ray starts there and runs parallel (zero offset: the camera's own eye).
-View live_view(uint64_t cam) {
-    if (View p; pointer_view(p)) return p;
+// pgen: the pointer's gen when the view is the pointer's ray.
+View live_view(uint64_t cam, uint32_t* pgen = nullptr) {
+    if (View p; pointer_view(p, pgen)) return p;
     const view_offset::Offset vo = view_offset::get(0);   // the follow camera is the first player's
     const float fx = rd<float>(cam + kEye), fy = rd<float>(cam + kEye + 4), fz = rd<float>(cam + kEye + 8);
     View v;
@@ -205,8 +216,9 @@ uint16_t action_id(uint64_t ch) {
 }
 
 // The view the local player's character ch aims with: the one held for the ability action it runs, else the follow camera's. False when
-// ch is not the local player or the follow camera is not the active one.
-bool aim_view(uint64_t ch, View& v) {
+// ch is not the local player or the follow camera is not the active one. pgen: the pointer's gen when the view is the pointer's ray (not
+// for the held aim of a running action).
+bool aim_view(uint64_t ch, View& v, uint32_t* pgen = nullptr) {
     const uint64_t cam = follow_camera(ch);
     if (!cam) return false;
     if (g.held.ch) {
@@ -216,7 +228,7 @@ bool aim_view(uint64_t ch, View& v) {
         }
         g.held = {};   // that action ended
     }
-    v = live_view(cam);
+    v = live_view(cam, pgen);
     return true;
 }
 
@@ -293,6 +305,17 @@ bool camera_ray(const View& v, uint64_t ch, RayHit& r, int reach, bool record = 
     return false;
 }
 
+// A row or reach hook walked the pointer's ray (gen: as aim_view gave it, kNoPointer for another view): its answer for
+// aim::pointer_target, kept only while that ray is still the pointer's.
+void record_pointer(uint32_t gen, bool hit, const RayHit& r) {
+    if (gen == kNoPointer) return;
+    std::lock_guard<std::mutex> lock(g_pointer.m);
+    if (gen != g_pointer.gen) return;
+    g_pointer.answer_gen = gen;
+    g_pointer.in = hit && r.h <= 1 + g.extra;
+    g_pointer.cell[0] = r.x, g_pointer.cell[1] = r.y, g_pointer.cell[2] = r.z;
+}
+
 // View v's yaw for character ch; a floor cell the ray hits beside the character gives the direction to that cell instead.
 bool view_yaw(const View& v, uint64_t ch, float& yaw, int reach, bool record) {
     const float dx = v.dir[0], dz = v.dir[2];
@@ -351,8 +374,10 @@ int swing_base_row(uint64_t ch) {
 // placing: the column that counts is the one in front of the hit (r.bx, r.bz, r.bh), so a cell one out is reached through a slot too.
 bool aim_hit(uint64_t ch, int base, int lo, int hi, RayHit& r, aim_debug::Use use, bool placing = false) {
     View v;
-    const bool cam = aim_view(ch, v);
+    uint32_t pgen = kNoPointer;
+    const bool cam = aim_view(ch, v, &pgen);
     const bool hit = cam && camera_ray(v, ch, r, g.reach);
+    record_pointer(pgen, hit, r);
     const int d = r.y - base;
     const int h = placing ? r.bh : r.h;
     const char* reject = !cam                ? "follow camera not active"
@@ -473,7 +498,8 @@ int hook_swing_live_pos(::Ctx* c, uint64_t, void*) {
 int hook_pitch(::Ctx* c, uint64_t, void*) {
     const uint64_t ch = c->x[22];
     View v;
-    if (!aim_view(ch, v)) return 0;
+    uint32_t pgen = kNoPointer;
+    if (!aim_view(ch, v, &pgen)) return 0;
     const int row = feet_row(ch);
     // the row the game applies the band offset to: the feet row; the swing shapes add the step count when the step flag is set
     const uint64_t ret = rd<uint64_t>(c->x[29] + 8) - g.base;
@@ -487,6 +513,7 @@ int hook_pitch(::Ctx* c, uint64_t, void*) {
                                : ret == kSwingLiveReturn ? aim_debug::Use::SwingHit : aim_debug::Use::Other;
     RayHit r;
     const bool hit = camera_ray(v, ch, r, ia ? kReach : g.reach, !ia);
+    if (!ia) record_pointer(pgen, hit, r);   // the nearby-object interaction walks a shorter box: not the aim's answer
     const int d = r.y - base;
     // the cells out that hook_query_base judges the reach by: the cell in front of the hit for a query that places
     const int reach_h = ret == kQueryRowReturn && placing_query(rd<uint64_t>(c->x[29])) ? r.bh : r.h;
@@ -576,20 +603,36 @@ namespace aim {
 
 void set_pointer(const float origin[3], const float dir[3]) {
     std::lock_guard<std::mutex> lock(g_pointer.m);
+    // the same ray again (a still finger, set every main frame, faster than the game's ticks) keeps its gen: a new gen each frame left
+    // no answer standing
+    if (g_pointer.on.load(std::memory_order_relaxed) && std::memcmp(g_pointer.view.eye, origin, sizeof g_pointer.view.eye) == 0 &&
+        std::memcmp(g_pointer.view.dir, dir, sizeof g_pointer.view.dir) == 0)
+        return;
     std::memcpy(g_pointer.view.eye, origin, sizeof g_pointer.view.eye);
     std::memcpy(g_pointer.view.dir, dir, sizeof g_pointer.view.dir);
+    ++g_pointer.gen;
     g_pointer.on.store(true, std::memory_order_release);
 }
 
 void clear_pointer() {
     std::lock_guard<std::mutex> lock(g_pointer.m);
+    ++g_pointer.gen;
     g_pointer.on.store(false, std::memory_order_release);
 }
 
-bool player_live() {
-    const uint64_t mgr = g.base ? guest::deref(g.base + kPlayerManager) : 0;
-    return mgr && guest::deref(mgr + kManagerPlayer) != 0;
+bool pointer_target(int cell[3]) {
+    std::lock_guard<std::mutex> lock(g_pointer.m);
+    if (!g_pointer.on.load(std::memory_order_relaxed) || g_pointer.answer_gen != g_pointer.gen || !g_pointer.in) return false;
+    std::memcpy(cell, g_pointer.cell, sizeof g_pointer.cell);
+    return true;
 }
+
+uint64_t player() {
+    const uint64_t mgr = g.base ? guest::deref(g.base + kPlayerManager) : 0;
+    return mgr ? guest::deref(mgr + kManagerPlayer) : 0;
+}
+
+bool player_live() { return player() != 0; }
 
 }  // namespace aim
 

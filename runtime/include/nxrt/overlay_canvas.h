@@ -9,6 +9,9 @@
 // layer reads what it draws from state it published from the game thread itself. The layer is drawn into screenshots too.
 #pragma once
 #include <cstdint>
+#include <memory>
+
+#include "nxrt/notices.h"
 
 namespace nxrt::gfx {
 
@@ -22,6 +25,15 @@ public:
     // outline / filled rectangle; radius > 0 rounds the corners (half the shorter side: a circle or a pill)
     virtual void rect(float x0, float y0, float x1, float y1, uint32_t rgba, float thickness = 1.f, float radius = 0.f) = 0;
     virtual void fill(float x0, float y0, float x1, float y1, uint32_t rgba, float radius = 0.f) = 0;
+    // an arc stroke: radians, 0 = right, clockwise on screen (y grows down)
+    virtual void arc(float cx, float cy, float r, float a0, float a1, uint32_t rgba, float thickness) = 0;
+    // a picture (u0, v0 .. u1, v1 of it) tinted by `tint`; one texture per image object (the pointer is the key, the canvas keeps the image
+    // until the overlay shuts down), made on first use
+    virtual void image(const std::shared_ptr<const notices::Image>& img, float x0, float y0, float x1, float y1, uint32_t tint = 0xffffffff,
+                       float u0 = 0.f, float v0 = 0.f, float u1 = 1.f, float v1 = 1.f) = 0;
+    // pixels of the frame per millimetre of the screen: the window's published height in mm (Overlay::set_window_height_mm) when there is one,
+    // else the picture's height over 64 mm
+    virtual float px_per_mm() const = 0;
     virtual void text(float x, float y, uint32_t rgba, const char* s) = 0;   // x, y = the top left of the first line; '\n' starts a line
     virtual float text_width(const char* s) const = 0;
 };

@@ -95,6 +95,10 @@ class GameActivity : SDLActivity() {
 
     private var loading: LoadingScreen? = null
 
+    /** The runtime's poll for the app's messages (os_android_app_message.cpp, by name over JNI): see TouchOverlay.takeMessage. */
+    @Suppress("unused")
+    fun takeAppMessage(): Long = org.recompia.pkp.overlay.TouchOverlay.takeMessage()
+
     /** The runtime's start-up phases (runtime/src/os/os_app_phase.h), on the UI thread. */
     override fun onUnhandledMessage(command: Int, param: Any?): Boolean {
         if (org.recompia.pkp.overlay.TouchOverlay.onRuntimeMessage(command, param as? Int ?: 0)) return true

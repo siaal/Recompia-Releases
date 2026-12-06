@@ -114,6 +114,7 @@ struct G {
     struct FingerRaw { uint64_t id; float x, y, x0, y0; uint64_t down_ns, up_ns; bool down; bool canceled = false; };
     std::vector<FingerRaw> fingers;      // the fingers on the touch screen, and those lifted since the game last asked (GameHost::fingers)
     bool fingers_wanted = false;         // the game asked for fingers once (GameHost::fingers): only then are they collected
+    float window_mm = 0.f;               // the window's physical height in mm (a phone's; 0 unknown), set every frame (play_frame.cpp)
     bool fingers_dropped = false;        // a finger was dropped while the overlay owned input (logged once per episode)
     uint32_t device_epoch = 0;           // GameHost::input_devices: moves at every pad added / removed and when touch_known turns true
     bool touch_known = false;            // a touch screen is known (listed at start, the test fingers, or a finger landed); latched

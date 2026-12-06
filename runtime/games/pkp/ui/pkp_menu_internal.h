@@ -47,7 +47,9 @@ using layout::kPaneName;
 using layout::kPaneNameLen;
 using layout::kPaneParent;
 using layout::kPaneWorld;
-constexpr size_t kPaneTag = 184, kPaneSize = 240, kPaneFlags = 260, kPaneAnchor = 268, kPaneIndex = 270, kPaneAlpha = 275;
+using layout::kPaneAnchor;
+using layout::kPaneSize;
+constexpr size_t kPaneTag = 184, kPaneFlags = 260, kPaneIndex = 270, kPaneAlpha = 275;
 using menu_picture::kCanvasH;
 using menu_picture::kCanvasW;
 constexpr size_t kMaxLayouts = 256, kMaxPanes = 4096;
@@ -134,11 +136,8 @@ void touch_scan();   // main thread, once per play-mode frame (menu_frame), with
 void log_layouts();
 
 // ---- the layouts the game draws (pkp_menu_draw.cpp) ----
-struct DrawSite { uint64_t off; int reg; };
-constexpr DrawSite kDrawSites[] = {
-    {0x1f5ac6c, 0}, {0x1f5b26c, 0}, {0x1f63094, 0}, {0x1f642a8, 0}, {0x1f6a028, 0}, {0x1f6a8c4, 0},
-    {0x1f76168, 0}, {0x1f765b4, 0}, {0x1f78030, 21}, {0x1f78124, 0}, {0x1f7aa2c, 0}, {0x1f7fe48, 0},
-};
+using layout::DrawSite;
+using layout::kDrawSites;
 extern std::atomic<uint32_t> g_frame;
 extern std::atomic<uint64_t> g_draw_calls;
 extern std::atomic<uint64_t> g_pane_table_full;

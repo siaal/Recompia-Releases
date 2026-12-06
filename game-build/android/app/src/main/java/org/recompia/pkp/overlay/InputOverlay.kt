@@ -70,6 +70,21 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         }
     var onMenu: (() -> Unit)? = null
 
+    /**
+     * Full native touch's own controls (TouchOverlay.OWN_*), from the runtime's 0x8103: OFF, the menu button as always; SHOWN, it is
+     * at least [MENU_MIN_MM]; HIDDEN (a game screen, a menu, a load or fade hides the runtime's controls), it is neither drawn nor
+     * touched, so it covers nothing of a menu.
+     */
+    var ownControls = TouchOverlay.OWN_OFF
+        set(value) {
+            if (field == value) return
+            val resize = (field == TouchOverlay.OWN_OFF) != (value == TouchOverlay.OWN_OFF)
+            field = value
+            if (value == TouchOverlay.OWN_HIDDEN) menuButton?.setTracked(-1)
+            if (resize) refreshControls() else invalidate()
+        }
+    private val menuShown: Boolean get() = inEditMode || ownControls != TouchOverlay.OWN_HIDDEN
+
     private val cameraDrag = CameraDrag(sink, { resources.displayMetrics.density }) {
         overlayJoysticks.any { it.joystick == OverlayStick.RIGHT && it.trackId != -1 }
     }
@@ -118,7 +133,7 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
             for (dpad in overlayDpads) dpad.draw(canvas)
             for (joystick in overlayJoysticks) joystick.draw(canvas)
         }
-        menuButton?.draw(canvas)
+        if (menuShown) menuButton?.draw(canvas)
         if (inEditMode) selectedBounds()?.let { canvas.drawRect(RectF(it).apply { inset(-6f, -6f) }, selectionPaint) }
     }
 
@@ -137,7 +152,7 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         val menu = menuButton
         if (!controlsVisible) {
             // Only the menu button takes touches; everything else falls through to SDL's surface.
-            if (menu == null) return false
+            if (menu == null || !menuShown) return false
             if (event.actionMasked == MotionEvent.ACTION_DOWN && !menu.bounds.contains(event.x.toInt(), event.y.toInt())) return false
             return handleMenu(menu, event)
         }
@@ -394,6 +409,8 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         val density = resources.displayMetrics.density
         val unit = min(min(safe.width(), safe.height()).toFloat(), 400f * density)
         val base = unit * OverlayPrefs.scale(prefs) / 100f
+        // physical mm, whatever the scale and the screen; only while full native touch's controls show (hybrid and off unchanged)
+        val menuMinPx = if (ownControls == TouchOverlay.OWN_OFF) 0f else MENU_MIN_MM * resources.displayMetrics.xdpi / 25.4f
         val selId = selected?.control
         controlData = OverlayPrefs.loadLayout(layoutPrefs, layout) {
             it.defaultData(safe.width(), safe.height(), unit, touchMode != TouchOverlay.MODE_OFF && layout == OverlayLayout.Cover)
@@ -411,7 +428,7 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
         menuButton = null
         for (data in controlData) {
             val c = data.control
-            val size = c.size * base * data.individualScale
+            val size = (c.size * base * data.individualScale).let { if (c == OverlayControl.MENU) max(it, menuMinPx) else it }
             val cx = (safe.left + data.x * safe.width()).roundToInt()
             val cy = (safe.top + data.y * safe.height()).roundToInt()
             when (c) {
@@ -482,6 +499,8 @@ class InputOverlay(context: Context, private val sink: OverlayInputSink) : View(
     }
 
     companion object {
+        /** With full native touch's controls the menu (house) button is never smaller than this, in physical mm (about 4 mm on phones). */
+        private const val MENU_MIN_MM = 7f
         private val FACE = setOf(OverlayButton.A, OverlayButton.B, OverlayButton.X, OverlayButton.Y)
 
         private val BUTTON_ART: Map<OverlayControl, Triple<Int, Int, OverlayButton?>> = mapOf(

@@ -25,7 +25,7 @@ constexpr uint64_t kGuideTable = 0x1050;         // data table: key guides, {u16
 constexpr uint64_t kWidgetState = 0x90;          // i32: 1 or 2 while shown, 4 while it hides, 0 hidden
 constexpr uint64_t kWidgetEntries = 0xb0, kWidgetCount = 0xb8, kEntrySize = 0x360;
 constexpr uint32_t kIconSlot = 3;
-constexpr int kMaxClients = 8;                   // title, sort, craft, save now, touch map: room for three more
+constexpr int kMaxClients = 8;                   // title, sort, craft, save now, touch map, touch guide, prompt scale: room for one more
 constexpr int kMaxWidgets = 4;                   // one widget per player
 
 using guest::ok;
@@ -190,6 +190,13 @@ bool Entries::append(uint16_t guide) const {
     if (!widget || count >= kSetSlots) return false;
     wr<uint16_t>(data + count * kEntrySize, guide);
     wr<uint64_t>(widget + kWidgetCount, count + 1);
+    return true;
+}
+
+bool Entries::remove(uint64_t i) const {
+    if (!widget || i >= count) return false;
+    for (uint64_t k = i; k + 1 < count; ++k) set_id(k, id(k + 1));
+    wr<uint64_t>(widget + kWidgetCount, count - 1);
     return true;
 }
 

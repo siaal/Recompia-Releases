@@ -414,6 +414,7 @@ const Row kMouse[] = {
     when(key_row("Touch Camera Speed", "How fast a drag on the world turns the camera.", settings::Key::TouchCameraSpeed, 10, "%.0f%%"), &touch_screen_row),
     when(key_row("Touch Camera Invert Horizontal", "A drag to the left turns the camera right.", settings::Key::TouchCameraInvertX), &touch_screen_row),
     when(key_row("Touch Camera Invert Vertical", "A drag up tilts the camera down.", settings::Key::TouchCameraInvertY), &touch_screen_row),
+    when(key_row("Prompt Size", "How large the button prompts are drawn with the full touch screen.", settings::Key::TouchPromptSize, 10, "%.0f%%"), &touch_screen_row),
 };
 
 const Row kController[] = {
@@ -430,8 +431,8 @@ const Row kController[] = {
     choice("Motion Sensor", "Pass the controller's gyro to the game.", kOffOn, 2, ROW_BOOL(pad.gyro)),
     number("Motion Strength", "Scales the gyro.", 0, 78, "%.2fx", 0.1, 0.05, ROW_STEP(pad.gyro_scale, 0.1, 0.05)),
     number("Rumble Strength", "Scales the vibration.", 0, 200, "%.0f%%", 0, 1, ROW_PCT(pad.rumble_scale)),
-    when(key_row("Touch Screen", "Auto: touch for menus and buttons while a pad is in use, full touch without one.",
-                 settings::Key::TouchMode, {"Auto", "Hybrid", "Full", "Off"}),
+    when(key_row("Touch Screen", "Auto: touch for menus and buttons while a pad is in use, full touch without one. Full (Experimental): an experimental mode, the touch screen alone with its own controls.",
+                 settings::Key::TouchMode, {"Auto", "Hybrid", "Full (Exp.)", "Off"}),
          &touch_screen_row),
 };
 

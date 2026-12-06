@@ -5,22 +5,13 @@
 // - the panes of the pane scanner's last complete picture (ui/pkp_menu_picture.h, main thread);
 // - which button each key guide part stands for, recorded by part layout when the game fills the part (key guide client, guest
 //   thread); the parts themselves are panes of the kept picture.
-// Entry rules (every family proven except where marked): bag grid NN -> grid first + NN % 30
-// when NN / 30 is the page shown and that is within the grid's range; handy bag row N -> handy first + N within its range (the same
-// names: told apart by the layout id; no handy bag: no range, its entries refused); an open storage box's slot NN -> NN, below
-// the grid's range; world HUD pouch
-// N -> slot N; main menu N -> node N; choice part N -> choice_index; Requests N -> selector 0 index N; DLC tile N -> selector 0 index
-// N (selector 1 must be 0 first: the caller's job), DLC button M -> selector 1 index M + 1; Pokedex list cell k (a cursor-flagged
-// pane of its layout numbered k) -> the list's index (first row + shift) * columns + k (layout::kDexList), its header tab n -> the
-// screen's selector 0 index n (layout::kHeaderTabStem).
-#include "ui/pkp_touch_map.h"
+// The entry rules: pkp_touch_map_entries.cpp; the key guide records, prompts and own buttons: pkp_touch_map_prompts.cpp.
+#include "ui/pkp_touch_map_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
 #include "input/pkp_touch_mode.h"
-#include "ui/pkp_cross_guide.h"
-#include "ui/pkp_key_guide.h"
-#include "ui/pkp_menu_picture.h"
 #include "ui/pkp_screens.h"
+#include "ui/pkp_wheel_touch.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,334 +25,15 @@
 #include "nxrt/log.h"
 
 namespace nxrt::games::pkp::touch_map {
-namespace {
 
-constexpr const char* kTag = "touch";
+detail::State detail::g;
+
+using namespace detail;
+
+namespace {
 
 using guest::ok;
 using guest::rd;
-using menu_picture::Layout;
-using menu_picture::Pane;
-using menu_picture::head_is;
-using menu_picture::name_hash;
-using menu_picture::part_number;
-using menu_picture::stem_hash;
-using menu_picture::trailing_number;
-using play::Act;
-using screens::Kind;
-
-// What the tick read about the top screen (-1: not read / not this kind).
-struct Screen {
-    Kind kind = Kind::None;
-    uint32_t cls = 0;                                   // its UI class (screens::Top::cls)
-    uint64_t screen = 0;
-    int grid_first = -1, grid_last = -1, handy_first = -1, handy_last = -1, page = -1;   // the bag (-1: a range it does not have)
-    int bag_state = -1;                                 // the bag's state (layout::kBagState)
-    int choices = -1;                                   // the talk window: its choice count, 0 with no choice box shown
-    uint64_t list = 0;                                  // the shown child list (select::shown_list), 0 when none
-    select::List list_kind = select::List::None;
-    int list_first = -1, list_count = -1;               // the list's entry in cell 0 (-1 while it takes no input), its count
-    int list_cols = 1, list_rows = 0;                   // its columns and visible rows
-    int list_top = -1;                                  // the first row in view (the selector's own first row; cell 0 is shift rows above)
-    int tabs = -1;                                      // the Pokedex's category tabs (its selector 0's count)
-    bool lower_header = false;                          // the screen under the top one can draw the L / R header too
-    int pc_cols[2] = {-1, -1};                     // the PC: its rows' column counts (selectors 1 and 2)
-    std::chrono::steady_clock::time_point since{};      // when this screen (pointer and class) came on top
-};
-
-// The key guide parts the game filled, by part layout: the action and its button (the input manager's action table), the widget that
-// filled it and in which of its passes. The widget fills its parts together (one pass, within kPassNs); a part it did not fill in its
-// latest pass has been given another prompt by a path that is not hooked (the world's handy bag row sets its item prompt, the take-out
-// prompt (ZL) and the use prompt (A), by itself; after a take-out only the in-hand prompt is refilled and the old take-out part shows the use prompt): its button is not known. The world's two widgets (the prompt list, the handy bag row) refill their parts in every frame, about 0.1 ms per pass.
-// Eviction (both tables) never takes a record or a widget whose part layout is in the kept picture (menu_picture::drawn_layouts):
-// the oldest one not drawn goes; so a drawn part always has its record and its widget, and the A guard reads drawn parts only.
-// seq: the fill order of a record (the oldest one is evicted first). prev: the widget's pass before its latest one (a reader
-// between two parts of one pass would see the parts not filled yet as stale: the Bag prompt would read act None about once a second).
-struct Guide { uint64_t layout = 0, widget = 0, seq = 0; uint32_t pass = 0; uint16_t action = 0; int button = -1; };
-struct WidgetPass { uint64_t widget = 0; uint32_t pass = 0, prev = 0; std::chrono::steady_clock::time_point at{}; };
-constexpr auto kPassNs = std::chrono::milliseconds(5);
-constexpr size_t kGuides = 64;   // ten screens' worth of prompt parts (six per set)
-constexpr size_t kWidgets = 8;   // widgets whose latest pass is tracked
-
-struct State {
-    uint64_t base = 0;
-    std::mutex m;   // screen, snap and guides
-    Screen screen;
-    Snapshot snap;
-    Guide guides[kGuides];
-    WidgetPass passes[kWidgets];   // the world shows two at once (the prompt list, the handy bag row); each screen opened adds its own
-    uint32_t pass = 0;
-    uint64_t seq = 0;
-    // A fill was dropped (every slot of a table held a drawn part): the A guard blocks until that part is recorded or no longer drawn.
-    bool full = false;
-    uint64_t full_layout = 0;      // the dropped part's layout
-    int page_logged = -1;          // main thread (at): the page selector last logged as disagreeing with a bag slot at rest
-    uint64_t top_screen = 0;       // tick: the top screen and class last seen, and since when (Screen::since)
-    uint32_t top_cls = 0;
-    std::chrono::steady_clock::time_point top_since{};
-#if NXRT_TESTTOOLS
-    size_t guides_cap = kGuides, widgets_cap = kWidgets;   // set_test_tables: the table sizes in use
-    std::atomic<bool> test_no_handy{false};                 // set_test_no_handy
-#endif
-};
-State g;
-
-// The game's button numbers (layout::kActionButtons) -> the play action. 0..3 (the d-pad, order unknown) are left out.
-Act act_of_button(int b) {
-    switch (b) {
-        case 4: return Act::BtnY;
-        case 5: return Act::BtnA;
-        case 6: return Act::BtnX;
-        case 7: return Act::BtnB;
-        case 8: return Act::BtnMinus;
-        case 9: return Act::BtnPlus;
-        case 0xa: return Act::BtnL;
-        case 0xb: return Act::BtnR;
-        case 0xc: return Act::BtnZL;
-        case 0xd: return Act::BtnZR;
-        case 0xe: return Act::BtnLStick;
-        case 0xf: return Act::BtnRStick;
-        default: return Act::None;
-    }
-}
-
-// Key guide client (guest thread): the part's row holds its action; the action's button is what the prompt stands for. It runs before
-// the clients that edit a part (title, sort, craft, save now: later in the registry), so it records the game's own button.
-void part_filled(::Ctx* c, const key_guide::Part& p) {
-    const uint64_t rec = p.row && ok(p.row + 8, 8) ? rd<uint64_t>(p.row + 8) : 0;
-    const uint64_t im = guest::deref(g.base + layout::kInputMgr);
-    if (!ok(rec, 2) || !im || !ok(im + layout::kActionButtons, 16)) return;
-    const uint16_t action = rd<uint16_t>(rec);
-    const uint64_t b = rd<uint64_t>(im + layout::kActionButtons), e = rd<uint64_t>(im + layout::kActionButtons + 8);
-    const int button = b && e >= b && action < (e - b) / 4 && ok(b + action * 4ull, 4) ? rd<uint8_t>(b + action * 4ull) : -1;
-    const uint64_t lay = key_guide::layout_of(c, p);
-    if (!lay) return;
-    const std::shared_ptr<const std::vector<uint64_t>> drawn = menu_picture::drawn_layouts();
-    const auto is_drawn = [&drawn](uint64_t l) { return std::binary_search(drawn->begin(), drawn->end(), l); };
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g.m);
-    if (g.full && !is_drawn(g.full_layout)) {
-        g.full = false;
-        NXLOG_I(kTag, "touch map: the prompt part whose fill was dropped is no longer drawn: A no longer blocked for it");
-    }
-#if NXRT_TESTTOOLS
-    const size_t guides_cap = g.guides_cap, widgets_cap = g.widgets_cap;
-#else
-    constexpr size_t guides_cap = kGuides, widgets_cap = kWidgets;
-#endif
-    Guide* const gb = g.guides;
-    Guide* const ge = g.guides + guides_cap;
-    WidgetPass* const pb = g.passes;
-    WidgetPass* const pe = g.passes + widgets_cap;
-    const auto widget_drawn = [&](uint64_t w) { return std::any_of(gb, ge, [&](const Guide& gd) { return gd.widget == w && is_drawn(gd.layout); }); };
-    // the record for this layout, else a free slot, else the oldest record whose layout is not drawn
-    Guide* gd = std::find_if(gb, ge, [lay](const Guide& r) { return r.layout == lay; });
-    if (gd == ge) gd = std::find_if(gb, ge, [](const Guide& r) { return r.layout == 0; });
-    if (gd == ge)
-        for (Guide* r = gb; r != ge; ++r)
-            if (!is_drawn(r->layout) && (gd == ge || r->seq < gd->seq)) gd = r;
-    WidgetPass* wp = std::find_if(pb, pe, [&p](const WidgetPass& w) { return w.widget == p.widget; });
-    if (wp == pe) wp = std::find_if(pb, pe, [](const WidgetPass& w) { return w.widget == 0; });
-    if (wp == pe)
-        for (WidgetPass* w = pb; w != pe; ++w)
-            if (!widget_drawn(w->widget) && (wp == pe || w->at < wp->at)) wp = w;
-    if (gd == ge || wp == pe) {   // not expected at 64 / 8: a screen draws six parts of one widget
-        if (!g.full) NXLOG_W(kTag, "touch map: every prompt record or widget slot holds a drawn part, a fill is not recorded (A blocked meanwhile)");
-        if (!g.full) g.full_layout = lay;   // one episode: until this part is recorded or gone
-        g.full = true;
-        return;
-    }
-    if (g.full && lay == g.full_layout) {
-        g.full = false;
-        NXLOG_I(kTag, "touch map: the dropped prompt part is recorded now");
-    }
-    if (wp->widget != p.widget) *wp = {p.widget, ++g.pass, 0, now};
-    else if (now - wp->at > kPassNs) *wp = {p.widget, ++g.pass, wp->pass, now};
-    wp->at = now;
-    *gd = {lay, p.widget, ++g.seq, wp->pass, action, button};
-}
-
-// The PC: its entry buttons layout::kNamePcTopRow (the top row, two) and kNamePcBottomRow (the bottom row,
-// three), one per instance of their part layouts (layout::kLayPcTopRow / Bottom); the column is the
-// button's place from the left among the row's buttons in the picture (a probe run 2026-11-27: two top, three bottom, as the row's
-// column selector counts them).
-bool pc_entry(const Pane& p, const std::vector<Pane>& panes, const int cols[2], select::Target* t) {
-    int row;
-    if (p.lay_id == layout::kLayPcTopRow && name_hash(p.name) == layout::kNamePcTopRow) row = 0;
-    else if (p.lay_id == layout::kLayPcBottomRow && name_hash(p.name) == layout::kNamePcBottomRow) row = 1;
-    else return false;
-    const auto same = [&p](const Pane& q) { return q.lay_id == p.lay_id && std::strcmp(q.name, p.name) == 0; };
-    const int col = static_cast<int>(std::count_if(panes.begin(), panes.end(), [&](const Pane& q) { return same(q) && q.cx() < p.cx() - 1.f; }));
-    const int drawn = static_cast<int>(std::count_if(panes.begin(), panes.end(), same));
-    if (drawn != cols[row]) {   // the place from the left is the column only when every button of the row is drawn
-        static int logged = -2;
-        if (logged != drawn * 16 + cols[row]) NXLOG_I(kTag, "touch map: PC row %d draws %d buttons, its selector counts %d: no entry", row, drawn, cols[row]);
-        logged = drawn * 16 + cols[row];
-        return false;
-    }
-    *t = {select::Family::Selector, Kind::PcTop, 1 + row, col};
-    return true;
-}
-
-// The cells of the child lists (select::shown_list) that stay in place while the content scrolls through them: cell n is pane `prefix`n
-// of the list's layout (the Pokedex's: a cursor-flagged pane ending in a number). -1 when p is no cell of list l.
-int cell_of(const Pane& p, select::List l) {
-    switch (l) {
-        case select::List::Dex: return p.lay_id == layout::kLayDexList && p.cursor ? trailing_number(p.name) : -1;
-        case select::List::Habitat: return p.lay_id == layout::kLayHabitatList ? part_number(p.name, layout::kStemHabitatCard) : -1;
-        case select::List::Tips: return p.lay_id == layout::kLayTipsList ? part_number(p.name, layout::kStemTip) : -1;
-        default: return -1;
-    }
-}
-
-// Cell n shows the list's entry list_first + n (its first row shown times the columns).
-bool list_cell(const Pane& p, const Screen& sc, select::Target* t) {
-    int n = sc.list_first < 0 ? -1 : cell_of(p, sc.list_kind);
-    if (n < 0) return false;
-    n += sc.list_first;
-    if (n >= sc.list_count) return false;
-    *t = {select::Family::Selector, sc.kind, 0, n};
-    return true;
-}
-
-// A list whose entries are instances placed by the list (no number: the Settings rows, the challenge cards): the entry pane at
-// (left + col_pitch * column, top + pitch * row) of the view at rest is entry (first row in view + row) * columns + column; the row
-// under the bottom edge (Settings' under its description strip, the cards' under the prompts) counts. Mid-scroll (off the places): none.
-bool grid_place(const Pane& p, const Screen& sc, float left, float top, float col_pitch, float pitch, select::Target* t) {
-    if (sc.list_top < 0) return false;
-    const float r = (p.y0 - top) / pitch, c = (p.x0 - left) / col_pitch;
-    const int row = static_cast<int>(std::lround(r)), col = static_cast<int>(std::lround(c));
-    if (std::fabs(r - row) > 0.15f || std::fabs(c - col) > 0.15f || row < 0 || row > sc.list_rows || col < 0 || col >= sc.list_cols) return false;
-    const int n = (sc.list_top + row) * sc.list_cols + col;
-    if (n >= sc.list_count) return false;
-    *t = {select::Family::Selector, sc.kind, 0, n};
-    return true;
-}
-
-// The family's index of entry pane p on screen sc, false when p is no entry of it. A parts pane carries the layout id of the screen
-// layout it sits in (Pane::lay_id); the PC's buttons are the part layouts' own panes.
-// A choice part's number (the choice layout's parts 0..5), -1 for any other pane.
-int choice_part(const Pane& p) {
-    return p.lay_id == layout::kLayChoices ? part_number(p.name, layout::kStemChoicePart) : -1;
-}
-
-// The choice index a choice part stands for in a box of `count` rows, -1 when the box does not show it (layout::kChoiceParts): parts
-// 0..4 are the bottom five rows, part 5 the top row of a 6-row box.
-int choice_index(int part, int count) {
-    constexpr int kBottom = layout::kChoiceParts - 1;
-    if (part < 0 || part >= layout::kChoiceParts || count <= 0 || count > layout::kChoiceParts) return -1;
-    const int n = part == kBottom ? (count == layout::kChoiceParts ? 0 : -1) : part - (kBottom - count);
-    return n >= 0 && n < count ? n : -1;
-}
-
-bool entry_of(const Pane& p, const std::vector<Pane>& panes, const Screen& sc, select::Target* t) {
-    using select::Family;
-    t->selector = 0;
-    int n;
-    switch (sc.kind) {
-        case Kind::None:
-            if (p.lay_id != layout::kLayHandyRow || (n = part_number(p.name, layout::kStemItemSlot)) < 0 || n >= layout::kHandySlots) return false;
-            *t = {Family::HudPouch, sc.kind, 0, n};
-            return true;
-        case Kind::Bag:   // each range checked on its own: a bag with no handy bag (an early save) has none for the row
-            // An open storage box: its slot NN is selector 0's index NN, before the bag grid's range (a probe run: count 60, bag slot 0 = 20).
-            // Only a standard box (grid first kBoxPageSlots): a big box's pages are not proven, its slots are no entry.
-            // A big box shows one of its three pages: its slot parts are named by page, 20 * page + k (the second page's 0020..0039,
-            // a phone probe 2026-12-01), and selector 0 holds the shown page's 20 slots (count 60, grid first 20 on every page). At rest
-            // only the shown page's parts are in the picture; while a page slides both are, moving: none.
-            if (p.lay_id == layout::kLayBoxGrid && (n = part_number(p.name, layout::kStemItemSlot)) >= 0) {
-                if (sc.grid_first != layout::kBoxPageSlots || (n >= layout::kBoxPageSlots && sc.bag_state == layout::kBagPageSlide)) return false;
-                n %= layout::kBoxPageSlots;
-                *t = {Family::Selector, sc.kind, 0, n};
-                return true;
-            }
-            if (p.lay_id == layout::kLayBagGrid && (n = part_number(p.name, layout::kStemItemSlot)) >= 0) {
-                // While the page slides both pages' slots are drawn, moving: only the page selector's. At rest the picture holds the
-                // shown page's slots only (a phone probe 2026-12-01: 0000.. on page 1, 0030.. on page 2, under the page's own base pane),
-                // so a slot at rest is the shown page's whatever the page selector reads.
-                if (sc.grid_first < 0) return false;
-                if (n / layout::kBagPageSlots != sc.page) {
-                    if (sc.bag_state == layout::kBagPageSlide) return false;
-                    if (g.page_logged != sc.page) NXLOG_I(kTag, "touch map: bag slot %d at rest while the page selector reads %d: the slot's page taken", n, sc.page);
-                    g.page_logged = sc.page;
-                }
-                n = sc.grid_first + n % layout::kBagPageSlots;
-                if (n > sc.grid_last) return false;   // past the shown page's last slot (a smaller bag, a short last page)
-                *t = {Family::Selector, sc.kind, 0, n};
-                return true;
-            }
-            if (p.lay_id != layout::kLayHandyRow || (n = part_number(p.name, layout::kStemItemSlot)) < 0 || n >= layout::kHandySlots || sc.handy_first < 0) return false;
-            n += sc.handy_first;
-            if (n > sc.handy_last) return false;
-            *t = {Family::Selector, sc.kind, 0, n};
-            return true;
-        case Kind::MainMenu:
-            if (p.lay_id != layout::kLayMainMenu || (n = part_number(p.name, layout::kStemMainMenuNode)) < 0) return false;
-            *t = {Family::MainMenu, sc.kind, 0, n};
-            return true;
-        case Kind::Talk:
-            if ((n = choice_index(choice_part(p), sc.choices)) < 0) return false;
-            *t = {Family::Choice, sc.kind, 0, n};
-            return true;
-        case Kind::Requests:
-            if (p.lay_id != layout::kLayRequests || (n = part_number(p.name, layout::kStemRequestCard)) < 0) return false;
-            *t = {Family::Selector, sc.kind, 0, n};
-            return true;
-        case Kind::Dex:   // a header tab: selector 1 (the screen's tabs); a list cell: no other cursor-flagged pane of its layout ends in a number
-            if (p.lay_id == layout::kLayHeader && stem_hash(p.name) == layout::kHeaderTabStem && (n = trailing_number(p.name)) >= 0) {
-                if (n >= sc.tabs) return false;
-                *t = {Family::Selector, sc.kind, 1, n};
-                return true;
-            }
-            if (sc.list_kind == select::List::HabitatDetails) {   // a habitat's Pokemon: a round button by its column and row
-                if (p.lay_id != layout::kLayRoundButton || !head_is(p.name, layout::kHeadRoundButton) || sc.list_top < 0) return false;
-                const int col = p.cx() < menu_picture::kCanvasW * 0.5f ? 0 : 1;
-                const float r = (p.y0 - layout::kRoundTop) / layout::kRoundPitch;
-                const int row = static_cast<int>(std::lround(r));
-                if (std::fabs(r - row) > 0.15f || row < 0 || row > 2 || (n = row * 2 + col) >= sc.list_count) return false;
-                *t = {Family::Selector, sc.kind, 0, n};
-                return true;
-            }
-            if (sc.list_kind == select::List::DexPage) {   // an entry page's tab k: selector 2 (changed by L / R, ui/pkp_menu_touch.cpp)
-                if (p.lay_id != layout::kLayDexPageTabs || (n = part_number(p.name, layout::kStemDexPageTab)) < 0 || n >= sc.list_count) return false;
-                *t = {Family::Selector, sc.kind, 2, n};
-                return true;
-            }
-            return list_cell(p, sc, t);
-        case Kind::Tips:
-            return list_cell(p, sc, t);
-        case Kind::Challenges:   // a card by its place, as a Settings row
-            if (sc.list_kind != select::List::Challenges || p.lay_id != layout::kLayChallengeCard ||
-                !head_is(p.name, layout::kHeadChallengeCard))
-                return false;
-            return grid_place(p, sc, layout::kChallengeLeft, layout::kChallengeTop, layout::kChallengeColPitch, layout::kChallengePitch, t);
-        case Kind::PcItems:   // a row by its place
-            if (sc.list_kind != select::List::PcItems || p.lay_id != layout::kLayPcItemsRow || name_hash(p.name) != layout::kNameButton) return false;
-            return grid_place(p, sc, p.x0, layout::kPcItemsTop, 1.f, layout::kPcItemsPitch, t);   // one column: its own x
-        case Kind::Shop:   // a card by its place, as a challenge card
-            if (sc.list_kind != select::List::Shop || p.lay_id != layout::kLayShopCard || name_hash(p.name) != layout::kNameShopCard) return false;
-            return grid_place(p, sc, layout::kShopLeft, layout::kShopTop, layout::kShopColPitch, layout::kShopPitch, t);
-        case Kind::Settings:   // a row by its place
-            if (sc.list_kind != select::List::Settings || p.lay_id != layout::kLaySettingsRow || name_hash(p.name) != layout::kNameSettingsRow) return false;
-            return grid_place(p, sc, p.x0, layout::kSettingsTop, 1.f, layout::kSettingsPitch, t);
-        case Kind::Dlc:
-            if (p.lay_id != layout::kLayDlc) return false;
-            if ((n = part_number(p.name, layout::kStemDlcTile)) >= 0) { *t = {Family::Selector, sc.kind, 0, n}; return true; }
-            if ((n = part_number(p.name, layout::kStemDlcButton)) >= 0) { *t = {Family::Selector, sc.kind, 1, n + 1}; return true; }
-            return false;
-        case Kind::PcTop:
-            return pc_entry(p, panes, sc.pc_cols, t);
-        default:
-            return false;
-    }
-}
-
-// The top screen may show the L / R header parts (layout::kNameHeaderL / R; Requests, DLC, Settings, Tips, the
-// Pokedex and the other unmapped screens). Not the kinds that never draw them: a closing screen's header still draws for its close
-// animation after the stack has popped it (Requests closing over the main menu), and the bag has its own page buttons.
-bool header_kind(Kind kind) {
-    return kind != Kind::None && kind != Kind::Bag && kind != Kind::MainMenu && kind != Kind::Talk && kind != Kind::Title;
-}
 
 // The kinds with no adapter for their lists (their L / R header parts are page buttons only when the screen under them draws none).
 bool unmapped_kind(const Screen& sc) {
@@ -369,386 +41,17 @@ bool unmapped_kind(const Screen& sc) {
                                                                  sc.kind == Kind::Challenges || sc.kind == Kind::Shop || sc.kind == Kind::PcItems) && !sc.list);
 }
 
-// A page button of the top screen: the bag's two (layout::kHeadBagPage: L left of the centre, R right of it), a Pokedex entry's
-// detail page's own L / R (kNameDexPageL / R, its three tabs), and the header parts
-// on a header kind (the Settings header is one: without the rule it read Unmapped and took no tap). On an unmapped kind only when the screen under
-// it cannot draw the header (Settings over the main menu): the picture holds no screen identity per part, so a header drawn by the
-// screen underneath (an unmapped page opened over Requests) cannot be told from the top screen's own and takes no tap.
-Act page_button(const Pane& p, const Screen& sc) {
-    if (sc.kind == Kind::Bag && head_is(p.name, layout::kHeadBagPage))
-        return p.cx() < menu_picture::kCanvasW * 0.5f ? Act::BtnL : Act::BtnR;
-    if (sc.kind == Kind::Dex && sc.list_kind != select::List::Dex) {
-        if (name_hash(p.name) == layout::kNameDexPageL) return Act::BtnL;
-        if (name_hash(p.name) == layout::kNameDexPageR) return Act::BtnR;
-    }
-    if (!header_kind(sc.kind) || (sc.kind != Kind::Requests && sc.kind != Kind::Dlc && sc.lower_header))   // the kinds once unmapped too
-        return Act::None;
-    const uint32_t h = name_hash(p.name);
-    if (h == layout::kNameHeaderL) return Act::BtnL;
-    if (h == layout::kNameHeaderR) return Act::BtnR;
-    return Act::None;
-}
-
-void set_pane(Where* w, const Pane& p) {
-    w->pane = p.ptr;
-    w->x0 = p.x0; w->y0 = p.y0; w->x1 = p.x1; w->y1 = p.y1;
-}
-
-// The drawn shape of a prompt or page button (Where x0..y1, the press highlight's rectangle), from the panes of its layout instance:
-// - a key guide part's pill (layout::kHeadKeyGuidePill), drawn kPillMargin inside its pane (the window sprite's transparent edge: drawn
-//   775..1087 x 1013..1066 of the pane's 766..1096 x 1003..1075, a phone shot 2026-11-30); its frame (kNameFrame) is as wide as the
-//   longest text the part may hold, wider than the pill;
-// - else its button icon (kHeadKeyGlyph / kHeadKeyGlyphWide: the world's prompt list draws no pill, only the icon and a text whose drawn
-//   width is not known; a page button's pane is larger than its drawn key: the Pokedex entry's 'R' 854..986 x 190..274 draws at
-//   872..924 x 208..244);
-// - else the pane itself.
-// Returns whether the shape is a pill.
-constexpr float kPillMargin = 9.f;
-bool set_shape(Where* w, const Pane& part, const std::vector<Pane>& panes) {
-    const Pane* icon = nullptr;
-    for (const Pane& q : panes) {
-        if (q.lay != part.lay || q.lay < 0) continue;
-        if (head_is(q.name, layout::kHeadKeyGuidePill)) {
-            w->x0 = q.x0 + kPillMargin; w->y0 = q.y0 + kPillMargin; w->x1 = q.x1 - kPillMargin; w->y1 = q.y1 - kPillMargin;
-            return true;
-        }
-        if (!icon && (head_is(q.name, layout::kHeadKeyGlyph) || head_is(q.name, layout::kHeadKeyGlyphWide))) icon = &q;
-    }
-    if (icon) { w->x0 = icon->x0; w->y0 = icon->y0; w->x1 = icon->x1; w->y1 = icon->y1; }
-    return false;
-}
-
-// A storage box with pages of its own (a big box) draws its own L / R buttons in its grid layout (layout::kHeadBoxPage);
-// a standard box has none, and the game pages the bag whichever panel the cursor is in.
-// Logs at Info once per box screen and answer: a big box whose L / R panes are not found reads as a standard box (its own page
-// buttons and page swipes into the box are then off), and the log line tells the two apart in a tester log.
-bool paged_box(const std::vector<Pane>& panes, uint64_t screen) {
-    const bool paged = std::any_of(panes.begin(), panes.end(), [](const Pane& p) { return p.lay_id == layout::kLayBoxGrid && (head_is(p.name, layout::kHeadBoxPage) || head_is(p.name, layout::kHeadBoxPageInner)); });
-    static uint64_t last_screen = 0;
-    static int last = -1;
-    if (screen != last_screen || static_cast<int>(paged) != last)
-        NXLOG_I(kTag, "touch map: storage box: its own page buttons %s", paged ? "found (a big box)" : "not found (a standard box, or a big box whose L / R are not known: no page buttons by touch)");
-    last_screen = screen;
-    last = paged;
-    return paged;
-}
-
-// The page button under the point, from the kept picture.
-bool page_button_at(const std::vector<Pane>& panes, const Screen& sc, float px, float py, Where* w) {
-    for (const Pane& p : panes) {
-        if (!p.contains(px, py)) continue;
-        if (const Act a = page_button(p, sc); a != Act::None) {
-            w->hit = Hit::PageButton;
-            w->act = a;
-            // with a storage box open the game gives L / R to the panel the cursor is in: whose buttons these are
-            // (both panels' buttons are instances of the same L / R part layouts: the box's sit above the bag's grid)
-            if (sc.kind == Kind::Bag && sc.grid_first == layout::kBoxPageSlots && paged_box(panes, sc.screen)) {
-                float bag_top = 1e9f;
-                for (const Pane& q : panes)
-                    if (q.lay_id == layout::kLayBagGrid) bag_top = std::min(bag_top, q.y0);
-                w->box_page = p.cy() < bag_top ? 1 : 2;
-            }
-            set_pane(w, p);
-            set_shape(w, p, panes);
-            return true;
-        }
-    }
-    return false;
-}
-
-// What a prompt part (its kNameFrame frame) stands for, from the key guide parts recorded by part_filled: not a recorded part, a part
-// whose button is known (filled in its widget's latest pass), or one given another prompt since (stale: its button is not known).
-struct Guides {
-    Guide list[kGuides];
-    WidgetPass passes[kWidgets];
-    bool full = false;
-    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    Guides() {
-        std::lock_guard<std::mutex> lock(g.m);
-        std::memcpy(list, g.guides, sizeof list);
-        std::copy(std::begin(g.passes), std::end(g.passes), std::begin(passes));
-        full = g.full;
-    }
-    const Guide* of(const Pane& frame, const std::vector<Layout>& layouts) const {
-        const uint64_t lay = frame.lay >= 0 && static_cast<size_t>(frame.lay) < layouts.size() ? layouts[static_cast<size_t>(frame.lay)].ptr : 0;
-        for (const Guide& gd : list)
-            if (lay && gd.layout == lay) return &gd;
-        return nullptr;
-    }
-    // Fresh: filled in its widget's latest pass, or in the one before while the latest is still being filled (within kPassNs). A
-    // widget no longer tracked (evicted by a newer one) is not known to have refilled the part: stale too, never fresh.
-    bool stale(const Guide& gd) const {
-        return std::none_of(std::begin(passes), std::end(passes), [&](const WidgetPass& w) {
-            return w.widget == gd.widget && (w.pass == gd.pass || (w.prev == gd.pass && now - w.at <= kPassNs));
-        });
-    }
-    // Its widget was evicted: whether the part still shows what was recorded is not known either way.
-    bool untracked(const Guide& gd) const {
-        return std::none_of(std::begin(passes), std::end(passes), [&gd](const WidgetPass& w) { return w.widget == gd.widget; });
-    }
-    // A fresh in-hand prompt (an item in hand) drawn in the picture: its widget, 0 when none.
-    uint64_t in_hand(const std::vector<Pane>& panes, const std::vector<Layout>& layouts) const {
-        for (const Pane& p : panes) {
-            const Guide* gd = name_hash(p.name) == layout::kNameFrame ? of(p, layouts) : nullptr;
-            if (gd && !stale(*gd) && gd->action == layout::kActionPutAway) return gd->widget;
-        }
-        return 0;
-    }
-    Act act(const Guide& gd) const { return stale(gd) ? Act::None : act_of_button(gd.button); }
-};
-
-// The prompt under the point, from the kept picture (the key guide parts are in the scanner's pools; a list the game hides is not
-// drawn, so not kept). A part's frame (kNameFrame) is as wide as its longest text, so the frames of a row overlap; of the parts whose
-// frame holds the point (with a finger's margin), the one whose button icon (kHeadKey) starts closest left of it (the text
-// follows its icon); of icons in one column (the world's prompt list: frames 72 px high at a 46 px pitch, so each overlaps the next),
-// the frame whose centre is nearest in height (the frame found first would win: a point on Bag's icon read as Focus). A stale
-// part (see Guide) is a prompt with act None: a tap on it presses nothing, rather than its old button. One exception: with an item
-// in hand (a fresh in-hand prompt) a stale part of the in-hand prompt's own widget is the handy bag row's item prompt, and the in-hand item's
-// action is on A (use or place), so it stands for A.
-bool prompt_at(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, float px, float py, Where* w) {
-    const Guides guides;
-    const uint64_t hand = guides.in_hand(panes, layouts);
-    float best_x = -1e9f, best_d = 1e9f;
-    for (const Pane& frame : panes) {
-        if (name_hash(frame.name) != layout::kNameFrame) continue;
-        if (px < frame.x0 - 12.f || px > frame.x1 + 12.f || py < frame.y0 - 6.f || py > frame.y1 + 6.f) continue;
-        const Guide* gd = guides.of(frame, layouts);
-        if (!gd) continue;
-        const Act act = hand && gd->widget == hand && guides.stale(*gd) ? Act::BtnA : guides.act(*gd);
-        // a stale part takes its own rectangle only: through the finger's margin it would read as a grown margin with act None, and a
-        // world tap there would press Act::None
-        if (act == Act::None && (!guides.stale(*gd) || !frame.contains(px, py))) continue;
-        if (gd->action == layout::kActionDrop && !frame.contains(px, py)) continue;   // a destructive prompt: no finger margin
-        for (const Pane& icon : panes) {
-            if (icon.lay != frame.lay || !head_is(icon.name, layout::kHeadKey)) continue;
-            const float d = std::fabs(frame.cy() - py);
-            if (icon.x0 > px + 6.f || icon.x0 < best_x - 2.f || (icon.x0 <= best_x + 2.f && d >= best_d)) break;
-            best_x = icon.x0;
-            best_d = d;
-            w->hit = Hit::Prompt;
-            w->act = act;
-            w->grown = !frame.contains(px, py);   // on the finger's margin round the frame: not the own rectangle (the edge band)
-            set_pane(w, frame);
-            set_shape(w, frame, panes);
-            w->layout = layouts[static_cast<size_t>(frame.lay)].ptr;   // frame.lay is valid: guides.of found its record
-            break;
-        }
-    }
-    return w->hit == Hit::Prompt;
-}
-
-// A thumb-sized hit area for prompts and page buttons (the prompts' own rectangles are too small to hit with a thumb): the
-// part's own rectangle (a key guide part's drawn pill, not its frame: the frame is as wide as the longest text the part may hold,
-// so a margin built on it reached into the empty space beside the pill, a tap 60 px left of the bag's first prompt pressed Info,
-// a desktop test 2026-12-01; else the frame or the page button's pane) grown around its centre to at least kThumbH canvas pixels high (about 9 mm on a phone picture 65 mm tall) and
-// kThumbW wide, sideways only up to the midpoint to a neighbour in the same row (a tap well beside a box stays outside). The grown
-// margin is weaker than anything the player could have aimed at: it counts only after the own rectangles, the entries
-// and the page buttons, and only outside every panel (a gap between slots or a title bar stays Nothing); never in the talk window or a
-// choice box; a prompt whose button is not known does not grow, nor Drop (layout::kActionDrop: destructive), and no margin reaches over
-// Drop's column. Of the grown areas holding the point the nearest centre wins; Where
-// keeps the own rectangle (the highlight) and says `grown`. kMinTapNs applies to a tap through a grown margin, and the edge band takes
-// none (input/pkp_touch.cpp, ui/pkp_menu_touch.cpp).
-constexpr float kThumbW = 220.f, kThumbH = 150.f;
-
-// What a prompt frame or page button stands for (None: not one, or a prompt whose button is not known).
-Act part_act(const Pane& p, const std::vector<Layout>& layouts, const Guides& guides, uint64_t hand, const Screen& sc) {
-    if (name_hash(p.name) != layout::kNameFrame) return page_button(p, sc);
-    const Guide* gd = guides.of(p, layouts);
-    if (!gd) return Act::None;
-    return hand && gd->widget == hand && guides.stale(*gd) ? Act::BtnA : guides.act(*gd);
-}
-
-bool thumb_at(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, const Guides& guides, const Screen& sc,
-              float px, float py, Where* w) {
-    // Drop's column (its drawn shape's width, the row's thumb height) is no prompt's margin: the frames of a row overlap, so a
-    // neighbour's grown margin reached over it (a finger 1 mm above Drop pressed Hold to Sort, a desktop test 2026-12-01)
-    for (const Pane& p : panes) {
-        const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, layouts) : nullptr;
-        if (!gd || gd->action != layout::kActionDrop) continue;
-        Where s;
-        set_pane(&s, p);
-        set_shape(&s, p, panes);
-        if (px >= s.x0 && px <= s.x1 && std::fabs(py - p.cy()) <= std::max(p.y1 - p.y0, kThumbH) * 0.5f) return false;
-    }
-    const uint64_t hand = guides.in_hand(panes, layouts);
-    // the rectangle a part's margin grows from: its pill where it draws one, else its frame / pane
-    auto base = [&](const Pane& q) {
-        Where r;
-        set_pane(&r, q);
-        if (!set_shape(&r, q, panes)) set_pane(&r, q);
-        return r;
-    };
-    float best = 1e9f;
-    for (const Pane& p : panes) {
-        const Act act = part_act(p, layouts, guides, hand, sc);
-        if (act == Act::None) continue;
-        const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, layouts) : nullptr;
-        if (gd && gd->action == layout::kActionDrop) continue;   // a destructive prompt never grows
-        const Where r = base(p);
-        const float cx = (r.x0 + r.x1) * 0.5f, cy = (r.y0 + r.y1) * 0.5f;
-        if (std::fabs(py - cy) > std::max(r.y1 - r.y0, kThumbH) * 0.5f) continue;
-        float x0 = std::min(r.x0, cx - kThumbW * 0.5f), x1 = std::max(r.x1, cx + kThumbW * 0.5f);
-        for (const Pane& n : panes) {   // a neighbour in the same row: the grown margin stops at the midpoint between the centres
-            if (&n == &p || part_act(n, layouts, guides, hand, sc) == Act::None) continue;
-            const Where nr = base(n);
-            const float ncx = (nr.x0 + nr.x1) * 0.5f;
-            if (std::fabs((nr.y0 + nr.y1) * 0.5f - cy) > 8.f) continue;
-            if (ncx < cx) x0 = std::max(x0, (ncx + cx) * 0.5f);
-            else x1 = std::min(x1, (ncx + cx) * 0.5f);
-        }
-        x0 = std::min(x0, r.x0);
-        x1 = std::max(x1, r.x1);
-        if (px < x0 || px > x1) continue;
-        const float d = std::hypot(cx - px, cy - py);
-        if (d >= best) continue;
-        best = d;
-        w->hit = name_hash(p.name) == layout::kNameFrame ? Hit::Prompt : Hit::PageButton;
-        w->act = act;
-        w->grown = true;
-        set_pane(w, p);
-        set_shape(w, p, panes);
-        w->layout = w->hit == Hit::Prompt ? layouts[static_cast<size_t>(p.lay)].ptr : 0;   // a prompt's part_act found its record
-    }
-    return best < 1e9f;
-}
-
-// The world HUD's move wheel centre under the point: ZR, the button the wheel shows (use the current move). Its sides are not taken:
-// the move before / after has no button of its own (d-pad left / right in the world move the handy bag's selection).
-bool move_wheel_at(const std::vector<Pane>& panes, float px, float py, Where* w) {
-    for (const Pane& p : panes) {
-        if (p.lay_id != layout::kLayMoveHud || name_hash(p.name) != layout::kNameMoveCentre || !p.contains(px, py)) continue;
-        w->hit = Hit::Prompt;
-        w->act = Act::BtnZR;
-        set_pane(w, p);
-        return true;
-    }
-    return false;
-}
-
-// The world's interaction cross under the point: its body (layout::kNameFrame) or its backdrop under the key and the text. The button is the
-// game's own for the cross's action (cross_guide: the pad's places can move the large key), so a tap does what the pad's button does.
-bool cross_at(const std::vector<Pane>& panes, float px, float py, Where* w) {
-    for (const Pane& p : panes) {
-        if (p.lay_id != layout::kLayBubbleCross || !p.contains(px, py)) continue;
-        if (name_hash(p.name) != layout::kNameFrame && !head_is(p.name, layout::kHeadCrossBackdrop)) continue;
-        const Act a = cross_button();
-        if (a == Act::None) return false;
-        w->hit = Hit::Prompt;
-        w->act = a;
-        w->grown = true;   // a tap presses it, a drag from it is the camera (it sits mid-picture where a look-around starts)
-        set_pane(w, p);
-        // its shape: the pill from the large key to the backdrop's end, drawn 5 px inside them (929..1127 x 766..826 for the key
-        // 924..996 x 761..833 and the backdrop's right edge 1132, a phone shot 2026-11-30)
-        const Pane* key = nullptr;
-        const Pane* back = nullptr;
-        for (const Pane& q : panes) {
-            if (q.lay != p.lay) continue;
-            if (head_is(q.name, layout::kHeadKeyGlyphWide) && q.alpha == 255) key = &q;
-            if (head_is(q.name, layout::kHeadCrossBackdrop)) back = &q;
-        }
-        if (key && back) {
-            constexpr float kIn = 5.f;
-            w->x0 = key->x0 + kIn; w->y0 = key->y0 + kIn; w->x1 = back->x1 - kIn; w->y1 = key->y1 - kIn;
-        }
-        return true;
-    }
-    return false;
-}
-
-// Photo mode's round buttons (layout::kLayPhotoButtons): the instances with a glyph. The shutter (A) is the one drawn with
-// layout::kNamePhotoShutterDisc; the others, right to left, are X (selfie) and Y (frame; hidden while the selfie camera is on). Each
-// takes the point on its drawn disc (its largest disc pane), which is also its shape (Where x0..y1).
-bool photo_button_at(const std::vector<Pane>& panes, float px, float py, Where* w) {
-    constexpr int kMax = 3;   // the glyph buttons: A (shutter), X (selfie), Y (frame); the two small buttons carry no glyph
-    const Pane* disc[kMax] = {};
-    bool shutter[kMax] = {};
-    int n = 0;
-    for (const Pane& g : panes) {
-        if (g.lay_id != layout::kLayPhotoButtons || !head_is(g.name, layout::kHeadKeyGlyphWide)) continue;
-        const Pane* d = nullptr;   // the instance's largest drawn disc
-        for (const Pane& p : panes) {
-            const uint32_t h = p.lay == g.lay ? name_hash(p.name) : 0;
-            if ((h == layout::kNamePhotoDisc || h == layout::kNamePhotoShutterDisc) && (!d || p.area() > d->area())) d = &p;
-        }
-        if (!d) {   // per tap only: a renamed or new disc pane turns every photo button off, and this line shows it
-            NXLOG_I(kTag, "touch map: photo button with no known disc pane (glyph at %.0f,%.0f): photo buttons off", g.cx(), g.cy());
-            return false;
-        }
-        if (n == kMax) return false;
-        shutter[n] = name_hash(d->name) == layout::kNamePhotoShutterDisc;
-        disc[n++] = d;
-    }
-    // A first, then the rest right to left
-    int order[kMax], m = 0;
-    for (int i = 0; i < n; ++i)
-        if (shutter[i]) order[m++] = i;
-    if (m != 1) return false;
-    for (int i = 0; i < n; ++i)
-        if (!shutter[i]) order[m++] = i;
-    std::sort(order + 1, order + m, [&](int a, int b) { return disc[a]->cx() > disc[b]->cx(); });
-    constexpr Act kActs[kMax] = {Act::BtnA, Act::BtnX, Act::BtnY};
-    for (int k = 0; k < m; ++k) {
-        const Pane* d = disc[order[k]];
-        if (!d->contains(px, py)) continue;
-        w->hit = Hit::Prompt;
-        w->act = kActs[k];
-        set_pane(w, *d);
-        return true;
-    }
-    return false;
-}
-
-// A push button takes a tap only once its screen has been on top kButtonSettle and a picture kept after that: the buy button sits over the
-// Shop cards of row 1 (774..1146 x 743..863 against y 500..808), so a quick second tap on a card, whose first tap opened the detail,
-// would buy.
-constexpr auto kButtonSettle = std::chrono::milliseconds(300);
-
-// A screen's one push button, its Confirm the A prompt (layout::kLayInputButton: a PC page's button;
-// layout::kLayShopBuyButton: the Shop detail's buy button): the point on it is A, when it is the only such button
-// drawn (two or more are a list: the walk's).
-bool push_button(const Pane& p) {
-    return (p.lay_id == layout::kLayInputButton && head_is(p.name, layout::kHeadInputButton)) ||
-           (p.lay_id == layout::kLayShopBuyButton && head_is(p.name, layout::kHeadBuyButton));
-}
-bool input_button_at(const std::vector<Pane>& panes, const Screen& sc, float px, float py, Where* w) {
-    const Pane* hit = nullptr;
-    int n = 0;
-    for (const Pane& p : panes) {
-        if (!push_button(p)) continue;
-        ++n;
-        if (p.contains(px, py)) hit = &p;
-    }
-    if (!hit || n != 1) return false;
-    if (std::chrono::steady_clock::now() < sc.since + kButtonSettle || menu_picture::picture().at < sc.since + kButtonSettle) {
-        NXLOG_I(kTag, "touch map: a push button of a screen just opened: no tap yet");
-        w->hit = Hit::Nothing;
-        return true;
-    }
-    w->hit = Hit::Prompt;
-    w->act = Act::BtnA;
-    set_pane(w, *hit);
-    w->radius = 1e6f;   // a pill
-    return true;
-}
-
-// The entry under the point on a screen with no adapter: the smallest entry pane ([item]) holding it that belongs to a list (at least
-// one other entry of its layout id with the same name stem), not a key guide part and not a full-screen backdrop. 0 when none.
-const Pane* list_entry_at(const std::vector<Pane>& panes, float px, float py) {
-    constexpr float kBackdrop = 0.5f * menu_picture::kCanvasW * menu_picture::kCanvasH;
-    const Pane* best = nullptr;
-    for (const Pane& p : panes) {
-        if (!p.item || !p.contains(px, py) || p.area() >= kBackdrop || name_hash(p.name) == layout::kNameKeyGuidePill0) continue;
-        if (best && p.area() >= best->area()) continue;
-        if (std::none_of(panes.begin(), panes.end(), [&p](const Pane& q) { return &q != &p && q.item && menu_picture::same_list(p, q); })) continue;
-        best = &p;
-    }
-    return best;
-}
 
 // The frame of the game's common window (Requests, DLC, the Pokedex, the PC), in canvas pixels: the red frame is
 // drawn at 60..1859 x 56..1023 (Requests) / 1012 (Pokedex) and the PC's outline at 60..1860 (phone shots at layout scale 1, a few
 // pixels of slack). Its top is the canvas's: the header's tab icons stand above the frame. Beside, above or below it is outside.
 bool in_window(float px, float py) { return px >= 56.f && px <= 1864.f && py >= 0.f && py <= 1028.f; }
+
+// The kinds drawn in the common window (in_window is their panel).
+bool window_kind(Kind kind) {
+    return kind == Kind::Requests || kind == Kind::Dlc || kind == Kind::Dex || kind == Kind::PcTop || kind == Kind::Tips ||
+           kind == Kind::Settings || kind == Kind::Challenges || kind == Kind::Shop || kind == Kind::PcItems;
+}
 
 // Inside a panel of the top screen. Bag, main menu, unmapped screens: a kept pane under the point that is not a full-screen backdrop
 // (the main menu's frame covers the canvas) nor a key guide part (a prompt's own frame and icons: the prompt row is no panel).
@@ -757,9 +60,7 @@ bool in_window(float px, float py) { return px >= 56.f && px <= 1864.f && py >= 
 bool in_panel(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, const Guides& guides, Kind kind, float px,
               float py) {
     constexpr float kBackdrop = 0.9f * menu_picture::kCanvasW * menu_picture::kCanvasH;
-    if (kind == Kind::Requests || kind == Kind::Dlc || kind == Kind::Dex || kind == Kind::PcTop || kind == Kind::Tips || kind == Kind::Settings ||
-        kind == Kind::Challenges || kind == Kind::Shop || kind == Kind::PcItems)
-        return in_window(px, py);
+    if (window_kind(kind)) return in_window(px, py);
     for (const Pane& p : panes) {
         if (!p.contains(px, py) || p.area() >= kBackdrop || (kind == Kind::None && p.lay_id != layout::kLayHandyRow)) continue;
         if (kind != Kind::None && guides.of(p, layouts)) continue;   // a part of a recorded prompt
@@ -768,125 +69,6 @@ bool in_panel(const std::vector<Pane>& panes, const std::vector<Layout>& layouts
     return false;
 }
 
-// The choice box's window (layout::kHeadChoiceWindow + its count): the choice parts are as wide as the longest text a box may hold (1289..1885 for a
-// Yes / No window drawn at 1258..1556), so they count only inside it, and it is the box's only panel (a tap beside it is outside).
-const Pane* choice_window(const std::vector<Pane>& panes) {
-    for (const Pane& p : panes)
-        if (p.lay_id == layout::kLayChoices && head_is(p.name, layout::kHeadChoiceWindow)) return &p;
-    return nullptr;
-}
-
-// Where an entry pane takes a finger, so that a gap between two entries hits nothing (measured on 1280 x 720 frames). Item slots: the part
-// is 128 px at a 106 px pitch, its round button about 88 px: the inner 70 %. Requests cards: the part is 560 x 268 at 550 / 256 px,
-// the card drawn about 488 x 224: 6 % off each side. Choices: clipped to the window. Others: the pane.
-Pane hit_rect(const Pane& p, const Pane* window) {
-    Pane r = p;
-    float inset = 0.f;   // of the width / height, each side
-    if (p.lay_id == layout::kLayBagGrid || p.lay_id == layout::kLayHandyRow || p.lay_id == layout::kLayBoxGrid) inset = 0.15f;
-    if (p.lay_id == layout::kLayRequests) inset = 0.06f;
-    if (p.lay_id == layout::kLayDexPageTabs) {   // a 60 px tab icon: half the 92 px pitch's gap on each side, a bit above and below
-        r.x0 -= 16.f; r.x1 += 16.f; r.y0 -= 12.f; r.y1 += 12.f;
-        return r;
-    }
-    if (inset > 0.f) {
-        const float dx = (p.x1 - p.x0) * inset, dy = (p.y1 - p.y0) * inset;
-        r.x0 += dx; r.x1 -= dx; r.y0 += dy; r.y1 -= dy;
-    } else if (p.lay_id == layout::kLayChoices && window) {
-        r.x0 = std::max(r.x0, window->x0); r.x1 = std::min(r.x1, window->x1);
-        r.y0 = std::max(r.y0, window->y0); r.y1 = std::min(r.y1, window->y1);
-    }
-    return r;
-}
-
-// The drawn shape of an entry (Where x0..y1, the press highlight's rectangle) where it is smaller than the hit rectangle: the main
-// menu's icons and the Pokedex's cells are discs about 74 % / 78 % of their 180 px parts (a phone shot 2026-11-30: 134 and 140 px),
-// so 14 % off each side; a Requests card is drawn 488 x 224 in its 560 x 268 part. Item slots keep their hit rectangle (the inner
-// 70 %, inside the drawn slot).
-void set_entry_shape(Where* w, const Pane& p) {
-    float ix = 0.f, iy = 0.f;   // of the width / height, each side
-    if (p.lay_id == layout::kLayMainMenu || p.lay_id == layout::kLayDexList) ix = iy = 0.14f;
-    else if (p.lay_id == layout::kLayRequests) { ix = 0.065f; iy = 0.085f; }
-    else if (p.lay_id == layout::kLayHabitatList) {   // the card, a rounded blob 344 x 220 in its 344 x 240 cell: a pill well inside it
-        ix = 0.08f; iy = 0.14f;
-        w->radius = 1e6f;
-    } else if (p.lay_id == layout::kLayChallengeCard) {   // the card drawn about 12 px inside its 608 x 344 pane (a phone shot 2026-12-01)
-        w->x0 = p.x0 + 14.f; w->x1 = p.x1 - 14.f; w->y0 = p.y0 + 12.f; w->y1 = p.y1 - 12.f;
-        w->radius = 30.f;
-        return;
-    } else if (p.lay_id == layout::kLayTipsList) {   // the cell's button at 137..792 in its 87..819 cell, 5 px in at the top
-        w->x0 = p.x0 + 56.f; w->x1 = p.x1 - 33.f; w->y0 = p.y0 + 9.f; w->y1 = p.y1 - 9.f;
-        w->radius = 28.f;
-        return;
-    } else if (p.lay_id == layout::kLaySettingsRow) {   // its frame (kNameSettingsRow) is the drawn row, its corners rounded about 45 px
-        w->x0 = p.x0 + 10.f; w->x1 = p.x1 - 10.f; w->y0 = p.y0 + 10.f; w->y1 = p.y1 - 10.f;
-        w->radius = 40.f;
-        return;
-    } else if (p.lay_id == layout::kLayDexPageTabs) {   // the tab's own 60 px hit area round its 52 px icon
-        w->x0 = p.x0 + 4.f; w->x1 = p.x1 - 4.f; w->y0 = p.y0 + 4.f; w->y1 = p.y1 - 4.f;
-        return;
-    } else return;
-    const float dx = (p.x1 - p.x0) * ix, dy = (p.y1 - p.y0) * iy;
-    w->x0 = p.x0 + dx; w->x1 = p.x1 - dx; w->y0 = p.y0 + dy; w->y1 = p.y1 - dy;
-}
-
-// A Settings row's value strip under the point (layout::kLaySettingsValues, one instance inside the row): the d-pad steps from the
-// current value (layout::kNameValueCursor) to the touched one, values in their order left to right. 0 when the point is on no strip (the label),
-// on the current value, or the strip has no cursor drawn.
-int settings_steps(const std::vector<Pane>& panes, const Pane& row, float px) {
-    const Pane* strip = nullptr;
-    for (const Pane& q : panes)
-        if (q.lay_id == layout::kLaySettingsValues && name_hash(q.name) == layout::kNameFrame && q.cy() > row.y0 && q.cy() < row.y1 &&
-            px >= q.x0 - 20.f && px <= q.x1 + 20.f)
-            strip = &q;
-    if (!strip) return 0;
-    std::vector<float> xs;
-    float cursor = -1e9f;
-    for (const Pane& q : panes) {
-        if (q.lay != strip->lay) continue;
-        if (part_number(q.name, layout::kStemSettingsValue) >= 0) xs.push_back(q.cx());
-        else if (name_hash(q.name) == layout::kNameValueCursor) cursor = q.cx();
-    }
-    if (xs.size() < 2 || cursor < -1e8f) return 0;
-    std::sort(xs.begin(), xs.end());
-    const auto nearest = [&xs](float x) {
-        size_t k = 0;
-        for (size_t i = 1; i < xs.size(); ++i)
-            if (std::fabs(xs[i] - x) < std::fabs(xs[k] - x)) k = i;
-        return static_cast<int>(k);
-    };
-    return nearest(px) - nearest(cursor);
-}
-
-// A Settings slider row: the bar (layout::kNameGaugeBar) and its knob (kNameGaugeKnob)
-// (probe run 2026-11-30, a slider row: bar 827..1587, knob 20 px wide at 1197..1217 for 3 of 1..5).
-struct Bar { float x0 = 0, x1 = 0, knob = -1.f; };
-Bar bar_of(const std::vector<Pane>& panes, int lay) {
-    Bar b;
-    bool bar = false;
-    for (const Pane& q : panes) {
-        if (q.lay != lay || q.lay < 0) continue;
-        if (name_hash(q.name) == layout::kNameGaugeBar) { b.x0 = q.x0; b.x1 = q.x1; bar = true; }
-        else if (name_hash(q.name) == layout::kNameGaugeKnob) b.knob = q.cx();
-    }
-    if (!bar || b.x1 - b.x0 < 10.f || b.knob < -0.5f) return {};
-    b.knob = std::clamp((b.knob - b.x0) / (b.x1 - b.x0), 0.f, 1.f);
-    return b;
-}
-int lay_index(uint64_t layout_ptr) {
-    const auto& ls = menu_picture::picture().layouts;
-    for (size_t i = 0; i < ls.size(); ++i)
-        if (layout_ptr && ls[i].ptr == layout_ptr) return static_cast<int>(i);
-    return -1;
-}
-
-// A panel the PC draws inside its own screen is open (the environment details, the checkbox popup): its panes cover the PC's buttons,
-// which stay in the picture under it, so a tap there is no button. The PC's popup 0x100 is not among them: its layout is not known
-// (core/pkp_layout.h).
-bool pc_panel(const std::vector<Pane>& panes) {
-    return std::any_of(panes.begin(), panes.end(), [](const Pane& p) {
-        return p.lay_id == layout::kLayComfortLine || p.lay_id == layout::kLayPcCheckbox;
-    });
-}
 
 // The world's prompt list recalled while the game hides it (after a screen closes the list stays hidden for about 1 s at any frame
 // rate, the player's state lacking its "guide may show" bit, and a tap on Bag would be a stick touch). Main thread only.
@@ -901,6 +83,7 @@ bool pc_panel(const std::vector<Pane>& panes) {
 // after a bag close on a phone) and a world tap there does nothing, so the recall has no time limit: it is off while the list reads
 // shown or a screen is up, every part of the current picture is looked at first, and the frames are the list's own from its last shown
 // picture. In both modes the kept frames are dropped while the player is not loaded (a door or area load: they are another place's).
+// In mode 2 (touch_mode::visuals()) none are kept and those kept are dropped: the list is held hidden (ui/pkp_touch_guide.h).
 constexpr auto kRecallMs = std::chrono::milliseconds(2000);
 struct Recall {
     uint64_t widget = 0;
@@ -932,20 +115,185 @@ bool recall_at(float px, float py, Where* w) {
     return false;
 }
 
+// Mode 2: on a screen with no adapter (kind Other) a tap beside the screen closes it with B, as its
+// own Close / Back / Cancel prompt does, when (a) the screen draws its own B prompt in the current picture, a key guide part of one
+// of its own layouts (a screen with no B prompt never gets a blind B, also over a screen whose B prompt still draws under it: the DLC
+// items dialog over the DLC screen), (b) its class is not one of layout::kClsNoOutside (minigames, text input, passcode, character
+// creation; the title is a kind of its own), (c) the point is outside the bounding box of the screen's own panes. Its own panes:
+// those of the layouts that were not in the picture before it came on top (Own: the world HUD drawn under it does not widen the box;
+// a sub-screen's layouts closing over it stay out of it), grouping panes (layout::kHeadGroup) included (they only widen it: the safe side), not a
+// backdrop (0.9 of the canvas) and not a key guide part's layout (the prompt row is no panel). The box, not the panes one by one: a cell the
+// picture does not hold (the craft catalog's) lies inside its catalog's frame, so a tap on it is never outside. The wheels (class
+// layout::kClsWheel) take a ring instead: outside farther than the ring's radius plus a slot from its centre and on none of its own
+// panes (a slot's label), and need no drawn B prompt (a wheel always closes on B; its prompt row is shared with the world's and reads
+// as drawn before the wheel opened while the handy bag is hidden). Mode 2 only (no pad to fall back on); the screen must have been on top kOutsideSettle and a picture kept
+// after that (an opening screen's panes scale in). Logged once per screen 1 s after it came on top: "touch map: unmapped box (cls
+// 0x.., box ..., B prompt of its own yes / no)", with each pane it was built from the first time its class shows; at its first tap that
+// reaches the rule: "touch map: unmapped outside (cls 0x.., box or ring ..., B prompt yes / no)".
+constexpr auto kOutsideSettle = std::chrono::milliseconds(300);
+constexpr size_t kOwnScreens = 4;   // screens on the stack at once whose "before" sets are kept (a picker over the craft screen: 2)
+struct Own {
+    uint64_t screen = 0;
+    uint32_t cls = 0;
+    bool frozen = false;   // a picture after the screen came on top was seen: its set is final
+    std::shared_ptr<const std::vector<uint64_t>> before;   // the layouts drawn before it came on top, sorted
+};
+struct OwnState {
+    Own own[kOwnScreens];
+    size_t next = 0;
+    uint64_t logged_screen = 0, box_screen = 0;   // the screen last logged by unmapped_outside / log_own_box
+    uint32_t logged_cls = 0, box_cls = 0;
+    std::chrono::steady_clock::time_point logged_since{}, box_since{};
+    std::vector<uint32_t> box_classes;   // the classes whose box panes were logged (log_own_box)
+};
+OwnState os;   // main thread
+
+Own* own_of(uint64_t screen, uint32_t cls) {
+    for (Own& o : os.own)
+        if (o.screen == screen && o.cls == cls && screen) return &o;
+    return nullptr;
+}
+
+// Main thread, every frame (remember): the world clears the sets; a screen keeps the set of its first time on top (back on top after
+// a sub-screen closed, the picture before still holds the sub-screen's layouts).
+void track_own(Kind kind, uint64_t screen, uint32_t cls, std::chrono::steady_clock::time_point since) {
+    if (kind == Kind::None) {
+        for (Own& o : os.own) o = {};
+        return;
+    }
+    const menu_picture::Picture& s = menu_picture::picture();
+    Own* o = own_of(screen, cls);
+    if (s.at >= since) {
+        if (o) o->frozen = true;
+        return;
+    }
+    if (o && o->frozen) return;
+    if (!o) {
+        o = &os.own[os.next];
+        os.next = (os.next + 1) % kOwnScreens;
+        *o = {screen, cls, false, {}};
+    }
+    o->before = menu_picture::drawn_layouts();
+}
+
+// The screen's own box (unmapped_outside) from a picture: its own panes' bounding box, whether the point is on one of them, and
+// whether it shows a fresh B prompt of its own: a key guide part of one of its own layouts, or one whose run of fills began since it
+// came on top (the main menu's prompt row widget is refilled with the Camera hub's prompts when the hub opens over it). A B prompt of
+// the screen underneath, drawn before and not refilled since, never counts (the DLC items dialog over the DLC screen has none of its
+// own), nor does one of the world's prompt widgets, which refill every frame since before the screen opened (the handy row's put-away prompt
+// with an item in hand), nor any B prompt while the screen has no before set (it cannot tell its own layouts). log:
+// each pane it was built from (rule 8).
+struct OwnBox {
+    float b[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+    bool any = false, on_pane = false, b_prompt = false;
+    size_t panes = 0;
+};
+OwnBox own_box(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, const Screen& sc, const Own* o, float px, float py,
+               bool log) {
+    constexpr float kBackdrop = 0.9f * menu_picture::kCanvasW * menu_picture::kCanvasH;
+    constexpr size_t kLogPanes = 80;
+    const auto before = [&](const Pane& p) {
+        return o && o->before && std::binary_search(o->before->begin(), o->before->end(), layouts[static_cast<size_t>(p.lay)].ptr);
+    };
+    std::vector<int> guide_lays;   // the layout instances that draw a key guide pill
+    for (const Pane& p : panes)
+        if (head_is(p.name, layout::kHeadKeyGuidePill)) guide_lays.push_back(p.lay);
+    const Guides guides;
+    OwnBox r;
+    for (const Pane& p : panes) {
+        if (p.lay < 0 || static_cast<size_t>(p.lay) >= layouts.size()) continue;
+        const bool was = before(p);
+        if (const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, layouts) : nullptr;
+            gd && guides.act(*gd) == Act::BtnB && o && o->before && (!was || gd->run >= sc.since))
+            r.b_prompt = true;
+        if (was) continue;
+        if (p.area() <= 0.f || p.area() >= kBackdrop || std::find(guide_lays.begin(), guide_lays.end(), p.lay) != guide_lays.end()) continue;
+        r.b[0] = std::min(r.b[0], p.x0); r.b[1] = std::min(r.b[1], p.y0); r.b[2] = std::max(r.b[2], p.x1); r.b[3] = std::max(r.b[3], p.y1);
+        r.any = true;
+        r.on_pane = r.on_pane || p.contains(px, py);
+        if (log && r.panes < kLogPanes)
+            NXLOG_I(kTag, "touch map: unmapped box pane %u/%u '%s' %.0f,%.0f..%.0f,%.0f", p.lay_id, p.lay_sub, p.name, p.x0, p.y0, p.x1, p.y1);
+        ++r.panes;
+    }
+    if (log && r.panes > kLogPanes) NXLOG_I(kTag, "touch map: unmapped box: %zu more panes not logged", r.panes - kLogPanes);
+    return r;
+}
+
+bool unmapped_screen(const Screen& sc) {
+    return touch_mode::visuals() && sc.kind == Kind::Other &&
+           std::find(std::begin(layout::kClsNoOutside), std::end(layout::kClsNoOutside), sc.cls) == std::end(layout::kClsNoOutside);
+}
+bool settled(const Screen& sc) {
+    return std::chrono::steady_clock::now() >= sc.since + kOutsideSettle && menu_picture::picture().at >= sc.since + kOutsideSettle;
+}
+
+// Main thread, every frame (remember): an unmapped screen on top kBoxLogAfter (its open animation over; a move change's wheel is gone
+// by then) logs its own box once, before any tap, and the panes it is built from on the first time its class is on top this run (the
+// craft catalog's box is proven from a tester log).
+constexpr auto kBoxLogAfter = std::chrono::milliseconds(1000);
+void log_own_box(const Screen& sc) {
+    const int age = menu_picture::age_ms();
+    if (!unmapped_screen(sc) || std::chrono::steady_clock::now() < sc.since + kBoxLogAfter || menu_picture::picture().at < sc.since + kBoxLogAfter ||
+        age < 0 || age > kPictureMaxMs)
+        return;
+    if (os.box_screen == sc.screen && os.box_cls == sc.cls && os.box_since == sc.since) return;
+    const bool first = std::find(os.box_classes.begin(), os.box_classes.end(), sc.cls) == os.box_classes.end();
+    if (first) os.box_classes.push_back(sc.cls);
+    os.box_screen = sc.screen;
+    os.box_cls = sc.cls;
+    os.box_since = sc.since;
+    const menu_picture::Picture& s = menu_picture::picture();
+    const Own* o = own_of(sc.screen, sc.cls);
+    const OwnBox r = own_box(s.panes, s.layouts, sc, o, -1e9f, -1e9f, first);
+    NXLOG_I(kTag, "touch map: unmapped box (cls 0x%x, box %.0f,%.0f..%.0f,%.0f from %zu own panes, B prompt of its own %s, %s before set)",
+            sc.cls, r.b[0], r.b[1], r.b[2], r.b[3], r.panes, r.b_prompt ? "yes" : "no", o && o->before ? "with a" : "no");
+}
+
+bool unmapped_outside(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, const Screen& sc, float px, float py) {
+    if (!unmapped_screen(sc) || !settled(sc)) return false;
+    const Own* o = own_of(sc.screen, sc.cls);
+    const OwnBox r = own_box(panes, layouts, sc, o, px, py, false);
+    if (!r.any) return false;
+    const float* b = r.b;
+    bool out;
+    wheel_touch::Ring ring;
+    const bool wheel = sc.cls == layout::kClsWheel;
+    if (wheel) out = wheel_touch::ring(panes, &ring) && !r.on_pane && std::hypot(px - ring.cx, py - ring.cy) > ring.radius + ring.slot;
+    else out = px < b[0] || px > b[2] || py < b[1] || py > b[3];
+    if (os.logged_screen != sc.screen || os.logged_cls != sc.cls || os.logged_since != sc.since) {
+        os.logged_screen = sc.screen;
+        os.logged_cls = sc.cls;
+        os.logged_since = sc.since;
+        if (wheel)
+            NXLOG_I(kTag, "touch map: unmapped outside (cls 0x%x, ring %.0f,%.0f radius %.0f slot %.0f, B prompt %s)", sc.cls, ring.cx,
+                    ring.cy, ring.radius, ring.slot, r.b_prompt ? "yes" : "no");
+        else
+            NXLOG_I(kTag, "touch map: unmapped outside (cls 0x%x, box %.0f,%.0f..%.0f,%.0f, B prompt %s, %s before set)", sc.cls, b[0], b[1],
+                    b[2], b[3], r.b_prompt ? "yes" : "no", o && o->before ? "with a" : "no");
+    }
+    return out && (wheel || r.b_prompt);   // a wheel always closes on B, with or without a drawn B prompt
+}
+
 }  // namespace
 
 void remember() {
     Kind kind;
     bool live;
+    Screen sc;
     {
         std::lock_guard<std::mutex> lock(g.m);
         kind = g.screen.kind;
         live = g.snap.player_live;
+        sc = g.screen;
     }
-    if (!live) {
+    track_own(kind, sc.screen, sc.cls, sc.since);
+    log_own_box(sc);
+    const bool held_hidden = touch_mode::visuals();   // mode 2 holds the list hidden: no tap lands on it
+    if (!live || held_hidden) {
         rc.frames.clear();
         rc.acts.clear();
     }
+    if (held_hidden) return;
     const auto now = std::chrono::steady_clock::now();
     if (kind != Kind::None) {
         rc.last_kind = kind;
@@ -994,6 +342,7 @@ void install(uint64_t base) {
 }
 
 void tick(::Ctx* c, uint64_t base, bool player_live) {
+    g.ticks.fetch_add(1, std::memory_order_relaxed);
     const screens::Top top = screens::top(base, 0);
     Snapshot sn;
     sn.top = top;
@@ -1085,6 +434,7 @@ Snapshot snapshot() {
     return g.snap;
 }
 
+
 Where at(float u, float v, float aspect) {
     Screen sc;
     {
@@ -1100,6 +450,7 @@ Where at(float u, float v, float aspect) {
     const bool current = age >= 0 && age <= kPictureMaxMs;
     const std::vector<Pane>& panes = menu_picture::picture().panes;
     if (current && prompt_at(panes, menu_picture::picture().layouts, px, py, &w)) return w;
+    if (current && handy_toggle_at(panes, sc, px, py, &w)) return w;
     if (current && sc.kind == Kind::None && (move_wheel_at(panes, px, py, &w) || cross_at(panes, px, py, &w))) return w;
     // Photo mode: its round buttons; anywhere else is the camera (input/pkp_touch_photo.h), Nothing here.
     if (sc.kind == Kind::Photo) {
@@ -1120,7 +471,14 @@ Where at(float u, float v, float aspect) {
             const auto& layouts = menu_picture::picture().layouts;
             // the Pokedex's screen with no list (Habitat Dex, an entry's detail) has real panels, as before it was a kind of its own
             const Kind panels = sc.kind == Kind::Dex ? Kind::Other : sc.kind;
-            if (!in_panel(panes, layouts, guides, panels, px, py) && thumb_at(panes, layouts, guides, sc, px, py, &w)) return w;
+            const bool in = in_panel(panes, layouts, guides, panels, px, py);
+            if (!in && thumb_at(panes, layouts, guides, sc, px, py, &w)) return w;
+            // mode 2: inside the common window the page buttons grow too, up to the tab label
+            if (in && window_kind(panels) && touch_mode::visuals() && thumb_at(panes, layouts, guides, sc, px, py, &w, true)) return w;
+            if (unmapped_outside(panes, layouts, sc, px, py)) {
+                w.hit = Hit::Outside;
+                return w;
+            }
         }
         w.hit = Hit::Unmapped;
         if (p) set_pane(&w, *p);
@@ -1216,6 +574,7 @@ Where at(float u, float v, float aspect) {
     // the picture: its entries were not looked at, the HUD pouch's slots neither.
     const bool margins = sc.kind == Kind::None || !inside;
     if (margins && !closing_bag && thumb_at(panes, layouts, guides, sc, px, py, &w)) return w;
+    if (inside && window_kind(sc.kind) && touch_mode::visuals() && thumb_at(panes, layouts, guides, sc, px, py, &w, true)) return w;
     if (sc.kind == Kind::None && recall_at(px, py, &w)) return w;
     w.hit = inside ? Hit::Nothing : Hit::Outside;
     return w;
@@ -1252,26 +611,43 @@ int box_panel_at(float u, float v, float aspect) {
     return 0;
 }
 
-bool a_on_prompt() {
+
+bool world_rect(WorldPart part, float r[4]) {
     const int age = menu_picture::age_ms();
-    if (age < 0 || age > kPictureMaxMs) return true;   // no current picture: what is on screen is not known, so no A
-    const Guides guides;
-    if (guides.full) return true;   // a drawn part's fill was dropped: what it shows is not known
-    const menu_picture::Picture& s = menu_picture::picture();
-    // A part recorded as A or as the in-hand prompt blocks while fresh, and also while its widget is untracked (not known to be refilled since: an
-    // item may still be in hand); only a part its tracked widget refilled without it is known not to be A.
-    bool untracked = false;
-    for (const Pane& p : s.panes) {
-        const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, s.layouts) : nullptr;
-        if (!gd || (act_of_button(gd->button) != Act::BtnA && gd->action != layout::kActionPutAway)) continue;
-        if (!guides.stale(*gd)) return true;
-        untracked = untracked || guides.untracked(*gd);
+    if (age < 0 || age > kPictureMaxMs) return false;
+    bool any = false;
+    for (const Pane& p : menu_picture::picture().panes) {
+        bool in = false;
+        switch (part) {
+            case WorldPart::Bubble: in = p.lay_id == layout::kLayBubbleCross && name_hash(p.name) == layout::kNameFrame; break;
+            case WorldPart::MoveHud: in = p.lay_id == layout::kLayMoveHud && name_hash(p.name) == layout::kNameMoveCentre; break;
+            case WorldPart::Pouch: in = p.lay_id == layout::kLayHandyRow && part_number(p.name, layout::kStemItemSlot) >= 0; break;
+        }
+        if (!in) continue;
+        r[0] = any ? std::min(r[0], p.x0) : p.x0;
+        r[1] = any ? std::min(r[1], p.y0) : p.y0;
+        r[2] = any ? std::max(r[2], p.x1) : p.x1;
+        r[3] = any ? std::max(r[3], p.y1) : p.y1;
+        any = true;
     }
-    if (untracked) NXLOG_D(kTag, "touch map: A or the in-hand prompt on a prompt whose widget is no longer tracked: A blocked");
-    return untracked;
+    return any;
 }
 
 #if NXRT_TESTTOOLS
+size_t prompt_rects(float (*out)[4], size_t max) {
+    const int age = menu_picture::age_ms();
+    if (age < 0 || age > kPictureMaxMs) return 0;
+    const menu_picture::Picture& s = menu_picture::picture();
+    const Guides guides;
+    size_t n = 0;
+    for (const Pane& p : s.panes) {
+        if (n == max || name_hash(p.name) != layout::kNameFrame || !guides.of(p, s.layouts)) continue;
+        out[n][0] = p.x0; out[n][1] = p.y0; out[n][2] = p.x1; out[n][3] = p.y1;
+        ++n;
+    }
+    return n;
+}
+
 void set_test_no_handy(bool on) { g.test_no_handy = on; }
 
 void set_test_tables(size_t guides, size_t widgets) {
@@ -1284,101 +660,6 @@ void set_test_tables(size_t guides, size_t widgets) {
 }
 #endif
 
-Scroll list_at(float u, float v, float aspect) {
-    Screen sc;
-    {
-        std::lock_guard<std::mutex> lock(g.m);
-        sc = g.screen;
-    }
-    Scroll s;
-    const int age = menu_picture::age_ms();
-    if (age < 0 || age > kPictureMaxMs) return s;
-    float px, py;
-    menu_picture::to_canvas(u, v, aspect, &px, &py);
-    const std::vector<Pane>& panes = menu_picture::picture().panes;
-    s.screen = sc.kind;
-    // the PC's environment details: its comfort lines, a line per d-pad step
-    if (sc.kind == Kind::PcTop) {
-        for (const Pane& p : panes)
-            if (p.lay_id == layout::kLayComfortLine && name_hash(p.name) == layout::kNameFrame && py >= p.y0 - 200.f && py <= p.y1 + 200.f &&
-                px >= p.x0 && px <= p.x1) {
-                s.ok = s.pulses = true;
-                s.pitch = layout::kComfortPitch;
-                return s;
-            }
-        return s;
-    }
-    if (!sc.list || sc.list_kind == select::List::DexPage || sc.list_count <= 0) return s;
-    s.cols = sc.list_cols;
-    s.rows = sc.list_rows;
-    s.count = sc.list_count;
-    // the list's area and pitch from its cells: the cell numbered 0 and the one a row below (numbered cols)
-    if (sc.list_kind == select::List::Settings || sc.list_kind == select::List::Challenges || sc.list_kind == select::List::Shop) {   // rows by place
-        float x0 = layout::kSettingsLeft, x1 = layout::kSettingsRight, top = layout::kSettingsTop, pitch = layout::kSettingsPitch;
-        if (sc.list_kind == select::List::Challenges) {
-            x0 = layout::kChallengeLeft; x1 = x0 + 3.f * layout::kChallengeColPitch; top = layout::kChallengeTop; pitch = layout::kChallengePitch;
-        } else if (sc.list_kind == select::List::Shop) {
-            x0 = layout::kShopLeft; x1 = x0 + 5.f * layout::kShopColPitch; top = layout::kShopTop; pitch = layout::kShopPitch;
-        }
-        if (px < x0 || px > x1 || py < top || py > top + pitch * (sc.list_rows + 1)) return s;
-        s.ok = true;
-        s.pitch = pitch;
-        return s;
-    }
-    // the cells of the rows in view: the first one shows the list's first row in view (cell 0 is `shift` rows above it, off the view)
-    if (sc.list_first < 0 || sc.list_top < 0) return s;
-    const int k0 = sc.list_top * sc.list_cols - sc.list_first;
-    float x0 = 1e9f, y0 = 0.f, x1 = -1e9f, c0 = -1.f, c1 = -1.f;
-    for (const Pane& p : panes) {
-        const int n = cell_of(p, sc.list_kind);
-        if (n < 0) continue;
-        if (n == k0) { c0 = p.cy(); y0 = p.y0; }
-        if (n == k0 + sc.list_cols) c1 = p.cy();
-        x0 = std::min(x0, p.x0); x1 = std::max(x1, p.x1);
-    }
-    if (c0 < 0.f || c1 <= c0 || px < x0 || px > x1 || py < y0 || py > y0 + (c1 - c0) * std::max(1, sc.list_rows)) return s;
-    s.ok = true;
-    s.pitch = c1 - c0;
-    return s;
-}
-
-float knob_of(uint64_t row_layout) {
-    const int age = menu_picture::age_ms();
-    const int lay = age >= 0 && age <= kPictureMaxMs ? lay_index(row_layout) : -1;
-    return lay < 0 ? -1.f : bar_of(menu_picture::picture().panes, lay).knob;
-}
-
-float bar_at(uint64_t row_layout, float u, float v, float aspect) {
-    const int age = menu_picture::age_ms();
-    const int lay = age >= 0 && age <= kPictureMaxMs ? lay_index(row_layout) : -1;
-    const Bar b = lay < 0 ? Bar{} : bar_of(menu_picture::picture().panes, lay);
-    if (b.knob < 0.f) return -1.f;
-    float px, py;
-    menu_picture::to_canvas(u, v, aspect, &px, &py);
-    return std::clamp((px - b.x0) / (b.x1 - b.x0), 0.f, 1.f);
-}
-
-bool prompt_drawn(Act a) {
-    const int age = menu_picture::age_ms();
-    if (age < 0 || age > kPictureMaxMs) return false;
-    const Guides guides;
-    const menu_picture::Picture& s = menu_picture::picture();
-    return std::any_of(s.panes.begin(), s.panes.end(), [&](const Pane& p) {
-        const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, s.layouts) : nullptr;
-        return gd && guides.act(*gd) == a;
-    });
-}
-
-bool action_drawn(uint16_t action, Act a) {
-    const int age = menu_picture::age_ms();
-    if (age < 0 || age > kPictureMaxMs) return false;
-    const Guides guides;
-    const menu_picture::Picture& s = menu_picture::picture();
-    return std::any_of(s.panes.begin(), s.panes.end(), [&](const Pane& p) {
-        const Guide* gd = name_hash(p.name) == layout::kNameFrame ? guides.of(p, s.layouts) : nullptr;
-        return gd && gd->action == action && guides.act(*gd) == a;
-    });
-}
 
 const char* hit_name(Hit h) {
     switch (h) {

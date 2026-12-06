@@ -66,6 +66,7 @@ struct Entries {
     uint16_t id(uint64_t i) const;
     void set_id(uint64_t i, uint16_t guide) const;
     bool append(uint16_t guide) const;   // one more part at the end; false when all six are used
+    bool remove(uint64_t i) const;       // entry i dropped, the later ids shifted down, the count one less; false when out of range
 };
 bool entries(uint64_t widget, Entries* out);   // false when they cannot be read
 

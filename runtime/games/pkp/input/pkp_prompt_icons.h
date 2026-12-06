@@ -19,7 +19,17 @@ struct Image {
 
 // The icons by name: a pack entry ("xbox/a", "ps/cross": a name with a slash) or a Kenney file name without .png ("keyboard_e").
 // A wanted icon ("target") is one name, or "@move:" and four Kenney names (the move keys, forward left back right) drawn as the WASD
-// cluster.
+// cluster, or one of mode 2's markers, drawn in code in the soft look's icon colour on the game's glyph plate as plated icons get it (one per
+// button meaning): kDot a filled circle of 60 % of the glyph's shorter side (A, and every button with no one meaning),
+// kLeft / kRight / kUp / kDown a filled triangle pointing that way (the d-pad, L / R paging), kCross a cross (B: back or close on every
+// screen). get() also gives a marker, drawn at 64 x 64 (for the A drawn into the game's art).
+inline constexpr const char* kDot = "@dot";
+inline constexpr const char* kLeft = "@left";
+inline constexpr const char* kRight = "@right";
+inline constexpr const char* kUp = "@up";
+inline constexpr const char* kDown = "@down";
+inline constexpr const char* kCross = "@cross";
+
 class Cache {
 public:
     void set_dir(std::string dir) { dir_ = std::move(dir); }

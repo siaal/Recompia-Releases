@@ -20,6 +20,8 @@
 #include "core/pkp_settings.h"
 #include "ui/pkp_screens.h"
 
+#include <atomic>
+
 #include "nxrt/input_source.h"
 #include "nxrt/log.h"
 
@@ -40,6 +42,7 @@ struct State {
     int client = -1;            // the key guide client
     uint64_t widget = 0;        // the title's key guide widget (set 152 seen last on it)
     uint64_t row = 0;           // key guide 267's table row
+    std::atomic<uint64_t> layout{0};   // the Quit Game part's layout, last filled (guest thread)
     bool patched = false;
     uint64_t prev_buttons = 0;
 } g;
@@ -79,6 +82,7 @@ void part_filled(::Ctx* c, const key_guide::Part& p) {
     key_guide::set_text(c, p, kLabel[lang]);
     const uint64_t lay = key_guide::layout_of(c, p);   // for the menu pointer: a click on it is (+)
     key_guide::set_click_layout(g.client, lay);
+    g.layout.store(lay, std::memory_order_relaxed);
     NXLOG_I(kTag, "title quit: prompt text set (part 0x%llx, slot %u, language %u, layout 0x%llx)", static_cast<unsigned long long>(p.part), p.slot,
             lang, static_cast<unsigned long long>(lay));
 }
@@ -87,6 +91,15 @@ void part_filled(::Ctx* c, const key_guide::Part& p) {
 // alone is not enough: it keeps set 152 shown into the world until a screen gives it another set, and indoors play mode's "in game"
 // (which clears g.widget) stays false, so the first Menu tap in the house (a (+) pulse) would open the quit prompt.
 bool title_up() { return screens::top(g.base, 0).kind == screens::Kind::Title && key_guide::shows(g.widget, kTitleSet); }
+
+}  // namespace
+
+uint64_t title_quit_layout() {
+    const uint64_t lay = g.layout.load(std::memory_order_relaxed);
+    return lay && title_up() ? lay : 0;
+}
+
+namespace {
 
 // The title's Quit Game is a second instance of the same key guide layout: its own instance sends (+), only while the title's set is
 // shown (the widget reuses its part instances for later sets).

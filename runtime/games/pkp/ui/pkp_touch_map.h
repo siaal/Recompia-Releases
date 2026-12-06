@@ -15,7 +15,8 @@ namespace nxrt::games::pkp::touch_map {
 
 // Entry: `target` is set. Prompt / PageButton: `act` is the button it stands for. Nothing: inside a panel of the screen, on no entry,
 // or no pane picture of the current top screen yet (the first frames after it changed; prompts still resolve then).
-// Outside: outside every panel of a mapped screen, or beside the common window's frame on the PC (unmapped else).
+// Outside: outside every panel of a mapped screen, or beside the common window's frame on the PC; in mode 2 also
+// beside an unmapped screen (kind Other) that draws its own B prompt (pkp_touch_map.cpp unmapped_outside; unmapped else).
 // Unmapped: the top screen has no adapter (prompts and the L / R header parts still resolve there); `pane` is the list entry under
 // the point (the generic walk's target, ui/pkp_menu_walk.h), 0 when there is none.
 // The world (no screen): the HUD pouch's slots are entries, the prompt list and the move wheel's centre (ZR) are prompts. A tab label
@@ -44,6 +45,9 @@ struct Where {
     // A page button with a big storage box open: 1 the box's own L / R (its pages), 2 the bag's; 0 no big box. The game pages the panel
     // the cursor is in, so a tap on the other panel's button moves the cursor into that panel first (ui/pkp_menu_touch.cpp).
     int box_page = 0;
+    // A key guide prompt's input action (its record's row, layout::kAction*), 0 for any other hit. A prompt for layout::kActionDrop (a
+    // destructive one) takes only its own rectangle: no finger margin, no grown thumb margin.
+    uint16_t action = 0;
 };
 
 // A list a vertical drag scrolls (list_at): the shown child list (select::shown_list, kind, its selector 0 the cursor), its row pitch
@@ -92,8 +96,13 @@ void install(uint64_t base);                // the touch feature's install (in e
 // Game-frame tick only: reads what the top screen's entry rules need and publishes the Snapshot; player_live as the caller read it.
 void tick(::Ctx* c, uint64_t base, bool player_live);
 Snapshot snapshot();                        // any thread: the last tick's Snapshot (all fields default before the first)
-void remember();                            // main thread, every frame: keeps the world's prompt list (recalled while the game hides it)
+// Main thread, every frame: keeps the world's prompt list (recalled while the game hides it) and the layouts drawn before each screen
+// came on top (its own layouts are the others: unmapped_outside).
+void remember();
 void set_prompt_list_shown(bool shown);     // game-frame tick (ui/pkp_touch_guide.cpp): the world's prompt list reads shown (state 2)
+// The game's button code (layout::kActionButtons: 4 Y, 5 A, 6 X, 7 B, 8 Minus, 9 Plus, 0xa L, 0xb R, 0xc ZL, 0xd ZR, 0xe / 0xf the stick clicks)
+// as the play action; None for the d-pad codes 0..3 (order unknown) and anything else.
+play::Act act_of_button(int code);
 Where at(float u, float v, float aspect);   // main thread (the pane scanner's thread); u, v in 0..1 of the picture, aspect = w / h
 const char* hit_name(Hit h);
 // Main thread: the scrollable list under the point (u, v as `at`), ok false when none (no current picture, no list there).
@@ -106,9 +115,27 @@ float bar_at(uint64_t row_layout, float u, float v, float aspect);
 bool prompt_drawn(play::Act a);
 // Main thread: a fresh prompt of the game's input action `action` on button `a` is in the current picture (the bag's Drop: kActionDrop).
 bool action_drawn(uint16_t action, play::Act a);
+// Main thread: the glyph circle of a fresh prompt for key guide action `action` in the current picture (canvas pixels: c[0], c[1] its
+// button icon's centre, else its drawn shape's left end; c[2] half the shape's height); false when none is drawn.
+bool prompt_glyph(uint16_t action, float c[3]);
+// Main thread: the glyph circles (as prompt_glyph) of the fresh prompts in the current picture whose key guide row asks for a hold
+// (layout::kGuideHoldLabels) or whose action is `also` (the port's own holds: Drop), at most n, in one scan; how many.
+size_t hold_glyphs(uint16_t also, float (*c)[3], size_t n);
+// Main thread: the glyph circles (as prompt_glyph) of every fresh prompt in the current picture, with its key guide label and its part
+// layout, at most n, in one scan; how many.
+size_t label_glyphs(float (*c)[3], uint8_t* labels, uint64_t* layouts, size_t n);
 #if NXRT_TESTTOOLS
 void set_test_no_handy(bool on);   // test probe: the bag reads as having no handy bag row (its ranges -1, as an early save's bag)
 void set_test_tables(size_t guides, size_t widgets);   // test probe: the prompt record and widget tables cut to these sizes, emptied
+#endif
+// Parts of the world's picture mode 2's own controls keep clear of or follow, as canvas pixels (x0, y0, x1, y1) of the kept picture:
+// Bubble = the interaction cross's body (layout::kLayBubbleCross), MoveHud = the move wheel's centre button (layout::kLayMoveHud,
+// layout::kNameMoveCentre), Pouch = the union of the HUD pouch's slots. False when that part is not in a current picture (the scanner draws only
+// what the game draws: a cross not shown is not in it).
+enum class WorldPart { Bubble, MoveHud, Pouch };
+bool world_rect(WorldPart p, float r[4]);   // main thread
+#if NXRT_TESTTOOLS
+size_t prompt_rects(float (*out)[4], size_t max);   // main thread, test probe: the key guide prompt frames of the current picture
 #endif
 // Main thread: the top screen (not the world) shows the L and R header buttons in a current picture (the bag's page buttons, or the
 // header parts (layout::kNameHeaderL / R) on any screen that can draw them, mapped or not: not the main menu, a talk
@@ -123,6 +150,9 @@ int box_panel_at(float u, float v, float aspect);
 // a widget no longer tracked (not known to be refilled since), or a prompt fill was dropped (every table slot held a drawn part), or
 // there is no current picture (fail safe: unknown is blocked). Only the parts in the kept picture count.
 bool a_on_prompt();
+// Main thread: what a_on_prompt reads without its fail-safes: a fresh prompt for A or a fresh in-hand prompt (an item in hand: use or place on
+// A) is in the current picture. False with no current picture, a dropped fill or only stale parts (unknown reads as nothing to do).
+bool a_prompt_fresh();
 // The kept pane picture (ui/pkp_menu_picture.h) is current while its age (menu_picture::age_ms) is 0..kPictureMaxMs: one is kept at
 // least every 150 ms unless the screen shrank. `at` answers Nothing with no current picture.
 constexpr int kPictureMaxMs = 400;

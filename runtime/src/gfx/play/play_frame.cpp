@@ -279,6 +279,13 @@ int update_hook(::Ctx*, uint64_t, void*) {
             const mm::Rect r = mm::picture_rect(geo);
             const double ww = std::max(1, geo.win_w), wh = std::max(1, geo.win_h);
             st.overlay->set_picture_rect(static_cast<float>(r.x / ww), static_cast<float>(r.y / wh), static_cast<float>(r.w / ww), static_cast<float>(r.h / wh));
+            float mm = 0.f;   // desktop scales are not densities: only a phone's window has a physical size
+            if constexpr (facts::kPhone) {
+                const float scale = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(static_cast<SDL_Window*>(platform::native_window())));
+                if (scale > 0.f) mm = static_cast<float>(wh) / (scale * 160.f / 25.4f);
+            }
+            st.overlay->set_window_height_mm(mm);
+            st.window_mm = mm;
         }
         if (const Act a = gp && gp->menu_frame ? gp->menu_frame(menu_up, geo) : Act::None; a != Act::None) st.engine->pulse(a, now);
         if (st.overlay && st.pointer_draw) st.overlay->set_pointer(menu_up && ptr.enabled() && ptr.cursor_visible(menu_up), ptr.x(), ptr.y(), true);
@@ -305,7 +312,7 @@ int update_hook(::Ctx*, uint64_t, void*) {
         st.last_status_ns = now;
         GameStatus gs;
         if (gp && gp->status) gp->status(&gs);
-        char game_part[512] = "";
+        char game_part[1024] = "";   // room for every feature's part: 512 cut the last ones off
         if (gp && gp->status_text) gp->status_text(game_part, sizeof game_part);
         NXLOG_I(kTag, "status: ctx=%s in_game=%d aim=%s frames=%llu process_input=%llu aim_frames=%llu events=%llu pads=%zu captured=%d%s", ctx_name(ctx),
                 in_game ? 1 : 0, gs.aim, static_cast<unsigned long long>(st.frames.load()),

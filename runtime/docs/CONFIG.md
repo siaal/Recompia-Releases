@@ -463,6 +463,7 @@ The game's own keys, in the `[pkp]` section of the game ini (`pkp.ini`; `nxrt.in
 | `pkp` | `touch_camera_speed` | pc | `200` | `10` to `300` (clamped into it) | `NXRT_PKP_TOUCH_CAMERA_SPEED` | Touch screen: how fast a drag on the world turns the camera, in percent. |
 | `pkp` | `touch_camera_invert_x` | pc | `0` | `1` `0` | `NXRT_PKP_TOUCH_CAMERA_INVERT_X` | Touch screen: a drag to the left turns the camera right. |
 | `pkp` | `touch_camera_invert_y` | pc | `0` | `1` `0` | `NXRT_PKP_TOUCH_CAMERA_INVERT_Y` | Touch screen: a drag up tilts the camera down. |
+| `pkp` | `touch_prompt_size` | pc | `150` | `100` to `200` (clamped into it) | `NXRT_PKP_TOUCH_PROMPT_SIZE` | Touch screen: how large the button prompts are drawn, in percent. |
 | `pkp` | `quality_preset` | pc | unset | `switch2` `high` `ultra` `steamdeck` `legion_go_s` `laptop` `desktop` | `NXRT_PKP_QUALITY_PRESET` | When set, the graphics preset (wins over the F1 page's). Next start. |
 | `pkp` | `fog_strength` | pc | `1` | `0` to `1.5` (clamped into it) | `NXRT_PKP_FOG_STRENGTH` | Multiplier on the height fog's amount. Next start. |
 | `pkp` | `exposure_scaled` | pc | `1` | `1` `0` | `NXRT_PKP_EXPOSURE_SCALED` | The exposure histogram measures the scene at the size it is rendered (off: the full 1080p layout, slower, same brightness). Next start. |

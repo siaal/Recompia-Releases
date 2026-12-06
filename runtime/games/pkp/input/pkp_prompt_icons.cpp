@@ -23,6 +23,11 @@ constexpr const char* kTag = "pkp";
 constexpr uint8_t kGlyphPlate[3] = {51, 51, 51};   // the game's rim and letter: grey 51 at alpha 191
 constexpr float kGlyphPlateAlpha = 191.f / 255.f;
 constexpr double kGlyphRim = 3.0 / 64;
+// The markers: the own controls' icon colour (kIcon, input/pkp_touch_controls.cpp). Of the glyph's shorter side: the
+// dot's diameter; a triangle's length (base to tip) and base; the cross's arm length (tip to tip) and stroke.
+constexpr uint8_t kDotRgb[3] = {74, 74, 74};
+constexpr float kDotSize = 0.6f, kTriLength = 0.56f, kTriBase = 0.62f, kCrossArm = 0.66f, kCrossStroke = 0.17f;
+constexpr int kAa = 4;   // samples per texel and axis
 
 // A pack icon without colour of its own: the d-pad, the triggers and shoulders and the d-pad's direction icons are white or grey, which
 // vanishes on the pale move wheel and the dialogue boxes (#230). The face buttons (A, B, cross, circle...) are saturated and read as they are.
@@ -36,6 +41,52 @@ bool colourless(const Image& im) {
     }
     return opaque > 0 && coloured * 4 < opaque;
 }
+
+bool is_marker(const std::string& name) {
+    for (const char* m : {kDot, kLeft, kRight, kUp, kDown, kCross})
+        if (name == m) return true;
+    return false;
+}
+
+// A marker drawn in code at w x h (straight alpha, no plate), kAa x kAa samples per texel: the shape tested at each sample, relative to
+// the glyph's centre in units of its shorter side.
+Image marker(const std::string& name, uint32_t w, uint32_t h) {
+    Image im;
+    im.tried = true;
+    im.w = w;
+    im.h = h;
+    im.rgba.assign(static_cast<size_t>(w) * h * 4, 0);
+    float dx = 0.f, dy = 0.f;   // a triangle's direction (on screen, y down)
+    if (name == kLeft) dx = -1.f;
+    else if (name == kRight) dx = 1.f;
+    else if (name == kUp) dy = -1.f;
+    else if (name == kDown) dy = 1.f;
+    const bool cross = name == kCross, tri = dx != 0.f || dy != 0.f;
+    const auto inside = [&](float x, float y) {
+        if (tri) {   // t: from the base towards the tip (the box centred), l: across
+            const float t = x * dx + y * dy + kTriLength / 2, l = std::fabs(x * dy - y * dx);
+            return t >= 0.f && t <= kTriLength && l <= kTriBase / 2 * (1.f - t / kTriLength);
+        }
+        if (cross) {   // two bars at 45 degrees
+            const float u = (x + y) * 0.70710678f, v = (x - y) * 0.70710678f;
+            return (std::fabs(u) <= kCrossArm / 2 && std::fabs(v) <= kCrossStroke / 2) || (std::fabs(v) <= kCrossArm / 2 && std::fabs(u) <= kCrossStroke / 2);
+        }
+        return std::hypot(x, y) <= kDotSize / 2;
+    };
+    const float s = static_cast<float>(std::min(w, h)), cx = w / 2.f, cy = h / 2.f;
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            int n = 0;
+            for (int sy = 0; sy < kAa; ++sy)
+                for (int sx = 0; sx < kAa; ++sx)
+                    n += inside((x + (sx + 0.5f) / kAa - cx) / s, (y + (sy + 0.5f) / kAa - cy) / s);
+            uint8_t* o = &im.rgba[(static_cast<size_t>(y) * w + x) * 4];
+            std::copy(kDotRgb, kDotRgb + 3, o);
+            o[3] = static_cast<uint8_t>(n * 255 / (kAa * kAa));
+        }
+    return im;
+}
+constexpr uint32_t kMarkerSide = 64;   // a marker asked for as an icon (get(): the art's A) is drawn at this size
 
 std::vector<std::string> parts_of(const std::string& target) {
     if (target.compare(0, 6, "@move:") != 0) return {target};
@@ -95,6 +146,14 @@ void plate(Image& im, const uint8_t rgb[3], float alpha, double rim) {
 }
 
 const Image* Cache::get(const std::string& name, bool plated) {
+    if (is_marker(name)) {
+        Image& im = images_[(plated ? "marker:" : "raw marker:") + name];
+        if (!im.tried) {
+            im = marker(name, kMarkerSide, kMarkerSide);
+            if (plated) plate(im, kGlyphPlate, kGlyphPlateAlpha, kGlyphRim);
+        }
+        return &im;
+    }
     const bool from_pack = name.find('/') != std::string::npos;
     Image& im = images_[from_pack ? "pack:" + name : (plated ? name : "raw:" + name)];
     if (!im.tried) {
@@ -119,6 +178,7 @@ const Image* Cache::get(const std::string& name, bool plated) {
 }
 
 bool Cache::have(const std::string& target) {
+    if (is_marker(target)) return true;
     const std::vector<std::string> parts = parts_of(target);
     if (parts.empty()) return false;
     for (const std::string& n : parts)
@@ -127,6 +187,11 @@ bool Cache::have(const std::string& target) {
 }
 
 std::vector<uint8_t> Cache::pixels(const std::string& target, uint32_t w, uint32_t h) {
+    if (is_marker(target)) {   // drawn at the glyph's size, then the plate under it
+        Image im = marker(target, w, h);
+        plate(im, kGlyphPlate, kGlyphPlateAlpha, kGlyphRim);
+        return im.rgba;
+    }
     const std::vector<std::string> parts = parts_of(target);
     if (parts.size() == 1) return fitted(*get(parts[0]), w, h);
     // forward on top in the middle, left / back / right below it. The icons carry a transparent margin (the key is about 3/4 of the

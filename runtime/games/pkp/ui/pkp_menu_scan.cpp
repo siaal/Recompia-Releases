@@ -433,6 +433,11 @@ std::shared_ptr<const std::vector<uint64_t>> drawn_layouts() {
     return s.kept_lays;
 }
 
+bool rect_of(uint64_t pane, const float* m, Pane* out) {   // no ok(): its page cache is the main thread's, and a drawn pane is mapped
+    using namespace menu_detail;
+    return rect_from(m, m[14], rd<uint32_t>(pane + kPaneSize), rd<uint8_t>(pane + kPaneAnchor), out);
+}
+
 #if NXRT_TESTTOOLS
 void set_test_paused(bool paused) { menu_detail::st().scan_paused = paused; }
 #endif

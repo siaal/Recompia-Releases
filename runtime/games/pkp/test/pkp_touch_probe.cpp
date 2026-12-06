@@ -6,8 +6,10 @@
 //                 requests, dlc (Selector on those screens; dlc selector 0 = a tile, 1 = the column)
 //   where <u> <v> [aspect]   what is under a picture point (ui/pkp_touch_map.h), logged as "where: hit <Hit> index <i> act <a> family
 //                 <f> selector <s> screen <kind> picture <ms>" ("hit Prompt grown": through its grown thumb margin; index / family
-//                 -1 / none unless an entry; picture = the pane picture's age, -1 when it predates the top screen); aspect defaults to
-//                 [display] width / height
+//                 -1 / none unless an entry; picture = the pane picture's age, -1 when it predates the top screen; then "action <n>":
+//                 a key guide prompt's input action, Where::action); aspect defaults to [display] width / height
+//   bag <slot>    the offline bag's slot (save common + layout::kBagOffline, core/pkp_items.h): "bag: slot <s> item <id> count <n>
+//                 total <t>" (t: that item's count over the 120 slots); "bag item <id>": "bag: item <id> total <t>"
 //   panes [layout id]   the pane scanner's kept picture (the panes touch_map reads): layout, name, rectangle, one line each
 //   screen        the top screen (class, kind), its selectors 0..3 (selected, count, columns) and the menu pointer's selected pane
 //                 (ui/pkp_menu_picture.h pointer_selected: only while the pointer is active, never a grouping pane)
@@ -18,18 +20,27 @@
 //   mark <token>  logs "mark <token>" and flushes the log: the log is flushed every 100 Info lines or at a warning, so a line count
 //                 taken as a mark can have lines written before it land after it; the line of this answer is an exact mark
 //   player        the local player's position and heading (the test tooling's probe, nxrt/tt.h read_state) and the render view's yaw
-//                 (atan2 of look - eye in x, z; render/pkp_view_projection.h)
+//                 (atan2 of look - eye in x, z; render/pkp_view_projection.h) and distance (|look - eye|)
 //   vpad <args>   a virtual pad command (play_vpad.h: "attach switch", "detach", ...), logged "vpad <args>: ok|failed"
 //   touch         the touch mode in force and its setting (input/pkp_touch_mode.h), and the input devices play mode sees
 //                 (GameHost::input_devices), and the touch feature's last output (input/pkp_touch.h touch_status): "touch: mode <m>
 //                 setting <s> pads <n> touch <0|1> epoch <e> out <lx> <ly> <rx> <ry> held 0x<mask>"
+//   m2 where      mode 2's own controls (input/pkp_touch_controls.h where_line): "m2: <name> <x> <y> <diameter> px" per control in picture
+//                 pixels, "m2: rect <swipe|pouch|move|bubble|prompt i> x0 y0 x1 y1", "m2: visible <0|1> px_per_mm <p>"
+//   creatures     the characters near the player that the world gestures test a finger's ray against (input/pkp_touch.h
+//                 creatures_lines): "creature: <x> <y> <z> feet <u> <v>" each, nearest first, then "creatures: <n>"
+//   inputlock 0|1 the local player's input lock bit (layout::kInputLockBit, as a cutscene sets it) cleared / set: "inputlock <n>: set|no
+//                 player" (mode 2's controls hide under it with no screen)
 //   mode <auto|hybrid|full|off>   [pkp] touch_mode saved through settings::set_str, as the game's Settings row saves it: "mode <v>:
 //                 saved|refused"
 // The handler runs on the thread that polls the scripted fingers (play mode's frame update, the main thread), where GameHost may be
 // called. Each command logs what it did under the tag "probe".
 #include "test/pkp_touch_probe.h"
+#include "core/pkp_items.h"
 #include "core/pkp_settings.h"
+#include "input/pkp_aim.h"
 #include "input/pkp_touch.h"
+#include "input/pkp_touch_controls.h"
 #include "input/pkp_touch_mode.h"
 #include "ui/pkp_menu_picture.h"
 #include "ui/pkp_menu_walk.h"
@@ -78,9 +89,41 @@ void where(play::GameHost* host, float u, float v, float aspect) {
     }
     const touch_map::Where w = touch_map::at(u, v, aspect);
     const bool entry = w.hit == touch_map::Hit::Entry;
-    NXLOG_I(kTag, "where: hit %s%s index %d act %s family %s selector %d screen %s picture %d (u %.4f v %.4f aspect %.3f, pane %.0f,%.0f..%.0f,%.0f)",
+    NXLOG_I(kTag, "where: hit %s%s index %d act %s family %s selector %d screen %s picture %d (u %.4f v %.4f aspect %.3f, pane %.0f,%.0f..%.0f,%.0f) action %u",
             touch_map::hit_name(w.hit), w.grown ? " grown" : "", entry ? w.target.index : -1, w.act == play::Act::None ? "none" : play::act_info(w.act).name,
-            entry ? select::family_name(w.target.family) : "none", entry ? w.target.selector : -1, screens::kind_name(w.target.screen), menu_picture::age_ms(), u, v, aspect, w.x0, w.y0, w.x1, w.y1);
+            entry ? select::family_name(w.target.family) : "none", entry ? w.target.selector : -1, screens::kind_name(w.target.screen), menu_picture::age_ms(), u, v, aspect, w.x0, w.y0, w.x1, w.y1,
+            static_cast<unsigned>(w.action));
+}
+
+// The offline bag's slots, 0 when the save is not loaded.
+uint64_t bag_slots() {
+    const uint64_t save = guest::ok(g_base + layout::kSaveRoot, 8) ? guest::rd<uint64_t>(g_base + layout::kSaveRoot) : 0;
+    const uint64_t arr = save ? save + layout::kSaveCommon + layout::kBagOffline : 0;
+    return arr && guest::ok(arr, layout::kBagSlots * items::kSlotSize) ? arr : 0;
+}
+
+uint32_t bag_total(uint64_t arr, uint32_t id) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; id && i < layout::kBagSlots; ++i) {
+        const uint64_t p = guest::rd<uint64_t>(arr + i * items::kSlotSize + items::kSlotPayload);
+        if (items::id_of(p) == id) n += items::count_of(p);
+    }
+    return n;
+}
+
+void bag(const char* line) {
+    const uint64_t arr = bag_slots();
+    unsigned slot = 0, id = 0;
+    if (!arr) {
+        NXLOG_I(kTag, "bag: no save");
+    } else if (std::sscanf(line, "bag item %u", &id) == 1) {
+        NXLOG_I(kTag, "bag: item %u total %u", id, bag_total(arr, id));
+    } else if (std::sscanf(line, "bag %u", &slot) == 1 && slot < layout::kBagSlots) {
+        const uint64_t p = guest::rd<uint64_t>(arr + slot * items::kSlotSize + items::kSlotPayload);
+        NXLOG_I(kTag, "bag: slot %u item %u count %u total %u", slot, items::id_of(p), items::count_of(p), bag_total(arr, items::id_of(p)));
+    } else {
+        NXLOG_W(kTag, "bag: bad command '%s'", line);
+    }
 }
 
 void panes(unsigned lay) {
@@ -113,8 +156,9 @@ void player() {
     const bool ok = tt::read_state(&s) && s.have_player;
     const view_projection::View v = view_projection::capture(g_base, 0);
     const double cam = v.valid ? std::atan2(v.look[0] - v.eye[0], v.look[2] - v.eye[2]) : 0.0;
-    NXLOG_I(kTag, "player: %s pos %.1f %.1f %.1f heading %.3f camera yaw %.3f (%s)", ok ? "live" : "none", s.pos[0], s.pos[1], s.pos[2], s.yaw, cam,
-            v.valid ? "view" : "no view");
+    const double dist = v.valid ? std::sqrt(std::pow(v.look[0] - v.eye[0], 2) + std::pow(v.look[1] - v.eye[1], 2) + std::pow(v.look[2] - v.eye[2], 2)) : 0.0;
+    NXLOG_I(kTag, "player: %s pos %.1f %.1f %.1f heading %.3f camera yaw %.3f distance %.1f (%s)", ok ? "live" : "none", s.pos[0], s.pos[1], s.pos[2],
+            s.yaw, cam, dist, v.valid ? "view" : "no view");
 }
 
 void on_line(const char* line, void* user) {
@@ -145,6 +189,8 @@ void on_line(const char* line, void* user) {
     } else if (unsigned rec = 0, wid = 0; std::sscanf(line, "tables %u %u", &rec, &wid) == 2) {
         touch_map::set_test_tables(rec, wid);
         NXLOG_I(kTag, "prompt tables %u records, %u widgets", rec, wid);
+    } else if (std::strncmp(line, "bag ", 4) == 0) {
+        bag(line);
     } else if (std::strcmp(line, "screen") == 0) {
         screen();
     } else if (std::strncmp(line, "mark ", 5) == 0) {
@@ -160,6 +206,32 @@ void on_line(const char* line, void* user) {
         touch_status(out, sizeof out);
         NXLOG_I(kTag, "touch: mode %s setting %s pads %u touch %d epoch %u %s", touch_mode::name(touch_mode::now()),
                 touch_mode::name(touch_mode::setting()), static_cast<unsigned>(d.pads), d.touch ? 1 : 0, static_cast<unsigned>(d.epoch), out);
+    } else if (std::strcmp(line, "m2 where") == 0) {
+        char out[2048];
+        touch_controls::where_line(out, sizeof out);
+        for (const char* l = out; *l;) {
+            const char* e = std::strchr(l, '\n');
+            NXLOG_I(kTag, "m2: %.*s", static_cast<int>(e ? e - l : std::strlen(l)), l);
+            l = e ? e + 1 : l + std::strlen(l);
+        }
+    } else if (std::strcmp(line, "creatures") == 0) {
+        char out[2048];
+        creatures_lines(out, sizeof out);
+        int n = 0;
+        for (const char* l = out; *l; ++n) {
+            const char* e = std::strchr(l, '\n');
+            NXLOG_I(kTag, "creature: %.*s", static_cast<int>(e ? e - l : std::strlen(l)), l);
+            l = e ? e + 1 : l + std::strlen(l);
+        }
+        NXLOG_I(kTag, "creatures: %d", n);
+    } else if (int lock = 0; std::sscanf(line, "inputlock %d", &lock) == 1) {
+        const uint64_t pl = aim::player();
+        const bool ok = pl && guest::ok(pl + layout::kInputLock, 1);
+        if (ok) {
+            const uint8_t b = guest::rd<uint8_t>(pl + layout::kInputLock);
+            guest::wr<uint8_t>(pl + layout::kInputLock, static_cast<uint8_t>(lock ? b | layout::kInputLockBit : b & ~layout::kInputLockBit));
+        }
+        NXLOG_I(kTag, "inputlock %d: %s", lock, ok ? "set" : "no player");
     } else if (std::sscanf(line, "mode %31s", name) == 1) {
         NXLOG_I(kTag, "mode %s: %s", name, settings::set_str(settings::Key::TouchMode, name) ? "saved" : "refused");
     } else {

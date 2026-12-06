@@ -20,6 +20,7 @@
 #include "render/pkp_loading_backdrop.h"
 #include "core/pkp_mods.h"
 #include "ui/pkp_menu.h"
+#include "ui/pkp_prompt_scale.h"
 #if NXRT_TESTTOOLS
 #include "test/pkp_coop_probe.h"
 #include "test/pkp_movie_test.h"
@@ -83,6 +84,9 @@ constexpr uint64_t kFrameUpdate = 0x1fdcde4;
 //   key_guide           after its clients: its install registers the hooks they need
 //   options             after title: title's frame callback runs first
 //   item_edit           no hooks and no callbacks: the Options screen's Items tab calls it when it opens and commits (pkp_item_edit.h)
+//   prompt_scale        before menu: both hook the pane draws, and the prompt panes' matrices must be scaled before the menu's draw
+//                       records copy them (the touch map reads those); a key guide client, so before key_guide. Shares the quad
+//                       builder's site with cross_guide and loading_backdrop (all return 0)
 //   loading_backdrop   after play: uses the canvas size set by its UI camera hook
 //   cross_guide        shares the quad builder's site with loading_backdrop (both hooks return 0, so both run); no order between them
 // No other two features hook the same address, except the journal, which may watch any site (its hooks read and return 0).
@@ -108,7 +112,7 @@ constexpr Entry kEntries[] = {
 #if NXRT_TESTTOOLS
     port(&kMovieTestFeature),
 #endif
-    port(&kMenuFeature), port(&kCrossGuideFeature), port(&kLoadingBackdropFeature), port(&kQualityFeature), port(&kJobSpinFeature),
+    port(&prompt_scale::kPromptScaleFeature), port(&kMenuFeature), port(&kCrossGuideFeature), port(&kLoadingBackdropFeature), port(&kQualityFeature), port(&kJobSpinFeature),
     port(&kTaaFeature),
 #if NXRT_TESTTOOLS
     port(&kTaaProbeFeature), port(&kTouchProbeFeature),

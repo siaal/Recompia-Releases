@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- On Android, Settings > Controller > Touch Screen has a Full (Experimental) choice: with no controller, the game plays on the touch screen alone with its own buttons and the button prompts are drawn larger (Settings > Controller > Prompt Size). The app's menu button has a new Touch screen item to change the setting. Auto and Hybrid work as before
+
 ## 0.23.1 (build A: Amarok Hotfix a1)
 
 **Update:** press **Update** in the launcher. No **Set up again** needed.

@@ -55,6 +55,11 @@ void clear_imgui_input(ImGuiContext* ctx);   // overlay.cpp
 
 using overlay_detail::KbKey;
 
+struct NoticeTexRef {
+    std::shared_ptr<const notices::Image> img;
+    ImTextureData* tex = nullptr;
+};
+
 struct Overlay::Impl {
     Context ctx;
     ImGuiContext* imgui = nullptr;
@@ -91,6 +96,14 @@ struct Overlay::Impl {
     std::atomic<bool (*)()> layer_active{nullptr};
     std::atomic<void (*)(OverlayCanvas&)> layer_draw{nullptr};
     std::atomic<float> pic_x{0.f}, pic_y{0.f}, pic_w{1.f}, pic_h{1.f};
+    std::atomic<float> win_mm{0.f};       // the window height in mm (set_window_height_mm), 0 = unknown
+    float mm_logged = -1.f;               // the px per mm last logged (draw thread)
+    // One user texture per image the layer drew, kept (by the image pointer, held alive here) until ~Overlay: apart from notice_tex, which
+    // retire_notice_textures empties.
+    std::vector<NoticeTexRef> layer_tex;
+    ImTextureData* layer_texture(const std::shared_ptr<const notices::Image>& img);   // mu held, inside an ImGui frame
+    void free_layer_textures();           // ~Overlay, after the backend's shutdown
+    float px_per_mm(const FrameInfo& f);   // the canvas scale; logs when it changes (draw thread)
     bool layer_wanted() const;            // the layer is set and has something to draw this frame
     void draw_game_layer(const FrameInfo& f);   // mu held, inside an ImGui frame
     std::atomic<bool> counter_show{false};

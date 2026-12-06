@@ -37,10 +37,9 @@ namespace {
 // inline: `str w8, [x19, #0xa4]`, the widget (x19) stores the set it shows (w8), in its two fill functions
 constexpr uint64_t kSetStores[] = {0xe77a30, 0xe780c0};
 constexpr uint64_t kWidgetPart = 0x68;     // widget: its layout part; [part + 8] is the layout's source (layout::kLayoutOf)
-// The quad builder called from a window pane's build: the return address, and the SP-relative draw object of the part that is built
-// (that build's x20; layout::kDrawPane of it is the part). A window pane holds its nine parts itself.
-constexpr uint64_t kWindowQuadReturn = 0x1f8172c;
-constexpr size_t kQuadWindowDraw = 0x60, kWindowPaneSize = 0xcb0;
+using layout::kQuadWindowDraw;
+using layout::kWindowPaneSize;
+using layout::kWindowQuadReturn;
 
 using guest::ok;
 using guest::rd;

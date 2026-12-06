@@ -142,6 +142,7 @@ Overlay::~Overlay() {
     impl_->composite.shutdown();
     if (impl_->backend_ready) ImGui_ImplVulkan_Shutdown();
     if (impl_->imgui) impl_->free_notice_textures();
+    if (impl_->imgui) impl_->free_layer_textures();
     if (impl_->imgui) ImGui::DestroyContext(impl_->imgui);
     delete impl_;
 }
@@ -280,6 +281,7 @@ void Overlay::apply_window_pending() {
 
 void Overlay::draw(const FrameInfo& f) {
     Impl& s = *impl_;
+    s.px_per_mm(f);   // logged here, not only when a layer draws: the line says the scale before any control uses it
     const bool counter_on = s.counter_show.load(std::memory_order_relaxed);
     const auto now = std::chrono::steady_clock::now();
     const double now_s = std::chrono::duration<double>(now.time_since_epoch()).count();

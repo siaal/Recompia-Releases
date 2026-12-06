@@ -11,7 +11,7 @@
 // thread reads only the tick's ui/pkp_touch_map.h Snapshot) and logged when the screen, its kind or its entry count changes ("screens: top ..."; the bag's line shows the cursor it opened with,
 // a cursor move logs nothing; the count catches a bag still being built, which first reads -1). The same tick runs the pending
 // direct select (ui/pkp_select.h), reads what the touch map's entry rules need (ui/pkp_touch_map.h), holds the world's prompt list
-// shown (ui/pkp_touch_guide.h) and captures the render view the world's finger rays go through (render/pkp_view_projection.h).
+// shown, or hidden in mode 2 (ui/pkp_touch_guide.h) and captures the render view the world's finger rays go through (render/pkp_view_projection.h).
 //
 // A finger belongs to one side from where it lands until it lifts (this file is the one owner of the finger list):
 //   menu   a screen is on player 1's stack (touch_map::Snapshot::menu_up), or in the world it landed on a HUD entry or prompt the touch map knows
@@ -19,6 +19,10 @@
 //   world  no screen and anything else: the gestures below
 //   photo  photo mode is the top screen and it landed on none of its buttons or prompts: look and pinch (input/pkp_touch_photo.h),
 //          in both touch modes; the look is the right stick as the world camera's, lifted past the photo camera's own dead zone
+//   own    mode 2 only: it landed on one of the port's own round controls (touch_controls::hit): that control is held while it is down
+//   pinch  mode 2 only: a world finger landing while another world finger is undecided or turning the camera; the two pinch
+//          (input/pkp_touch_pinch.h) until one lifts, the other then presses nothing until it lifts. The stick's and the own
+//          controls' fingers never join, a third world finger is none
 //   grown  in the world on a prompt's grown thumb margin (ui/pkp_touch_map.h Where::grown): undecided until it lifts as a tap (the
 //          prompt's button) or moves or is held (then the stick or the world, as it would have been without the margin)
 //   edge   it landed within kEdgeBand of the picture's outer edge on no entry, prompt or page button: no gesture, no menu action (no
@@ -29,37 +33,33 @@
 // gesture (screens only), the world side lets go of the sticks, the held buttons and the finger's aim, and the fingers still down
 // press nothing more until they lift.
 //
-// World gestures (only while the local player is loaded, aim::player_live: indoors too, where play mode's "in game" is false), in
-// touch mode Full:
-//   stick   a finger landing in the left kStickZone of the picture, or in the margin beside it (u < kStickMargin), when none is the
-//           stick yet: the left stick, centred where it landed and following a thumb that runs past its edge; pushed to the edge it
-//           also holds B (run). A thumb meant for the stick lands up to u 0.41, past the zone: in the margin a tap presses nothing
-//           (logged, a world A there would be a stray press) and a drag drives the stick, as a thumb there means
-//   world   anywhere else, one finger at a time:
-//             lifted within kTapNs without moving   a tap: A, unless it landed in the stick's margin (a second finger while
-//                                                    another is the stick), or A is on a prompt (touch_map::a_on_prompt: an in-hand item's actions
-//                                                    are tapped themselves, a stray tap must not press them), or it was down for
-//                                                    less than kMinTapNs by its own times (a phantom contact, not a finger)
-//             held still kHoldNs                     ZR held while it stays down (use the move), aimed at the block under the finger
-//                                                    (aim::set_pointer; the ray follows a sliding finger)
-//             moved first                            the camera: the right stick by the finger's speed
-// In touch mode Surfaces the pad plays the world: no stick (a finger anywhere in the world is the world side, a grown margin's
-// fallback too), a world finger that moved past the slop is the camera and nothing else (a tap presses nothing, logged "-> nothing
-// (mode 1)"; a hold starts nothing); the game's own parts (the menu side above, a grown margin's tap) take taps as in Full.
-// The camera's speed and inverts are [pkp] touch_camera_speed / _invert_x / _invert_y in both touch modes, read again when the
-// settings' generation moved.
+// World gestures (only while the local player is loaded, aim::player_live: indoors too, where play mode's "in game" is false): the
+// stick and the camera in input/pkp_touch_move.h (touch mode Full: the stick; both modes: the camera), mode 2's world finger (aim,
+// taps, marker, continuous) in input/pkp_touch_world.h. Full outside mode 2 (auto with no pad counted, the setting full with a pad)
+// keeps upstream's stick zone, stick and world finger (touch_move *_full1: A on a tap, an aimed ZR on a hold). In touch mode Surfaces the pad plays the world: a finger anywhere in
+// the world is the world side (a grown margin's fallback too), the camera and nothing else; the game's own parts (the menu side
+// above, a grown margin's tap) take taps as in Full.
 // A canceled finger (play::Finger::canceled) ends its gesture with no tap on either side.
+// In mode 2 (the setting full with no pad), its own controls are drawn over the picture on foot (input/pkp_touch_controls.h: the frame publishes the move
+// wheel and the interaction cross for them, the game-frame tick their visibility and the game's button for each action). A finger that
+// lands on one is Side::Own (checked before the touch map, prompts and the stick) and holds that control until it lifts, wherever it
+// slides: no chord, no stick. The stick's run bit is the game's button for Run, not a fixed B. A visuals() change that is no swap (forced
+// Full, a pad attached or removed) lets go of the controls and their fingers only ("own: release all (touch visuals off|on)"), as do
+// the controls hiding with no screen (an input lock: "own: release all (controls hidden)").
 // Menu-side fingers get press feedback (ui/pkp_touch_feedback.h, from the menu gestures); world gestures get none.
-// Logs: "world touch: tap ...", "world touch: hold ...", "world touch: camera speed ..." (the camera keys, read at the first touch
-// frame and at every settings change), "world touch: let go (...)", "world touch: release all (...)"; the aim module logs the cell an
-// action starts aimed at while the finger aims.
+// [play] log_status: " touch_us=<frame> touch_draw_us=<draw>", microseconds spent since the last status line in the feature's frame and
+// game-frame tick, and in its overlay layer's draw (presenting thread): the cost shown in the status line.
+// Logs: "world touch: let go (...)", "world touch: release all (...)", "world touch: landed on the interaction cross ...".
 #include "input/pkp_touch.h"
 #include "core/pkp_layout.h"
-#include "core/pkp_settings.h"
 #include "input/pkp_aim.h"
+#include "input/pkp_touch_controls.h"
 #include "input/pkp_touch_mode.h"
+#include "input/pkp_touch_move.h"
 #include "input/pkp_touch_photo.h"
-#include "render/pkp_view_projection.h"
+#include "input/pkp_touch_pinch.h"
+#include "input/pkp_touch_visibility.h"
+#include "input/pkp_touch_world.h"
 #include "ui/pkp_menu_picture.h"
 #include "ui/pkp_menu_touch.h"
 #include "ui/pkp_screens.h"
@@ -68,12 +68,12 @@
 #include "ui/pkp_touch_feedback.h"
 #include "ui/pkp_touch_guide.h"
 #include "ui/pkp_touch_map.h"
+#include "ui/pkp_wheel_touch.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
-#include <mutex>
 
 #include "nxrt/frame_limiter.h"
 #include "nxrt/log.h"
@@ -85,51 +85,20 @@ using play::Act;
 
 constexpr const char* kTag = "touch";
 constexpr size_t kMaxFingers = 16;   // play mode keeps at most 16 fingers (play_events.cpp)
-constexpr uint64_t kMs = 1000000;
-// tuning (distances in picture heights)
-constexpr float kStickZone = 0.38f;          // of the picture's width: a finger landing left of it is the stick
-constexpr float kStickMargin = 0.46f;        // of the width: in the margin beside the zone too; a tap there presses nothing, logged
-constexpr float kStickRadius = 0.11f;        // full deflection
-constexpr float kStickDead = 0.18f;          // of the radius
-constexpr float kRunAt = 0.97f;              // deflection from which B (run) is held
-constexpr float kSlop = touch_map::kTapSlop;   // a finger that moved less than this has not moved
-constexpr uint64_t kTapNs = touch_map::kTapNs, kHoldNs = 230 * kMs;
-constexpr uint64_t kAimKeepNs = 150 * kMs;   // the finger's aim outlives a hold by this (the action's start reads it)
-constexpr float kCamFull = 1.2f;             // finger speed (heights per second) of a full right stick at touch_camera_speed 100
-constexpr float kCamSmooth = 0.5f, kCamDead = 0.02f, kPadDead = 0.12f;
-constexpr float kPhotoDead = 0.26f;          // the photo camera ignores |stick| <= 0.25 (input/pkp_photo_camera.cpp): a slow drag still turns
+constexpr float kSlop = touch_map::kTapSlop;   // a grown margin: a finger that moved less than this has not moved
+constexpr uint64_t kTapNs = touch_map::kTapNs;   // a grown margin: a tap's longest contact
 // Phantom contacts (see the header): the band at the picture's edge, in picture heights from each edge (16 px of a 1080 px picture,
 // thinner than any finger that means to start a gesture there), and the shortest contact a world tap takes as a finger (phantoms run
 // 30 to 60 ms, so the band does most of the work; a deliberate quick tap is about 50 ms and up).
 constexpr float kEdgeBand = 0.015f;
 constexpr uint64_t kMinTapNs = touch_map::kMinTapNs;
 
-// Dead: no gesture (a third world finger, or one whose gesture a screen change ended); Edge: no gesture, landed in the edge band;
-// Grown: in the world on a prompt's grown thumb margin, undecided: a tap there is the prompt, anything else its `fallback` side
-enum class Side { Menu, Stick, World, Dead, Edge, Grown, Photo };
-const char* side_name(Side s) {
-    static const char* const kNames[] = {"menu", "stick", "world", "none", "edge", "grown", "photo"};
-    return kNames[static_cast<int>(s)];
-}
-enum class Gesture { Pending, Camera, Hold };
-
-struct Track {
-    uint64_t id = 0;
-    Side side = Side::Dead;
-    Gesture gesture = Gesture::Pending;
-    float u0 = 0, v0 = 0, u = 0, v = 0;   // where it landed (the stick's centre, moved along by a thumb past the edge), now
-    uint64_t down_ns = 0;
-    float lu = 0, lv = 0;                 // where it landed (kept)
-    Act act = Act::None;                  // Grown: the prompt's button
-    Side fallback = Side::Dead;           // Grown: the side it would have had without the grown margin
-};
-
-// What the world fingers press this frame.
-struct Out {
-    float lx = 0, ly = 0, tx = 0, ty = 0;
-    uint64_t held = 0;
-    bool dragging = false, aiming = false;
-};
+using touch_world::Gesture;
+using touch_world::kMs;
+using touch_world::Out;
+using touch_world::Side;
+using touch_world::side_name;
+using touch_world::Track;
 
 struct State {
     play::GameHost* host = nullptr;
@@ -138,17 +107,14 @@ struct State {
     int top_count = -2;   // -2: nothing logged yet (a count reads -1 when unknown)
     bool menu = false;    // a screen was on the stack at the last frame (main thread)
     bool live = false;    // the world gestures were live at the last frame (no screen, the player loaded)
+    bool visuals = false; // touch_mode::visuals() at the last frame (main thread)
     Track tracks[kMaxFingers];
     size_t count = 0;
-    float cam_x = 0, cam_y = 0;
-    uint64_t last_ns = 0, aim_until = 0;   // the previous frame; the finger's aim is cleared after aim_until (0: not set)
-    std::mutex view_m;
-    view_projection::View view;            // captured by the game-frame tick
+    uint64_t last_ns = 0;                  // the previous frame
     std::atomic<uint32_t> ticked{0};       // touch_mode::swaps() at the start of the last game-frame tick that ran in a touch mode
     float out[4] = {};                     // the last touch_output: lx, ly, rx, ry, and its held buttons (the probe's "x touch")
     uint64_t out_held = 0;
-    uint32_t cam_gen = ~0u;                // settings::generation() the camera keys below were read at
-    float cam_speed = 0.f, cam_sx = 1.f, cam_sy = 1.f;   // touch_camera_speed / 100 (0 until the first frame reads the keys); -1 for an inverted axis
+    float aspect = 0.f;                    // the picture's width / height at the last finger (the pinch's spread)
 };
 State g;
 
@@ -161,10 +127,45 @@ bool in_edge_band(const play::Finger& f) {
     return f.u < du || f.u > 1.f - du || f.v < kEdgeBand || f.v > 1.f - kEdgeBand;
 }
 
-// The side of a world finger outside the stick: the world (the camera, a tap, a hold), or none while another finger has it.
+// The world finger a second one may pinch with (mode 2): one still undecided or turning the camera, not one aiming the move (a
+// marker or a continuous hold keeps its gesture, the second finger is none).
+Track* pinch_partner() {
+    Track* t = std::find_if(g.tracks, g.tracks + g.count, [](const Track& k) { return k.side == Side::World; });
+    return t != g.tracks + g.count && (t->gesture == Gesture::Pending || t->gesture == Gesture::Camera) ? t : nullptr;
+}
+
+// The side of a world finger outside the stick: the world (the camera, a tap, a hold), or none while another finger has it; in mode 2
+// a second one makes the two a pinch (the first joins it at the landing), and a third while they pinch is none. Outside mode 2 a
+// second one is none, as upstream: the first keeps turning the camera.
 Side world_side() {
-    if (has(Side::World)) return Side::Dead;
+    if (has(Side::Pinch)) return Side::Dead;
+    if (has(Side::World)) return touch_mode::visuals() && pinch_partner() ? Side::Pinch : Side::Dead;
     return Side::World;
+}
+
+// A finger landed as the second of a pinch: the world finger already down joins it. Its camera drag stops where it is (the smoothing
+// dropped, so the view does not coast or jump), its aim is cleared and its tap or marker can no longer happen (a pinch finger presses
+// nothing). A finger on the stick or on an own control is another side and never joins.
+bool join_pinch(uint64_t landed) {
+    Track* t = pinch_partner();
+    if (!t) return false;
+    touch_pinch::joined(t->id, t->gesture == Gesture::Camera, landed, FrameLimiter::now_ns());
+    t->side = Side::Pinch;
+    touch_move::stop_camera();
+    if (t->aimed && !t->plain) touch_world::clear_aim();   // its own ray only (a lifted tap still waiting keeps its aim)
+    return true;
+}
+
+// Every frame: the spread of the pinch's two fingers, in mm, while both are down. Once one lifts the pinch ends; the other stays a
+// pinch finger pressing nothing until it lifts (no camera turn from it: no jump).
+void pinch_frame() {
+    const Track* p[2];
+    size_t n = 0;
+    for (size_t i = 0; i < g.count && n < 2; ++i)
+        if (g.tracks[i].side == Side::Pinch) p[n++] = &g.tracks[i];
+    if (n < 2) return touch_pinch::end(FrameLimiter::now_ns());
+    const float aspect = g.aspect > 0.f ? g.aspect : 16.f / 9.f;
+    touch_pinch::spread(std::hypot((p[0]->u - p[1]->u) * aspect, p[0]->v - p[1]->v) * touch_controls::mm_per_height(), FrameLimiter::now_ns());
 }
 
 // A new finger's side: menu with a screen up or on a HUD part the touch map knows, else the stick (full: touch mode Full only) or
@@ -176,13 +177,22 @@ Side world_side() {
 Side side_of(const play::Finger& f, bool menu, bool photo, Track* t, bool full) {
     using touch_map::Hit;
     const bool edge = in_edge_band(f);
+    const bool m2 = touch_mode::visuals();   // mode 2's own controls, stick and world finger; Full outside it is upstream's
+    if (m2) {   // mode 2's own controls come first: a finger on one holds that control until it lifts, wherever it slides
+        t->own = touch_controls::hit(f.u, f.v, f.aspect);
+        // still drawn over a screen that just opened (they hide at the next game tick) or fading out: the finger is the control's,
+        // never the menu's or the world's beneath, and presses nothing
+        if (t->own >= 0) return menu || !touch_controls::visible() ? Side::Dead : Side::Own;
+    }
     if (menu && !edge && !photo) return Side::Menu;
     const touch_map::Where w = touch_map::at(f.u, f.v, f.aspect);
     if (photo) return w.hit == Hit::Prompt || w.hit == Hit::PageButton ? Side::Menu : edge ? Side::Edge : Side::Photo;
     const bool own = (w.hit == Hit::Entry || w.hit == Hit::Prompt || (menu && w.hit == Hit::PageButton)) && !w.grown;
     if (own) return Side::Menu;
     if (menu || edge) return Side::Edge;
-    const Side plain = full && f.u < kStickMargin && !has(Side::Stick) ? Side::Stick : world_side();
+    const bool stick = full && !has(Side::Stick) && (m2 ? touch_move::stick_landing(f, t) : touch_move::stick_landing_full1(f));
+    const Side plain = stick ? Side::Stick : world_side();
+    if (plain == Side::Pinch) return plain;   // the second finger of a pinch, a prompt's grown margin or not
     if (w.hit == Hit::Prompt && w.grown) {   // a grown margin, or the interaction cross (a tap on it presses, a drag from it is the world's)
         t->act = w.act;
         t->fallback = plain;
@@ -215,21 +225,19 @@ bool grown_finger(Track& t, const play::Finger& f, uint64_t now) {
     return false;
 }
 
-void clear_aim() {
-    if (g.aim_until) aim::clear_pointer();
-    g.aim_until = 0;
-}
-
 // A screen opened or closed: every world gesture ends here, the world fingers press nothing more until they lift.
 void let_go(const char* why) {
     bool any = false;
     for (size_t i = 0; i < g.count; ++i)
-        if (g.tracks[i].side == Side::Stick || g.tracks[i].side == Side::World || g.tracks[i].side == Side::Grown) {
+        if (g.tracks[i].side == Side::Stick || g.tracks[i].side == Side::World || g.tracks[i].side == Side::Grown ||
+            g.tracks[i].side == Side::Own || g.tracks[i].side == Side::Pinch) {
             g.tracks[i].side = Side::Dead;
             any = true;
         }
-    g.cam_x = g.cam_y = 0;
-    clear_aim();
+    touch_move::stop_camera();
+    touch_world::drop_lifted();   // a lifted tap waiting for the aim presses nothing
+    touch_world::clear_aim();
+    touch_controls::release_all(why);
     if (any) NXLOG_D(kTag, "world touch: let go (%s)", why);
 }
 
@@ -237,9 +245,19 @@ void let_go(const char* why) {
 // to the menu gestures, so its lift is no tap and no Back); the camera's smoothing and the finger's aim are dropped.
 void release_all(const char* why) {
     for (size_t i = 0; i < g.count; ++i) g.tracks[i].side = Side::Dead;
-    g.cam_x = g.cam_y = 0;
-    clear_aim();
+    touch_move::stop_camera();
+    touch_world::drop_lifted();
+    touch_world::clear_aim();
+    touch_controls::release_all(why);
     NXLOG_I(kTag, "world touch: release all (%s)", why);
+}
+
+// The own controls went away with no swap (visuals() moved, or they hide with no screen: an input lock): a finger on one presses
+// nothing more until it lifts.
+void drop_own(const char* why) {
+    for (size_t i = 0; i < g.count; ++i)
+        if (g.tracks[i].side == Side::Own) g.tracks[i].side = Side::Dead;
+    touch_controls::release_all(why);
 }
 
 void output(float lx, float ly, float rx, float ry, uint64_t held) {
@@ -251,92 +269,16 @@ void output(float lx, float ly, float rx, float ry, uint64_t held) {
     g.out_held = held;
 }
 
-bool finger_ray(float u, float v, float o[3], float d[3]) {
-    view_projection::View vw;
-    {
-        std::lock_guard<std::mutex> lock(g.view_m);
-        vw = g.view;
-    }
-    return view_projection::picture_ray(vw, u, v, o, d);
-}
-
-void stick_finger(Track& t, const play::Finger& f, uint64_t now, Out& o) {
-    if (!f.down) {
-        const bool tap = f.up_ns - t.down_ns <= kTapNs && std::hypot((t.u - t.lu) * f.aspect, t.v - t.lv) <= kSlop;
-        if (tap && t.lu >= kStickZone)
-            NXLOG_D(kTag, "world touch: tap at %.3f,%.3f -> nothing (beside the stick zone, u < %.2f)", t.lu, t.lv, kStickMargin);
-        return;
-    }
-    const float dx = (t.u - t.u0) * f.aspect, dy = t.v - t.v0, dist = std::hypot(dx, dy);
-    if (dist > kStickRadius) {   // the centre follows a thumb that runs past the edge
-        const float k = (dist - kStickRadius) / dist;
-        t.u0 += dx * k / f.aspect;
-        t.v0 += dy * k;
-    }
-    const float len = std::min(1.f, dist / kStickRadius);
-    if (len <= kStickDead || dist <= 0) return;
-    o.lx = dx / dist * len;
-    o.ly = -dy / dist * len;
-    if (len >= kRunAt) o.held |= 1ull << static_cast<int>(Act::BtnB);
-}
-
-// The world finger; pu, pv: its point at the previous frame (the camera turns by the finger's speed). full: touch mode Full (else
-// Surfaces: no hold, no tap; a Pending finger stays Pending until it moves past the slop, however long it is down).
-void world_finger(Track& t, const play::Finger& f, float pu, float pv, float dt, uint64_t now, bool full, Out& o) {
-    if (t.gesture == Gesture::Pending && std::hypot((t.u - t.u0) * f.aspect, t.v - t.v0) > kSlop) t.gesture = Gesture::Camera;
-    if (full && t.gesture == Gesture::Pending && f.down && now - t.down_ns >= kHoldNs) {
-        t.gesture = Gesture::Hold;
-        NXLOG_D(kTag, "world touch: hold at %.3f,%.3f -> ZR, the move aimed at the finger", t.u, t.v);
-    }
-    if (f.down) {
-        if (t.gesture == Gesture::Hold) {
-            float org[3], dir[3];
-            if (finger_ray(t.u, t.v, org, dir)) {
-                aim::set_pointer(org, dir);
-                o.aiming = true;
-            }
-            o.held |= 1ull << static_cast<int>(Act::BtnZR);
-        } else if (t.gesture == Gesture::Camera) {
-            o.dragging = true;
-            o.tx = (t.u - pu) * f.aspect / dt / kCamFull * g.cam_speed * g.cam_sx;
-            o.ty = -(t.v - pv) / dt / kCamFull * g.cam_speed * g.cam_sy;
-        }
-        return;
-    }
-    const uint64_t held = f.up_ns - t.down_ns;
-    if (!full) {
-        if (t.gesture == Gesture::Pending && held <= kTapNs) NXLOG_D(kTag, "world touch: tap at %.3f,%.3f -> nothing (mode 1)", t.lu, t.lv);
-    } else if (t.gesture == Gesture::Pending && held < kMinTapNs) {
-        NXLOG_D(kTag, "world touch: tap at %.3f,%.3f -> nothing (down %.1f ms, under %llu ms)", t.u, t.v, static_cast<double>(held) / kMs,
-                static_cast<unsigned long long>(kMinTapNs / kMs));
-    } else if (t.gesture == Gesture::Pending && held <= kTapNs && t.lu < kStickMargin) {
-        NXLOG_D(kTag, "world touch: tap at %.3f,%.3f -> nothing (beside the stick zone, u < %.2f)", t.lu, t.lv, kStickMargin);
-    } else if (t.gesture == Gesture::Pending && held <= kTapNs) {
-        const bool prompt = touch_map::a_on_prompt();
-        if (!prompt) g.host->pulse(Act::BtnA);
-        NXLOG_D(kTag, "world touch: tap at %.3f,%.3f (down %.0f ms) -> %s", t.u, t.v, static_cast<double>(held) / kMs,
-                prompt ? "nothing (A is on a prompt, or no current picture)" : "A");
-    }
-}
-
-// The right stick from the drag's speed, smoothed, and lifted past the dead zone `lift` so a slow drag still turns.
-void camera(const Out& o, float lift, float* rx, float* ry) {
-    float tx = o.dragging ? o.tx : 0.f, ty = o.dragging ? o.ty : 0.f;
-    if (const float len = std::hypot(tx, ty); len > 1.f) { tx /= len; ty /= len; }
-    g.cam_x += (tx - g.cam_x) * kCamSmooth;
-    g.cam_y += (ty - g.cam_y) * kCamSmooth;
-    *rx = *ry = 0;
-    const float r = std::hypot(g.cam_x, g.cam_y);
-    if (r < kCamDead) {
-        g.cam_x = g.cam_y = 0;
-        return;
-    }
-    const float k = (lift + (1.f - lift) * r) / r;
-    *rx = std::clamp(g.cam_x * k, -1.f, 1.f);
-    *ry = std::clamp(g.cam_y * k, -1.f, 1.f);
-}
+// The cost for the status line: each timed call adds its own time to one sum, read and zeroed by status_text.
+std::atomic<uint64_t> g_frame_ns{0}, g_draw_ns{0};
+struct Timed {
+    std::atomic<uint64_t>& sum;
+    const uint64_t t0 = FrameLimiter::now_ns();
+    ~Timed() { sum += FrameLimiter::now_ns() - t0; }
+};
 
 void frame(bool, double, play::GameFrame*) {
+    const Timed timed{g_frame_ns};
     if (!g.host) return;
     const uint64_t now = FrameLimiter::now_ns();
     const bool swapped = touch_mode::update(g.host, now);
@@ -349,15 +291,24 @@ void frame(bool, double, play::GameFrame*) {
     if (swapped) {   // a swap: every gesture under way ends, nothing stays pressed
         menu_touch::reset(g.host, &snap);
         touch_photo::reset();
+        touch_pinch::reset();   // a step's clicks still due are dropped (in Off the tick that would send them does not run)
         select::cancel_pending();   // any requester's: in Off the tick that would run it does not run, it must not run after Off
         release_all("touch mode swap");
         output(0, 0, 0, 0, 0);
+    }
+    // visuals() moved with no swap (forced Full, a pad attached or removed): the own controls go or come. A finger on one presses
+    // nothing more until it lifts; the world gestures (stick, camera, marker, continuous) go on. The overlay reads visuals() itself.
+    if (const bool vis = touch_mode::visuals(); vis != g.visuals) {
+        g.visuals = vis;
+        if (!swapped) drop_own(vis ? "touch visuals on" : "touch visuals off");
+        touch_pinch::reset();   // mode 2 came or went: no step left to fire later
     }
     menu_picture::keep(!off);
     // Off: the fingers are still taken every frame (play mode collects them only from the first call on) and dropped, so none waits
     // for a swap; one that lands now is tracked without a gesture, so it stays without one after a swap until it lifts
     play::Finger f[kMaxFingers];
     const size_t n = g.host->fingers(f, kMaxFingers);
+    if (n) touch_controls::set_picture_mm(f[0].height_mm), g.aspect = f[0].aspect;   // the mm below hold with the controls not drawn
     if (off) {
         for (size_t i = 0; i < n; ++i) {
             Track* t = std::find_if(g.tracks, g.tracks + g.count, [&](const Track& k) { return k.id == f[i].id; });
@@ -366,33 +317,41 @@ void frame(bool, double, play::GameFrame*) {
         }
         return;
     }
-    if (const uint32_t gen = settings::generation(); gen != g.cam_gen) {
-        g.cam_gen = gen;
-        g.cam_speed = static_cast<float>(settings::get_int(settings::Key::TouchCameraSpeed)) / 100.f;
-        g.cam_sx = settings::get_bool(settings::Key::TouchCameraInvertX) ? -1.f : 1.f;
-        g.cam_sy = settings::get_bool(settings::Key::TouchCameraInvertY) ? -1.f : 1.f;
-        NXLOG_I(kTag, "world touch: camera speed %.0f%%, invert x %d y %d", g.cam_speed * 100.f, g.cam_sx < 0 ? 1 : 0, g.cam_sy < 0 ? 1 : 0);
-    }
-    const bool full = touch_mode::now() == touch_mode::Mode::Full;
+    touch_move::camera_keys();
+    const bool full = touch_mode::now() == touch_mode::Mode::Full, m2 = touch_mode::visuals();
     const float dt = g.last_ns ? std::clamp(static_cast<float>(now - g.last_ns) * 1e-9f, 1.f / 240.f, 0.1f) : 1.f / 60.f;
     g.last_ns = now;
-    if (const bool menu = snap.menu_up(); menu != g.menu) {
+    const bool menu_moved = snap.menu_up() != g.menu;
+    if (menu_moved) {
         menu_touch::reset(g.host, &snap);
         touch_photo::reset();
-        let_go(menu ? "a screen opened" : "the screen closed");
-        g.menu = menu;
+        let_go(g.menu ? "the screen closed" : "a screen opened");
+        g.menu = !g.menu;
     }
     const bool live = !g.menu && snap.player_live;
     if (live != g.live) {   // a door or area load (the player is not loaded meanwhile): a finger held through it gets no gesture
-        if (!g.menu) let_go(live ? "the player is loaded" : "the player is not loaded");
+        // (mode 2: not again for the screen that just closed: its let_go ran, and a second one ended a move change's settle by the
+        // wheel; mode 1 lets go twice, as upstream)
+        if (!g.menu && (!menu_moved || !touch_mode::visuals())) let_go(live ? "the player is loaded" : "the player is not loaded");
         g.live = live;
     }
+    // the world rule failed with no screen (an input lock: a cutscene, an item given): a held control must not stay held under it
+    // (screens: let_go). Not for a hide by the HUD rule alone (a stall can look like the HUD gone; the finger keeps its
+    // control until it lifts), nor while a move change runs (its wheel hides the controls a tick before the screen shows: dropping
+    // would end it with L let go)
+    // A real hide (the HUD absent over 1 s in fresh pictures: a load) lets go too: a finger held through a 14 s load pressed on unseen
+    if (has(Side::Own) && touch_mode::visuals() && (!touch_visibility::world() || touch_visibility::real_hide()) && !touch_controls::changing_move())
+        drop_own(touch_visibility::world() ? "controls hidden: the game's HUD gone over 1 s" : "controls hidden");
+    if (touch_mode::visuals()) touch_pinch::tick(now, snap.player_live);   // mode 2 only (no pinch, no lines in mode 1)
     touch_map::remember();
+    touch_world::remember_cross(now);
+    touch_controls::frame(g.host, now, snap.top.kind == screens::Kind::Title);
     const bool photo = snap.top.kind == screens::Kind::Photo;
     play::Finger mf[kMaxFingers], pf[kMaxFingers];
     bool landed[kMaxFingers];
     size_t mn = 0, pn = 0;
     Out o;
+    bool joined = false;   // a pinch began this frame: its first finger's drag of this frame (already in o) turns nothing
     for (size_t i = 0; i < n; ++i) {
         const auto id = static_cast<unsigned long long>(f[i].id);
         Track* t = std::find_if(g.tracks, g.tracks + g.count, [&](const Track& k) { return k.id == f[i].id; });
@@ -405,6 +364,17 @@ void frame(bool, double, play::GameFrame*) {
             landing.v = f[i].down_v;
             Track nt{f[i].id, Side::Dead, Gesture::Pending, landing.u, landing.v, landing.u, landing.v, f[i].down_ns, landing.u, landing.v};
             if (!stale) nt.side = side_of(landing, g.menu, photo, &nt, full);   // before the new slot counts: it still holds a lifted finger's track
+            // the touch map takes the cross as a grown prompt (Surfaces: a tap presses its button); in Full it is the world finger's rule
+            // below (a tap is A, nothing aims), so the side it would have had without the cross
+            if (m2 && nt.side == Side::Grown && touch_world::on_bubble(landing, now)) {
+                feedback::release();
+                nt.side = nt.fallback;
+            }
+            if (m2 && nt.side == Side::World && touch_world::on_bubble(landing, now)) {
+                nt.plain = nt.a_tap = true;
+                NXLOG_D(kTag, "world touch: landed on the interaction cross: no aim (seen %.0f ms ago)", touch_world::cross_seen_ms(now));
+            }
+            if (nt.side == Side::Pinch) joined |= join_pinch(nt.id);
             t = &g.tracks[g.count++];
             *t = nt;
             NXLOG_D(kTag, "finger down id=%llu u=%.3f v=%.3f (%s)", id, landing.u, landing.v, side_name(t->side));
@@ -413,7 +383,9 @@ void frame(bool, double, play::GameFrame*) {
         const float pu = t->u, pv = t->v;
         t->u = f[i].u;
         t->v = f[i].v;
-        if (f[i].canceled && t->side != Side::Menu) {
+        if (t->side == Side::Own) {
+            touch_controls::press(static_cast<touch_controls::Id>(t->own), f[i], now, fresh);   // fresh, moving, lifted or canceled
+        } else if (f[i].canceled && t->side != Side::Menu) {
             // released for it (Finger::canceled): its gesture ends with no tap, a held button or stick is let go below
             if (t->side == Side::Grown) feedback::release();
         } else if (live && t->side == Side::Grown && grown_finger(*t, f[i], now)) {
@@ -424,28 +396,31 @@ void frame(bool, double, play::GameFrame*) {
         } else if (t->side == Side::Photo) {
             if (photo) pf[pn++] = f[i];   // a screen over photo mode (its emote wheel): the finger waits, pressing nothing
         } else if (live && t->side == Side::Stick) {
-            stick_finger(*t, f[i], now, o);
+            if (m2) touch_move::stick_finger(*t, f[i], o);
+            else touch_move::stick_finger_full1(*t, f[i], o);
         } else if (live && t->side == Side::World) {
-            world_finger(*t, f[i], pu, pv, dt, now, full, o);
-            if (!f[i].down && t->gesture == Gesture::Hold) g.aim_until = now + kAimKeepNs;
+            if (m2) touch_world::world_finger(*t, f[i], pu, pv, dt, now, o);
+            else if (full) touch_move::world_finger_full1(*t, f[i], pu, pv, dt, now, o);
+            else touch_move::surfaces_finger(*t, f[i], pu, pv, dt, o);
         }
         if (!f[i].down) *t = g.tracks[--g.count];
     }
+    if (m2) touch_world::settle_lifted(live, now, o, g.tracks, g.count);
+    touch_move::run_frame(m2, live, now, o);
+    if (joined) o.dragging = o.aiming = false;
+    if (m2) pinch_frame();   // mode 2 only: no pinch and no "pinch:" lines in mode 1
     menu_touch::frame(g.host, snap, mf, landed, mn, now);
     touch_photo::Out po;
     touch_photo::frame(pf, pn, dt, &po);
-    if (po.looking) {
-        o.dragging = true;
-        o.tx = po.vx / kCamFull * g.cam_speed * g.cam_sx;
-        o.ty = -po.vy / kCamFull * g.cam_speed * g.cam_sy;
-    }
+    if (po.looking) touch_move::photo_look(po.vx, po.vy, o);
     o.held |= po.held;
     feedback::frame(snap.top);
-    if (o.aiming) g.aim_until = now + kAimKeepNs;
-    else if (g.aim_until && now > g.aim_until) clear_aim();
+    touch_world::aim_frame(o.aiming, now);
     float rx, ry;
-    camera(o, photo ? kPhotoDead : kPadDead, &rx, &ry);
-    output(o.lx, o.ly, rx, ry, o.held);
+    touch_move::camera(o, photo, &rx, &ry);
+    touch_controls::set_stick(o.stick, o.stick_uv[0], o.stick_uv[1], o.stick_uv[2], o.stick_uv[3]);
+    wheel_touch::output(now, &o.lx, &o.ly, &o.held);   // a wheel slot's tap (the menu side): its stick and A
+    output(o.lx, o.ly, rx, ry, o.held | touch_controls::held(now));
 }
 
 void top_line(const touch_map::Snapshot& s, char* out, size_t size) {
@@ -459,6 +434,7 @@ void top_line(const touch_map::Snapshot& s, char* out, size_t size) {
 }
 
 void game_frame(::Ctx* c) {
+    const Timed timed{g_frame_ns};
     const uint32_t swaps = touch_mode::swaps();   // read before the mode: a swap between the two leaves the guard up one tick more
     const touch_mode::Mode mode = touch_mode::now();
     if (mode == touch_mode::Mode::Off) {
@@ -470,12 +446,12 @@ void game_frame(::Ctx* c) {
     touch_map::tick(c, g.base, live);
     const touch_map::Snapshot s = touch_map::snapshot();
     touch_drag::tick(s.top.kind == screens::Kind::Bag && s.bag_state == layout::kBagCarrying);
-    touch_guide::tick(c, g.base, !s.menu_up() && live, mode == touch_mode::Mode::Full);   // the list held shown only in Full
-    {
-        const view_projection::View v = view_projection::capture(g.base, 0);
-        std::lock_guard<std::mutex> lock(g.view_m);
-        g.view = v;
-    }
+    touch_controls::tick(c, g.base, !s.menu_up() && live);
+    // the list held hidden in mode 2 (own controls), held shown in Full with a pad, the game's own in Surfaces
+    touch_guide::tick(c, g.base, !s.menu_up() && live,
+                      touch_mode::visuals() ? touch_guide::Hold::Hidden
+                      : mode == touch_mode::Mode::Full ? touch_guide::Hold::Shown : touch_guide::Hold::None);
+    touch_world::capture(g.base, touch_mode::visuals());   // the characters near the player: mode 2's world finger only
     const screens::Top& t = s.top;
     g.ticked.store(swaps);
     const int n = t.kind == screens::Kind::Bag ? s.sels[0].count : -1;
@@ -490,11 +466,18 @@ void game_frame(::Ctx* c) {
 void install(const FeatureInstall& in) {
     g.host = in.host;
     g.base = in.base;
+    touch_world::install(in.host);
+    touch_move::install(in.host);
+    touch_pinch::install(in.host);
     touch_map::install(in.base);
     touch_drag::install(in);
+    touch_guide::install();
     menu_touch::install();
     feedback::install(in.host);
+    touch_controls::settings(in.settings);
 }
+
+void settings_changed(const play::Settings& s) { touch_controls::settings(s); }
 
 void remove() {
     menu_picture::keep(false);
@@ -502,17 +485,21 @@ void remove() {
     touch_drag::remove();
     touch_photo::reset();
     feedback::remove();
-    clear_aim();
+    touch_world::reset();
+    touch_controls::release_all("touch feature removed");
     if (g.host) output(0, 0, 0, 0, 0);
     g.host = nullptr;
+    touch_world::install(nullptr);
+    touch_move::install(nullptr);
+    touch_pinch::reset();
+    touch_pinch::install(nullptr);
     g.base = 0;
     g.menu = g.live = false;
     g.count = 0;
     g.top = {};
     g.top_count = -2;
-    g.cam_x = g.cam_y = 0;
+    touch_move::reset();
     g.last_ns = 0;
-    g.cam_gen = ~0u;
 }
 
 }  // namespace
@@ -527,13 +514,34 @@ void touch_status(char* out, size_t size) {
                   static_cast<unsigned long long>(g.out_held));
 }
 
-// The overlay layer is the press feedback's highlight (ui/pkp_touch_feedback.h); it never turns active in touch mode Off.
+#if NXRT_TESTTOOLS
+void creatures_lines(char* out, size_t size) { touch_world::creatures_lines(out, size); }
+#endif
+
+// The overlay layer: the press feedback's highlight (ui/pkp_touch_feedback.h), then mode 2's own controls on top (input/pkp_touch_controls.h);
+// neither turns active in touch mode Off.
+namespace {
+bool overlay_active() { return feedback::overlay_active() || touch_controls::overlay_active(); }
+
+void overlay_draw(gfx::OverlayCanvas& c) {
+    const Timed timed{g_draw_ns};
+    feedback::overlay_draw(c);
+    touch_controls::overlay_draw(c);
+}
+void status_text(char* buf, size_t n) {
+    std::snprintf(buf, n, " touch_us=%llu touch_draw_us=%.1f", static_cast<unsigned long long>(g_frame_ns.exchange(0) / 1000),
+                  static_cast<double>(g_draw_ns.exchange(0)) / 1000.0);   // the draw is a few canvas calls: under 1 us a frame
+}
+}  // namespace
+
 const Feature kTouchFeature = {.name = "touch",
                                .install = &install,
                                .remove = &remove,
                                .frame = &frame,
                                .game_frame = &game_frame,
-                               .overlay_active = &feedback::overlay_active,
-                               .overlay_draw = &feedback::overlay_draw};
+                               .settings_changed = &settings_changed,
+                               .status_text = &status_text,
+                               .overlay_active = &overlay_active,
+                               .overlay_draw = &overlay_draw};
 
 }  // namespace nxrt::games::pkp

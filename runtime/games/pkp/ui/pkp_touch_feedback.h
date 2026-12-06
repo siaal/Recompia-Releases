@@ -3,6 +3,7 @@
 // gets a dark press over that entry at once (a ripple from the finger that fills the entry's shape), before the game reacts, and a
 // short vibration (GameHost::haptic); an item dropped on a bag slot by hold-and-drag gets a firmer one. The highlight is drawn by the
 // touch feature's overlay layer over the entry's rectangle (writing scale or tint into the entry's pane holds in memory but never shows).
+// A prompt pressed by a hold (Drop) also gets the hold's progress arc, and in mode 2 a static ring marking it as a hold.
 #pragma once
 #include <cstdint>
 
@@ -22,6 +23,14 @@ void press(const touch_map::Where& w, const screens::Top& screen, float u, float
 void release();
 void dropped();
 void frame(const screens::Top& top);
+// Main thread, the Drop guard's hold (ui/pkp_menu_touch.cpp): hold: a finger holds prompt w (Where::action names it), which is pressed
+// once it stayed hold_ns; an arc round the prompt's glyph (a circle of the shape's height round its button icon,
+// touch_map::prompt_glyph) fills clockwise from the top over hold_ns in the soft look's accent. hold_end: the hold ended (pressed, lifted,
+// slid off, canceled, reset): the arc goes. While touch_mode::visuals() (mode 2) frame also rings the glyph of the drawn Drop prompt
+// and of every drawn prompt whose key guide row asks for a hold (touch_map::hold_glyphs; the same circle, the soft look's icon colour:
+// "ring = hold").
+void hold(const touch_map::Where& w, uint64_t hold_ns);
+void hold_end();
 // The overlay's presenting thread (Feature::overlay_active / overlay_draw).
 bool overlay_active();
 void overlay_draw(gfx::OverlayCanvas& c);

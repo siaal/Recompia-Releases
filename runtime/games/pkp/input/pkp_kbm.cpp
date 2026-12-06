@@ -25,9 +25,12 @@
 //     glyphs (left, right, up, down) get the d-pad with that arm lit (xbox/dpad_up ...).
 // The sprites are also looked up from the frame hook (pkp_play.cpp) once the sprite sheets are loaded, so the title screen and the HUD,
 // which draw them without a text tag, show the icons before the first tag.
+// Mode 2 (input/pkp_touch_mode.h visuals(): touch mode Full and no pad): every glyph slot shows its marker instead (kMarker), whatever
+// the prompt style and [pkp] kbm_icons (a finger has no buttons to name); the frame hook compares visuals() with the value it last
+// synced in every game frame and syncs at once on a change, so a pad that connects gets its glyphs back in the next game frame.
 // The A glyphs drawn into the game's art instead (the title screen's "PRESS (A) BUTTON", the challenges' badge) are pkp_baked_prompts.cpp:
 // they show what A shows in the current prompt style (the Enter key's icon in keyboard style when one is bound to A, the pad's button icon
-// in a pad style).
+// in a pad style); in mode 2 the A marker (kDot), so the title asks for no key a phone has not got.
 #include "input/pkp_kbm.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_layout.h"
@@ -35,6 +38,7 @@
 #include "core/pkp_sprites.h"
 #include "input/pkp_baked_prompts.h"
 #include "input/pkp_prompt_icons.h"
+#include "input/pkp_touch_mode.h"
 
 #include <windows.h>
 
@@ -67,7 +71,7 @@ constexpr const char* kTag = "pkp";
 constexpr uint64_t kTagCall = 0x1f90fec;          // mid: text layout, BLR to the tag handler (w1 type, x2 args, x0 layout)
 using layout::kInputMgr;
 using layout::kActionButtons;
-constexpr uint64_t kActionButton = 0x1126e18;     // u8 (mgr, u16 action, bool remap, bool): the button code of an action
+using layout::kActionButton;
 constexpr uint64_t kTagIcon = 0xa8332c;           // (type, id, u32* sprite, u16* sheet, u16* extra): the sprite of an icon tag
 using sprites::kSheet;
 using sprites::kSheetSprite;
@@ -82,6 +86,14 @@ constexpr uint64_t kCodeBit[kCodes] = {1ull << 12, 1ull << 14, 1ull << 13, 1ull 
                                        1ull << 11, 1ull << 10, 1ull << 6, 1ull << 7, 1ull << 8, 1ull << 9, 1ull << 4, 1ull << 5};
 constexpr const char* kSlotName[kSlots] = {"left", "right", "up", "down", "Y", "A", "X", "B", "minus", "plus", "L", "R", "ZL", "ZR",
                                            "LS click", "RS click", "LS", "RS"};
+// Mode 2's marker per slot: the d-pad's triangles point their way, L / R (paging on every screen) left / right, B (back
+// or close on most screens; the put-away prompt on the world's handy row) a cross, A and every button with no one meaning
+// the dot. Through the shared atlas sprite this reaches every place the game draws the glyph: menu headers, bag pages, wheel pages,
+// the world's handy row, the interaction cross, photo mode.
+constexpr const char* kMarker[kSlots] = {
+    prompt_icons::kLeft, prompt_icons::kRight, prompt_icons::kUp, prompt_icons::kDown, prompt_icons::kDot,  prompt_icons::kDot,
+    prompt_icons::kDot,  prompt_icons::kCross, prompt_icons::kDot, prompt_icons::kDot, prompt_icons::kLeft, prompt_icons::kRight,
+    prompt_icons::kDot,  prompt_icons::kDot,   prompt_icons::kDot, prompt_icons::kDot, prompt_icons::kDot,  prompt_icons::kDot};
 
 struct Want {
     std::string label;    // "E", "Space", "LMB" ... "" = nothing bound: the game's glyph stays
@@ -109,6 +121,7 @@ struct State {
     BakedPrompts baked;                              // the A drawn into the game's art (game thread only)
     play::Settings settings;                         // the last applied settings: bindings for the keyboard style, the pad remap for pad styles
     play::PromptStyle eff = play::PromptStyle::Switch;   // the style that shows now (play::prompts_effective_style)
+    bool dots = false;                               // mode 2's markers in the glyphs (touch_mode::visuals() as the frame hook last synced it)
     std::mutex mu;
     std::array<Want, kSlots> want;
     std::array<Glyph, kSlots> glyph;
@@ -320,7 +333,7 @@ void sync_glyphs_locked(State& s) {
     for (int i = 0; i < kSlots; ++i) {
         Glyph& g = s.glyph[i];
         if (!g.tex) continue;
-        std::string target = patch ? s.want[i].icon : std::string();
+        std::string target = s.dots ? kMarker[i] : patch ? s.want[i].icon : std::string();
         if (!target.empty() && !s.icons.have(target)) {
             const std::string fb = play::pad_pack_fallback(target);   // an older pack without the d-pad directions: the whole d-pad
             target = !fb.empty() && s.icons.have(fb) ? fb : std::string();
@@ -368,7 +381,7 @@ int hook_tag(::Ctx* c, uint64_t, void*) {
         }
     }
     if ((c->x[1] & 0xff) != 0x30) return 0;
-    if (!s.enabled) return 0;
+    if (!s.enabled && !s.dots) return 0;
     s.tags.fetch_add(1, std::memory_order_relaxed);
     uint32_t action = 0;
     if (!c->x[2]) return 0;   // no string: no digits, and the hook would read address 0
@@ -389,7 +402,7 @@ int hook_tag(::Ctx* c, uint64_t, void*) {
         if (code < static_cast<uint32_t>(kMaxCode) && s.code_slot[code] == -2) resolve_code(c, s, code, action);
         const int slot = code < static_cast<uint32_t>(kMaxCode) ? s.code_slot[code] : -1;
         sync_glyphs_locked(s);
-        if (slot >= 0 && s.eff == play::PromptStyle::Keyboard) {   // the text label is only for the keyboard style
+        if (slot >= 0 && s.eff == play::PromptStyle::Keyboard && !s.dots) {   // the text label is only for the keyboard style
             label = s.want[slot].label;
             icon = !s.glyph[slot].shown.empty();
         }
@@ -408,14 +421,22 @@ int hook_tag(::Ctx* c, uint64_t, void*) {
 // screen and the HUD draw the same atlas sprites with no tag. Also follows a change of the shown prompt style between tags.
 void frame(::Ctx* c) {
     State& s = st();
-    if (!s.enabled || (++s.frames % 30) != 0) return;
+    const bool dots = touch_mode::visuals();
+    if (!s.enabled && !dots && !s.dots) return;
+    const bool flip = dots != s.dots;   // s.dots is written only here (under s.mu), on this thread
+    if ((++s.frames % 30) != 0 && !flip) return;
     const play::PromptStyle eff = play::prompts_effective_style();
-    // the art with an A drawn into it (title, challenge badge) is looked for while a style other than switch shows
-    s.baked.scan(s.frames, eff != play::PromptStyle::Switch, static_cast<int>(eff));
+    // the art with an A drawn into it (title, challenge badge) is looked for while a style other than switch shows, or mode 2's markers
+    // (the title's A prompt showed the keyboard's Enter key on a phone)
+    s.baked.scan(s.frames, eff != play::PromptStyle::Switch || dots, dots ? -1 : static_cast<int>(eff));
     {
         std::lock_guard<std::mutex> lk(s.mu);
+        if (flip) {
+            s.dots = dots;
+            NXLOG_I(kTag, "kbm: mode 2 dots %s at game frame %u", dots ? "on" : "off", s.frames);
+        }
         bool ready = s.all_resolved;
-        if (!ready && eff != play::PromptStyle::Switch && s.frame_tries < 400) {
+        if (!ready && (eff != play::PromptStyle::Switch || s.dots) && s.frame_tries < 400) {
             const uint64_t mgr = rd<uint64_t>(s.base + kInputMgr);
             if (mgr && rd<uint64_t>(s.base + kTables) && rd<uint64_t>(s.base + kUiMgr)) {
                 ++s.frame_tries;
@@ -428,7 +449,7 @@ void frame(::Ctx* c) {
         // glyph already found gets its icon now. Skipped while none was found (nothing to patch, no per-frame work)
         if (ready || std::any_of(s.glyph.begin(), s.glyph.end(), [](const Glyph& g) { return g.tex != 0; })) sync_glyphs_locked(s);
         else compute_want_locked(s);
-        s.baked.sync(s.icons, s.eff != play::PromptStyle::Switch ? s.art_icon : std::string());
+        s.baked.sync(s.icons, s.dots ? std::string(prompt_icons::kDot) : s.eff != play::PromptStyle::Switch ? s.art_icon : std::string());
     }
 }
 

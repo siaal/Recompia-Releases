@@ -240,7 +240,8 @@
     <string name="ui_set_touch_mode">Touch screen</string>
     <string name="ui_set_touch_mode_auto">Auto</string>
     <string name="ui_set_touch_mode_hybrid">Hybrid</string>
-    <string name="ui_set_touch_mode_full">Full</string>
+    <string name="ui_set_touch_mode_full">Full (Exp.)</string>
+    <string name="ui_set_touch_mode_full_note">Full (Experimental): an experimental mode, the touch screen alone with its own controls. Auto keeps the on-screen pad.</string>
     <string name="ui_set_touch_mode_off">Off</string>
     <string name="ui_set_touch_mode_note">Auto: touch for menus and buttons while a pad is in use, full touch without one.</string>
     <string name="ui_set_opacity">Opacity</string>
@@ -392,6 +393,9 @@
     <string name="ui_set_linkplay_lan_note">To host, leave the address empty. To visit, type the host\'s address (for example 192.168.1.20): phones do not find hosts on the network by themselves.</string>
     <string name="ui_set_linkplay_internet_note">Rooms on the relay show up in Visit a Friend. Leave the public relay, or type your own (IPv4 and port).</string>
     <string name="ui_set_linkplay_applies">Applies the next time the game starts. In the game: Link Play, Local connection.</string>
+    <string name="ui_set_prompt_size">Prompt size</string>
+    <string name="ui_set_touch_running">The game is running: changes here apply the next time the game starts.</string>
+    <string name="ui_set_prompt_size_note">How large the button prompts are drawn with the full touch screen. Also in the game\'s own Settings.</string>
     <string name="ui_set_camera_group">Touch camera</string>
     <string name="ui_set_camera_drag">Drag to turn the camera (touch screen Off)</string>
     <string name="ui_set_camera_speed">Camera drag sensitivity</string>

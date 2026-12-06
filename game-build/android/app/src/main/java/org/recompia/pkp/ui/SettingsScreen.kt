@@ -136,12 +136,20 @@ private fun TouchCard() {
     var reset by remember { mutableStateOf(false) }
     // unset: auto (the Android default); a value the game does not know reads off there (with a warning), so it shows Off here too
     var mode by remember { mutableStateOf(Ini.load(Paths.pkpIni).get("pkp", "touch_mode")?.trim()?.let { if (it in TOUCH_MODES) it else "off" } ?: "auto") }
+    // the game's own Settings row (Prompt Size) writes the same key live: the ini is read each time this card is composed
+    var promptSize by remember { mutableIntStateOf(Ini.load(Paths.pkpIni).get("pkp", "touch_prompt_size")?.trim()?.toIntOrNull()?.coerceIn(100, 200) ?: 150) }
+    val running = remember { GameSession.gameRunning(ctx) }   // the game reads touch_mode and touch_prompt_size at its start
     GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
         SectionTitle(stringResource(R.string.ui_set_touch_group))
         ChoiceRow(stringResource(R.string.ui_set_touch_mode), listOf("auto" to stringResource(R.string.ui_set_touch_mode_auto),
             "hybrid" to stringResource(R.string.ui_set_touch_mode_hybrid), "full" to stringResource(R.string.ui_set_touch_mode_full),
             "off" to stringResource(R.string.ui_set_touch_mode_off)), mode, { mode = it; writePkp("touch_mode", it) })
         Text(stringResource(R.string.ui_set_touch_mode_note), style = MaterialTheme.typography.bodySmall, color = Rc.text3, modifier = Modifier.padding(horizontal = 12.dp))
+        // the experimental mode is marked in the warning tint, whichever choice is on
+        Text(stringResource(R.string.ui_set_touch_mode_full_note), style = MaterialTheme.typography.bodySmall, color = Rc.warn, modifier = Modifier.padding(horizontal = 12.dp))
+        SliderRow(stringResource(R.string.ui_set_prompt_size), promptSize, 100, 200, true, { writePkp("touch_prompt_size", promptSize.toString()) }, step = 10) { promptSize = (it + 5) / 10 * 10 }   // the slider's float floors to 139: the nearest step
+        Text(stringResource(R.string.ui_set_prompt_size_note), style = MaterialTheme.typography.bodySmall, color = Rc.text3, modifier = Modifier.padding(horizontal = 12.dp))
+        if (running) Text(stringResource(R.string.ui_set_touch_running), style = MaterialTheme.typography.bodySmall, color = Rc.text3, modifier = Modifier.padding(horizontal = 12.dp))
         SwitchRow(stringResource(R.string.ui_set_touch), enabled, { enabled = it; p.edit().putBoolean(OverlayPrefs.ENABLED, it).apply() })
         SliderRow(stringResource(R.string.ui_set_opacity), opacity, 0, 100, enabled) { opacity = it; p.edit().putInt(OverlayPrefs.OPACITY, it).apply() }
         SliderRow(stringResource(R.string.ui_set_size), scale, 50, 150, enabled) { scale = it; p.edit().putInt(OverlayPrefs.SCALE, it).apply() }
@@ -253,11 +261,11 @@ internal fun validAddr(s: String): Boolean {
 }
 
 @Composable
-private fun SliderRow(label: String, value: Int, min: Int, max: Int, enabled: Boolean, onDone: () -> Unit = {}, onChange: (Int) -> Unit) {
+private fun SliderRow(label: String, value: Int, min: Int, max: Int, enabled: Boolean, onDone: () -> Unit = {}, step: Int = 5, onChange: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Text("$label: $value%", style = MaterialTheme.typography.titleMedium, color = if (enabled) Rc.text else Rc.text3)
         Slider(
-            value.toFloat(), { onChange(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(), steps = (max - min) / 5 - 1, enabled = enabled, onValueChangeFinished = onDone,
+            value.toFloat(), { onChange(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(), steps = (max - min) / step - 1, enabled = enabled, onValueChangeFinished = onDone,
             colors = SliderDefaults.colors(thumbColor = Rc.accent, activeTrackColor = Rc.accent, inactiveTrackColor = Rc.surface3),
             modifier = Modifier.fillMaxWidth().focusRing().semantics { contentDescription = label },
         )

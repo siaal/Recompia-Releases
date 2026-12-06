@@ -82,8 +82,10 @@ public:
         if (st.overlay && st.overlay->blocks_game())
             for (G::FingerRaw& f : st.fingers)
                 if (f.down) f.down = false, f.canceled = true;
-        const mm::Rect r = mm::picture_rect(frame_geometry());
+        const mm::Geometry geo = frame_geometry();
+        const mm::Rect r = mm::picture_rect(geo);
         if (!(r.w > 0 && r.h > 0)) return 0;
+        const float h_mm = st.window_mm > 0.f ? static_cast<float>(st.window_mm * r.h / std::max(1, geo.win_h)) : 0.f;
         size_t n = 0;
         // a lifted finger leaves the list only once it was reported; those past `max` wait for the next call
         for (size_t i = 0; i < st.fingers.size() && n < max;) {
@@ -95,6 +97,7 @@ public:
             o.down_u = static_cast<float>((f.x0 - r.x) / r.w);
             o.down_v = static_cast<float>((f.y0 - r.y) / r.h);
             o.aspect = static_cast<float>(r.w / r.h);
+            o.height_mm = h_mm;
             o.down_ns = f.down_ns;
             o.up_ns = f.up_ns;
             o.down = f.down;
@@ -119,6 +122,18 @@ public:
     void app_message(uint32_t what, int32_t value) override {
         NXLOG_I(kTag, "app message 0x%x %d", static_cast<unsigned>(0x8100 + what), static_cast<int>(value));   // the command the app gets
         os::app::message(static_cast<int>(0x8100 + what), value);
+    }
+    bool app_inbox(uint32_t* what, int32_t* value) override {
+        int c = 0, v = 0;
+        if (!os::app::take(&c, &v)) return false;
+        if (c < 0x8100 || c > 0x81ff) {
+            NXLOG_W(kTag, "app message in 0x%x %d: not a runtime command, dropped", static_cast<unsigned>(c), v);
+            return false;
+        }
+        NXLOG_I(kTag, "app message in 0x%x %d", static_cast<unsigned>(c), v);
+        *what = static_cast<uint32_t>(c - 0x8100);
+        *value = v;
+        return true;
     }
 };
 GameHostImpl g_game_host;

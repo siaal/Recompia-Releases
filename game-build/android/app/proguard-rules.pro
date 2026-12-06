@@ -5,3 +5,5 @@
 # GameActivity and the overlay are entered from SDL / the manifest; keep their names for crash traces.
 -keepnames class org.recompia.pkp.** { *; }
 -dontwarn org.libsdl.app.**
+# The runtime polls the app's messages by method name (JNI, runtime/src/os/os_android_app_message.cpp): no Kotlin caller.
+-keepclassmembers class org.recompia.pkp.GameActivity { long takeAppMessage(); }

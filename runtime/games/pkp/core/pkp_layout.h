@@ -73,12 +73,18 @@ constexpr size_t kPaneName = 176, kPaneParent = 208, kPaneWorld = 224, kPaneName
 // kPaneWorld and kPaneLocal point to the pane's two 4x4 float matrices (X axis at [0], Y axis at [4], position at [12]); the update
 // before the draw builds them from the animation every frame, world = local x the parent's world.
 constexpr size_t kPaneLocal = 232;
+constexpr size_t kPaneLayout = 216;   // the layout instance the pane belongs to (a key guide part is one instance per entry)
+constexpr size_t kPaneSize = 240, kPaneAnchor = 268;   // u16 width, u16 height; u8 anchor (high nibble x: left / centre / right, low y)
 // A picture pane's texture record: the four corner UVs of its sprite (8 floats: u, v of top left, top right, bottom left, bottom right),
 // not animated. The record is the pane's own: setting a sprite (0xa7c05c) copies the sprite's UVs into it.
 constexpr size_t kPaneTexture = 0x1b0, kTextureUv = 8;
 // u8, the pane's kind: 2 a text box; 1 and 3 the kinds 0xa7bba0 sets a sprite on (the tab cells' icons are 1).
 constexpr size_t kPaneKind = 0x112;
 constexpr uint8_t kTextPane = 2;
+// A text pane's text box settings (pane + 0x1c0, copied out by 0x1f77930 at each of its draws: 0x1f7b10c in the draw body 0x1f7b090):
+// f32 font size x and y (+0x20, +0x24; 0.5625 on the key guide labels at 1280 x 720) and the character spacing (+0x34; -5 there). The
+// glyphs are drawn at the font size whatever the pane's matrix scale (desk run).
+constexpr size_t kTextFontW = 0x1e0, kTextFontH = 0x1e4, kTextSpacingField = 0x1f4;
 
 // ---- the quad builder (0x7101f98aa4): one quad of a pane into the vertex buffer, in the pane's own units ----
 // mid: just before the vertices are written: s0 and s1 are the quad's half width and half height, s2 and s3 its centre. Every frame,
@@ -88,6 +94,21 @@ constexpr size_t kQuadReturn = 8;                  // x29-relative: the return a
 constexpr uint64_t kPictureQuadReturn = 0x1f772ec;   // the return into a picture pane's build
 constexpr size_t kQuadPictureDraw = 0x58;          // SP-relative: that build's draw object (its x21)
 constexpr size_t kDrawPane = 8;                    // draw object: the pane
+// The quad builder called from a window pane's build (nine-slice): the return address, and the SP-relative draw object of the part that
+// is built (that build's x20; kDrawPane of it is the part). A window pane holds its nine parts itself, within kWindowPaneSize of it.
+constexpr uint64_t kWindowQuadReturn = 0x1f8172c;
+constexpr size_t kQuadWindowDraw = 0x60, kWindowPaneSize = 0xcb0;
+// Its nine parts (a 3 x 3 grid, column-major: left column first, top row first in each), kWindowPartStride apart from kWindowParts. The
+// quad of each is about its own origin, the box's edge or centre of its column and row (pkp_prompt_scale.cpp; desk probe).
+constexpr size_t kWindowParts = 0x260, kWindowPartStride = 0x120;
+
+// ---- the pane draws: each KTGL pane class's draw (vtable slot +0x2b0) ORs 0x20 into the pane's flags at its start; mid hooks on that
+// store see the pane in x<reg> before the draw reads its world matrix (ui/pkp_menu_draw.cpp) ----
+struct DrawSite { uint64_t off; int reg; };
+constexpr DrawSite kDrawSites[] = {
+    {0x1f5ac6c, 0}, {0x1f5b26c, 0}, {0x1f63094, 0}, {0x1f642a8, 0}, {0x1f6a028, 0}, {0x1f6a8c4, 0},
+    {0x1f76168, 0}, {0x1f765b4, 0}, {0x1f78030, 21}, {0x1f78124, 0}, {0x1f7aa2c, 0}, {0x1f7fe48, 0},
+};
 
 // ---- the data-table manager: table i at +0x10 + its offset (pkp_tables.h looks a row up) ----
 // u32: how many tables it holds (8-byte slots from +0x10; a table at off is there while this is above off / 8, pkp_tables.h).
@@ -100,6 +121,8 @@ constexpr uint16_t kNameIdMax = 3000;
 // Its vector at +0xcd8 (end at +0xce0) maps an action to its button (u32 per action, low byte: 0..3 the d-pad, 4 Y, 5 A, 6 X, 7 B, 8 (-),
 // 9 (+), 0xa L, 0xb R, 0xc ZL, 0xd ZR, 0xe / 0xf the stick clicks; 0x7101126e18 reads it for the key guide icons).
 constexpr uint64_t kActionButtons = 0xcd8;
+// main+0x1126e18: u8 (mgr, u16 action, bool remap, bool): the button code of an action, with the game's own L/R swap applied.
+constexpr uint64_t kActionButton = 0x1126e18;
 
 // ---- character (a player's) ----
 constexpr uint64_t kPosition = 0x20c0;           // world position (vec4; 3 floats, Y up; vtable slot 2 0x71002e40d8 returns it)
@@ -592,11 +615,24 @@ constexpr uint32_t kLayPhotoButtons = 1366979507u;
 // The key guide action of the world's put-away prompt (B), shown while an item is in hand.
 constexpr uint16_t kActionPutAway = 26;
 // The bag's drop prompt (+): drops the selected stack at the player's feet, no picker or confirm (a desktop test 2026-12-01). The storage
-// box's prompt sets have none (a phone shot 2026-12-01).
+// box's prompt sets have none (a phone shot). The touch modes give it no grown or finger margin; mode 2 presses it only
+// after a hold (ui/pkp_menu_touch.cpp).
 constexpr uint16_t kActionDrop = 136;
+// A key guide row (data table 1523, 8 bytes: u16 input action, u8 second key, u8, u8 label, u8, u16 flags) asks for a hold when its
+// label is one of these (static reading of the table): Y's pull and retrieve (20, 30), the bag's sort (120), D-up's part ways (123), A's
+// visualize (177), ZL's focus (234). The action alone cannot tell them: the sort shares X's a130 with the swap, pull a153 with pick up.
+constexpr uint32_t kGuideLabel = 4;   // the label byte's offset in the row
+constexpr uint8_t kGuideHoldLabels[] = {20, 30, 120, 123, 177, 234};
+// Key guide labels by meaning (static reading of the label table LD 4655; several labels share a word), for mode 2's prompt icons
+// (ui/pkp_touch_feedback.cpp): close, back or quit; confirm; info or details; favourite; sort; settings.
+constexpr uint8_t kGuideCloseLabels[] = {2, 3, 5, 58, 59, 67, 178};
+constexpr uint8_t kGuideConfirmLabels[] = {4, 6, 63, 93, 205, 227};
+constexpr uint8_t kGuideInfoLabels[] = {64, 76, 82, 111, 167, 212, 237};
+constexpr uint8_t kGuideFavoriteLabel = 75, kGuideSortLabel = 89, kGuideSettingsLabel = 216;
 // The world's interaction cross (the A / Y / X bubble beside a resident, Leave at the house exit; key guide cross 0x83): layout 291948134,
 // kNameFrame its body (the large key and the three faint ones), kHeadCrossBackdrop + <set> its backdrop under the key and
-// the text. Only the shown set's panes are drawn (a probe run 2026-11-27).
+// the text. Only the shown set's panes are drawn (a probe run). Also found by the pane scan beside the house exit
+// bubble (x panes while it showed: the one layout id present only then).
 constexpr uint32_t kLayBubbleCross = 291948134u;
 constexpr uint32_t kLayMoveHud = 1387503661u;    // the world HUD's move wheel, bottom right: kNameMoveCentre = its centre (ZR, use the move)
 // Pane names the touch map matches, hashed FNV-1a 32 (ui/pkp_menu_picture.h): kName* the whole name, kStem* the name without its
@@ -636,6 +672,31 @@ constexpr NameHead kHeadInputButton = {2406722854u, 15};   // a push button part
 constexpr NameHead kHeadBuyButton = {2896524413u, 14};     // the Shop item detail's button (kLayShopBuyButton)
 constexpr NameHead kHeadChoiceWindow = {893618954u, 16};   // a choice box's window, one per count 2..6 (kLayChoices)
 constexpr NameHead kHeadTalkArrow = {2442164028u, 14};     // the talk window's advance arrow
+constexpr NameHead kHeadWindow = {2638302034u, 4};        // a window sprite pane (a key guide pill, a backdrop)
+constexpr NameHead kHeadGroupAny = {4147353540u, 4};      // a grouping pane, by its name's first four bytes
+// The move wheel screen (L held, screen class 0xd8; found by x panes with the wheel open): 8 slots (its [item] panes)
+// on a ring centred near canvas 960, 504, clockwise from the top; a learned move's slot holds an icon instance (kLaySkillIcon), an empty one does not.
+constexpr uint32_t kLayMoveWheel = 3265178779u;
+constexpr uint32_t kClsWheel = 0xd8;           // the wheel screens' class (move wheel, emote wheel; screens::Top::cls)
+// Screens with no adapter where a tap beside the screen must never press B, whatever prompts they draw (touch map's unmapped outside,
+// classes from the static reading): the minigames 0x99, text input 0x4c / 0x37, the passcode keypad 0x165 /
+// 0x167 / 0x168 and character creation 0x13b / 0x140. The title is a kind of its own (screens::Kind::Title).
+constexpr uint32_t kClsNoOutside[] = {0x99, 0x4c, 0x37, 0x165, 0x167, 0x168, 0x13b, 0x140};
+// The amount picker (how many to craft, take, put in: screen class 0x2d, static reading): d-pad up / down step its number (+ / -).
+constexpr uint32_t kClsAmountPicker = 0x2d;
+// The bag's inline handy bag display toggle (hide it / always show it, the right stick's click, action a247; it opens a
+// Yes / No talk): layout 4181028139 (sub 6), its pill (layout::kNameKeyGuidePill0) at 1346,667..1618,739 (desk pane dump). The
+// bag fills it outside the key guide hook, so no prompt record knows its button.
+constexpr uint32_t kLayHandyToggle = 4181028139u;
+// The key guide part (one instance per entry of a key guide widget, ui/pkp_key_guide.h): its frame (kNameFrame), its pill
+// (kHeadKeyGuidePill, instance 0 kNameKeyGuidePill0), the glyph (kHeadKeyGlyph) and two label text panes. Two-button prompts (a bag
+// prompt while a stack is carried, a handy row prompt on ZL + Y) are another layout with the same pill name, drawn in the row with no
+// fill reported by the key guide hook (a phone run).
+constexpr uint16_t kActionChangeMoves = 246;   // L (the wheel key, action 246)
+// The part layout of a move's icon (x panes): one instance in the world HUD's move wheel at its centre button (the current move) and one in every
+// learned slot of the move wheel screen (an empty slot has none). Its picture pane (kind 1 or 3 at kPaneKind) carries the sprite's UV record (kPaneTexture):
+// the HUD's equals that of the slot showing the same move.
+constexpr uint32_t kLaySkillIcon = 4022056759u;
 // ---- the world's prompt list held shown (ui/pkp_touch_guide.cpp) ----
 // The bottom-left prompt list (Bag, Menu, ...) is the UI object of class kClassPromptList in the kUiOwner list: entry -> holder ->
 // {widget** data, u64 count}, data[player]; vtable main+kPromptListVtable. i32 +kWidgetShown its state: 1 showing (in-animation),
@@ -646,7 +707,23 @@ constexpr NameHead kHeadTalkArrow = {2442164028u, 14};     // the talk window's 
 // kWidgetPlayerArg) -> the player index the update passes to kHudAllows (true while class 0x8c's widget is up and active).
 constexpr uint16_t kClassPromptList = 0x73;
 constexpr uint64_t kPromptListVtable = 0x3338368, kPromptListTimer = 0xa4;
+// u8 widget + kPromptListCamera: set while the right stick click changes the camera distance here (its chooser main+0xf6290c lists
+// the camera distance prompt and hides the run prompt while it is set; the feeder, vtable slot 5 main+0xf62e0c, writes it from the
+// player's zone test main+0x4af08)
+constexpr uint64_t kPromptListCamera = 0xa8;
+// The feeder's source: the local player's class (vtable main+kPlayerVtable) slot kPlayerInZone (main+0x2df72c): bool (player) "stands
+// inside a zone" ([[main+0x3561710] + 0x98], main+0x4af08 with its position). The flag itself goes stale while mode 2 holds the list
+// hidden (phone run: 0 in the house and outdoors; the feeder runs only while the widget is active)
+constexpr uint64_t kPlayerVtable = 0x322fda8, kPlayerInZone = 0x238;
 constexpr uint64_t kWidgetShow = 0xe75028, kHudAllows = 0xab7448, kWidgetPlayer = 0xa6fd58, kWidgetPlayerArg = 0x30;
+// kWidgetHide(widget, 0): no-op in states 0 / 4, else plays the out-animation (+0x28, state 3).
+constexpr uint64_t kWidgetHide = 0xe74780;
+// The handy bag row's key guide ids (rows of the key guide table) that mode 2 drops (ui/pkp_touch_guide.cpp): found by a log of
+// the row widget's entries (key_guide::Entries) and each id's table row: idle {250 (action 141, ZL, label 47), 175 (action 246, L,
+// label 163)} drawn as the take-out and the move change prompts; a berry in hand {0 (the item verb), 128 (action 26, the
+// put-away prompt), 121 (action 141, label 142, the put-in-bag prompt), 175}.
+// Id 0 is the in-hand item's verb (its use prompt), whose text the game sets by another path than the key guide fill.
+constexpr uint16_t kGuideChangeMoves = 175, kGuideTakeOut = 250, kGuideItemVerb = 0;
 
 // ---- gimmick ownership, the tester log (pkp_coop_owner.cpp) ----
 constexpr uint64_t kPlacedObjects = 0x35616f0;      // [main+]: the placed-object manager (its map at +0x46d0)

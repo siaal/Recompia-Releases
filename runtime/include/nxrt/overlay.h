@@ -98,6 +98,8 @@ public:
     // Where the game's picture is in the frame, as fractions of the frame (x, y, w, h; 0, 0, 1, 1 until set): the layer's canvas covers it.
     // The owner of the window sets it whenever the picture's place may change (the present pass's letterbox). Any thread.
     void set_picture_rect(float x, float y, float w, float h);
+    // The window's physical height in millimetres (the canvas's px_per_mm); 0 = unknown (the canvas assumes 64 mm). Any thread.
+    void set_window_height_mm(float mm);
 
     // The Renderer overlay hook: builds and draws the menu on top of the frame (no-op while hidden, unless the counter is on).
     void draw(const FrameInfo& f);

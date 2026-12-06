@@ -117,6 +117,11 @@ std::shared_ptr<const std::vector<uint64_t>> drawn_layouts();
 // pane (null while inactive or on a grouping pane, layout::kHeadGroup) with that scan's layouts.
 bool pointer_active();
 const Pane* pointer_selected(const std::vector<Layout>** layouts);
+// The drawing thread (pane draw hooks, on the pane they are given): a pane's canvas rectangle from a world matrix m (16 floats; the
+// pane's own or a copy), with the pane's size and anchor, as the draw builds its corners; and the draw's visibility rule for the pane
+// (forced, or flag 0x100 with alpha and no hidden ancestor).
+bool rect_of(uint64_t pane, const float* m, Pane* out);
+bool pane_drawn_shown(uint64_t pane);
 #if NXRT_TESTTOOLS
 void set_test_paused(bool paused);   // the touch probe: no new picture is kept, so the kept one ages past current
 #endif

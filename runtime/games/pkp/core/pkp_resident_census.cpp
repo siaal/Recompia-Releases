@@ -42,8 +42,8 @@ struct State {
 };
 State g;
 
-std::uint64_t root(std::uint64_t off, const char** error = nullptr) {
-    const auto addr = g.base + off;
+std::uint64_t root(std::uint64_t base, std::uint64_t off, const char** error = nullptr) {
+    const auto addr = base + off;
     if (!guest::ok(addr, sizeof(std::uint64_t))) {
         if (error) *error = "root pointer cell is not mapped";
         return 0;
@@ -127,6 +127,21 @@ bool crossed(std::uint32_t before, std::uint32_t after, std::uint32_t n) {
 }
 } // namespace
 
+std::size_t positions(std::uint64_t main_base, float x, float z, float radius, float (*out)[3], std::size_t max) {
+    const auto stage = root(main_base, layout::kCharaStatusRoot);
+    if (!stage || !guest::ok(stage + layout::kCharaStatus, layout::kCharaCount * layout::kCharaStatusStride)) return 0;
+    std::size_t n = 0;
+    for (std::uint32_t c = 0; c < layout::kCharaCount && n < max; ++c) {
+        const auto pos = stage + layout::kCharaStatus + std::uint64_t{c} * layout::kCharaStatusStride + 0x10;
+        const float px = guest::rd<float>(pos), py = guest::rd<float>(pos + 4), pz = guest::rd<float>(pos + 8);
+        if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) || std::hypot(px - x, pz - z) > radius) continue;
+        if (std::fabs(px - 96850.f) < 1.f && std::fabs(py - 100.f) < 1.f && std::fabs(pz - 96850.f) < 1.f) continue;   // parked off the map
+        out[n][0] = px, out[n][1] = py, out[n][2] = pz;
+        ++n;
+    }
+    return n;
+}
+
 void start(std::uint64_t main_base) {
     g = {};
     g.base = main_base;
@@ -137,7 +152,7 @@ void stop() { g = {}; }
 void tick() {
     if (!g.base || ++g.frames % kSampleFrames) return;
     const char* root_error = "unknown actor pool error";
-    const auto pool = root(kPoolGlobal, &root_error);
+    const auto pool = root(g.base, kPoolGlobal, &root_error);
     if (!pool) {
         unavailable(root_error);
         return;
@@ -158,7 +173,7 @@ void tick() {
     if (g.failed_samples)
         NXLOG_I("pkp", "creature census: actor pool available again after %u unsuccessful samples", g.failed_samples);
     g.failed_samples = 0;
-    const auto world = root(kWorldGlobal);
+    const auto world = root(g.base, kWorldGlobal);
     std::array<Slot, kSlots> details{};
     std::uint32_t occupied = 0, offmap = 0, positioned = 0, invalid = 0, missing_links = 0;
     for (std::uint32_t i = 0; i < kSlots; ++i) {

@@ -19,5 +19,11 @@ void touch_status(char* out, size_t size);
 // player 1's screens is open (a menu, a page, a talk, the title), so it closes the page as the pad's B does; in the world nothing
 // (Act::None: the key goes on as before). In every touch mode, Off too.
 play::Act system_back();
+#if NXRT_TESTTOOLS
+// Main thread, test probe ("x creatures"): the characters near the player the world gestures test the finger's ray against, one line
+// each, nearest first: "<x> <y> <z> feet <u> <v>" (u, v: their position on the picture as fractions, through the captured render view;
+// -1 -1 behind the eye).
+void creatures_lines(char* out, size_t size);
+#endif
 
 }  // namespace nxrt::games::pkp

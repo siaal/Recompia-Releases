@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="overlay_menu_title">Touch controls</string>
+    <string name="overlay_menu_touch_mode">Touch screen: %1$s</string>
     <string name="overlay_menu_hide">Hide touch controls</string>
     <string name="overlay_menu_show">Show touch controls</string>
     <string name="overlay_menu_edit">Edit layout</string>

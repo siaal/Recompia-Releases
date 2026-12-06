@@ -20,7 +20,7 @@
 
 namespace nxrt::games::pkp::menu_detail {
 
-constexpr size_t kPaneLayout = 216;
+using layout::kPaneLayout;
 uint32_t g_drawn_frames = kDrawnFrames;      // what "lately" means for every scan, in play-mode frames (main thread; frame_tick sets it)
 constexpr size_t kDrawnSlots = 4096;
 std::atomic<uint64_t> g_drawn_key[kDrawnSlots];
@@ -153,17 +153,7 @@ int hook_pane_draw(::Ctx* c, uint64_t, void* user) {
     if (!pane) return 0;
     const uint64_t lay = *reinterpret_cast<const uint64_t*>(pane + kPaneLayout);    // the draw itself reads it next
     g_draw_calls.fetch_add(1, std::memory_order_relaxed);
-    if (!(*reinterpret_cast<const uint32_t*>(pane + kPaneFlags) & 0x4000)) {
-        // the draw goes on only for panes it shows (0x100, no hidden ancestor, alpha); record those
-        const uint32_t fl = *reinterpret_cast<const uint32_t*>(pane + kPaneFlags);
-        bool shown = (fl & 0x100) && *reinterpret_cast<const uint8_t*>(pane + kPaneAlpha) != 0;
-        uint64_t q = pane;   // depth-capped like mark_with_ancestors and pane_shown
-        for (int depth = 0; shown && q && depth < 64; ++depth, q = *reinterpret_cast<const uint64_t*>(q + kPaneParent))
-            if (*reinterpret_cast<const uint32_t*>(q + kPaneFlags) & 0x40) shown = false;
-        if (shown) mark_with_ancestors(pane, frame);
-    } else {
-        mark_with_ancestors(pane, frame);
-    }
+    if (menu_picture::pane_drawn_shown(pane)) mark_with_ancestors(pane, frame);
     if (!lay || (lay == last_pane_lay && frame == last_frame)) return 0;
     last_pane_lay = lay;
     last_frame = frame;
@@ -185,3 +175,20 @@ bool pane_shown(uint64_t pane, uint32_t flags) {
 }
 
 }  // namespace nxrt::games::pkp::menu_detail
+
+namespace nxrt::games::pkp::menu_picture {
+
+// The draw goes on only for panes it shows (forced 0x4000, or 0x100 with alpha and no hidden ancestor). Plain reads: it runs on the
+// drawing thread on a pane the draw is given.
+bool pane_drawn_shown(uint64_t pane) {
+    using namespace menu_detail;
+    const uint32_t fl = *reinterpret_cast<const uint32_t*>(pane + kPaneFlags);
+    if (fl & 0x4000) return true;
+    if (!(fl & 0x100) || *reinterpret_cast<const uint8_t*>(pane + kPaneAlpha) == 0) return false;
+    uint64_t q = pane;   // depth-capped like mark_with_ancestors and pane_shown
+    for (int depth = 0; q && depth < 64; ++depth, q = *reinterpret_cast<const uint64_t*>(q + kPaneParent))
+        if (*reinterpret_cast<const uint32_t*>(q + kPaneFlags) & 0x40) return false;
+    return true;
+}
+
+}  // namespace nxrt::games::pkp::menu_picture
