@@ -22,6 +22,10 @@ gameplay changes. It exists so that its releases can be trusted without trusting
   off: `SUPPORTED` is false in `launcher/src-tauri/src/crest.rs` and it has no entry in `launcher/src/games.js`. Its code stays,
   so upstream's changes to it still merge cleanly. The guards stop a sync that brings it back, or any new game that downloads
   from upstream's releases.
+- **No background Modtopia download.** Upstream's launcher fetches the latest `Dittobyte/modtopia` release on every start and
+  loads its library into the launcher and the game. Those releases are neither immutable nor attested, so the fork registers no
+  component (`ALL` is empty in `launcher/src-tauri/src/components.rs`) and never activates a copy an earlier launcher downloaded
+  (`sync_to_game_dir` in `modtopia_component.rs`). Mods use the Modtopia core built into each release from the vendored source.
 - **Source archives on each release.** The GPL and LGPL source archives are attached to every version release. Upstream keeps
   them on one shared `sources` release, which an immutable release would refuse to add to.
 - **An Android app signed with the fork's key.** The APK is signed with this repository's own key (the `ANDROID_*` secrets; a

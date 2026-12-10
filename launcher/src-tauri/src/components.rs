@@ -31,7 +31,9 @@ pub struct ComponentSpec {
 }
 
 /// Registered components that auto-update in the background on every launch.
-pub const ALL: &[&ComponentSpec] = &[&crate::modtopia_component::SPEC];
+/// Empty in the release fork (FORK.md): Modtopia's releases are neither immutable nor attested, so the launcher keeps the core it was
+/// built with and never loads a downloaded library.
+pub const ALL: &[&ComponentSpec] = &[];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct InstalledRecord {
@@ -94,6 +96,7 @@ pub fn pick_asset(release: &GhRelease, suffixes: &[&str], product: &str) -> Opti
                 size: a.size,
                 download_url: a.browser_download_url.clone(),
                 sha256,
+                immutable: release.immutable,
             })
         }) {
             return Some(found);

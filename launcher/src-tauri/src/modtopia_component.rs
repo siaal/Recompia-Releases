@@ -170,6 +170,11 @@ pub fn activate_in_game_dir(version_dir: &Path, game_dir: &Path, tag: &str) -> R
 
 /// Syncs any active downloaded Modtopia component into `game_dir`; returns `true` when newer-or-equal managed files are active.
 pub fn sync_to_game_dir(game_dir: &Path) -> bool {
+    // off unless registered (the release fork registers none): a copy an earlier launcher downloaded is never activated
+    if !crate::components::ALL.iter().any(|s| s.id == SPEC.id) {
+        eprintln!("modtopia_component.sync_to_game_dir.off");
+        return false;
+    }
     let Some(root) = crate::components::component_root(&SPEC) else { return false };
     let Some((version_dir, rec)) = crate::components::active_version_dir(&root) else { return false };
     match activate_in_game_dir(&version_dir, game_dir, &rec.tag) {
