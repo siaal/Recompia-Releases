@@ -23,10 +23,22 @@ const PLATFORM_ASSET_SUFFIX: &str = if cfg!(windows) {
     "-linux-x64.tar.gz"
 };
 
+/// The one place the Modtopia release mirror is named (a macro so the release URL can be built from it at compile time).
+macro_rules! modtopia_repo {
+    () => {
+        "siaal/Modtopia-Releases"
+    };
+}
+
+/// The release fork installs Modtopia only from this mirror, which builds upstream's releases from source: each release must be
+/// immutable and attested by the mirror's own `.github/workflows/release.yml` (components.rs `verify_origin`).
+pub const REPO: &str = modtopia_repo!();
+
 pub static SPEC: ComponentSpec = ComponentSpec {
     id: "modtopia",
     name: "Modtopia",
-    latest_release_url: "https://api.github.com/repos/Dittobyte/modtopia/releases/latest",
+    repo: REPO,
+    latest_release_url: concat!("https://api.github.com/repos/", modtopia_repo!(), "/releases/latest"),
     asset_suffixes: &[PLATFORM_ASSET_SUFFIX, "-data.zip"],
     on_installed,
 };
@@ -170,11 +182,6 @@ pub fn activate_in_game_dir(version_dir: &Path, game_dir: &Path, tag: &str) -> R
 
 /// Syncs any active downloaded Modtopia component into `game_dir`; returns `true` when newer-or-equal managed files are active.
 pub fn sync_to_game_dir(game_dir: &Path) -> bool {
-    // off unless registered (the release fork registers none): a copy an earlier launcher downloaded is never activated
-    if !crate::components::ALL.iter().any(|s| s.id == SPEC.id) {
-        eprintln!("modtopia_component.sync_to_game_dir.off");
-        return false;
-    }
     let Some(root) = crate::components::component_root(&SPEC) else { return false };
     let Some((version_dir, rec)) = crate::components::active_version_dir(&root) else { return false };
     match activate_in_game_dir(&version_dir, game_dir, &rec.tag) {

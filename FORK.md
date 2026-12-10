@@ -22,10 +22,13 @@ gameplay changes. It exists so that its releases can be trusted without trusting
   off: `SUPPORTED` is false in `launcher/src-tauri/src/crest.rs` and it has no entry in `launcher/src/games.js`. Its code stays,
   so upstream's changes to it still merge cleanly. The guards stop a sync that brings it back, or any new game that downloads
   from upstream's releases.
-- **No background Modtopia download.** Upstream's launcher fetches the latest `Dittobyte/modtopia` release on every start and
-  loads its library into the launcher and the game. Those releases are neither immutable nor attested, so the fork registers no
-  component (`ALL` is empty in `launcher/src-tauri/src/components.rs`) and never activates a copy an earlier launcher downloaded
-  (`sync_to_game_dir` in `modtopia_component.rs`). Mods use the Modtopia core built into each release from the vendored source.
+- **Modtopia updates from the fork's own mirror.** The launcher fetches the latest Modtopia release on every start and loads its
+  library into the launcher and the game. Upstream's `Dittobyte/modtopia` releases are neither immutable nor attested, so the
+  fork's launcher downloads from `Modtopia-Releases` instead (`modtopia_repo!` in `launcher/src-tauri/src/modtopia_component.rs`):
+  a mirror that builds upstream's releases from source and attests them (its `MIRROR.md`). A release is downloaded only when it is
+  immutable and its attestation verifies (`verify_origin` in `launcher/src-tauri/src/components.rs`), and a copy that was not
+  verified against the mirror (one upstream's launcher downloaded into the same folder) is never activated. Until the mirror has
+  a release, mods use the Modtopia core built into each Recompia release.
 - **Source archives on each release.** The GPL and LGPL source archives are attached to every version release. Upstream keeps
   them on one shared `sources` release, which an immutable release would refuse to add to.
 - **An Android app signed with the fork's key.** The APK is signed with this repository's own key (the `ANDROID_*` secrets; a
@@ -71,4 +74,5 @@ Only stable releases are mirrored; upstream's Testing prereleases are not.
 4. The Android signing key, as four secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64), `ANDROID_KEYSTORE_PASSWORD`,
    `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Keep a copy of the keystore offline: without it no update can ever reach an
    installed app again.
-5. A git remote for upstream in your clone: `git remote add upstream https://github.com/Dittobyte/Recompia`.
+5. The Modtopia mirror, `Modtopia-Releases` under the same owner, set up as its `MIRROR.md` says.
+6. A git remote for upstream in your clone: `git remote add upstream https://github.com/Dittobyte/Recompia`.

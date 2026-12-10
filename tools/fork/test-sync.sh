@@ -52,6 +52,11 @@ fresh() {
     apk_rel=$t/w/game-build/android/app/src/main/java/org/recompia/pkp/update/Releases.kt
     sed -i.bak -E "s#^( *const val REPO = )\"[^\"]+\"#\\1\"$fork\"#" "$apk_rel"
     rm "$apk_rel.bak"
+    modc=$t/w/launcher/src-tauri/src/modtopia_component.rs
+    if [ -f "$modc" ]; then
+        sed -i.bak -E "s#\"[^\"/]+/Modtopia-Releases\"#\"${fork%%/*}/Modtopia-Releases\"#" "$modc"
+        rm "$modc.bak"
+    fi
     git -C "$t/w" commit -q -am "fork: test owner"
     git -C "$t/w" push -q -f origin main
     git -C "$t/w" push -q -f origin main:refs/tags/v0.15.3
