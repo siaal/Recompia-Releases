@@ -24,6 +24,12 @@
 
 // ---- TABLE rows ----
 PKP_ROLE_ROW(0x7596cc, IsVisitor, 0x37000300u, "effects", "this gimmick plays its type effect when it changes state (fx 0x25 / 0x27 / 0x3e)")
+// #1220: a visitor's room entry 0x7b25a0 / exit 0x7b3ca0 send AccessRoom_Request to the host and the room sequence 0x95a608 /
+// 0x95b258 waits (no deadline) for the answer (+0x64, -1 until 0x95d120). A member takes the offline / host path; IsHost stays 0,
+// so the host-only event 0x13 is not raised. Everything written is the member's own memory (room table R+0x4910).
+PKP_ROLE_ROW(0x7b2694, IsVisitor, 0x36000500u, "room", "entering a house / the Center: the room is entered locally (own room table, full entry record), no AccessRoom request to the host and no wait for its answer")
+// 0x7b3ca0: the room exit, the same split (the entry's counter +1 is matched by this -1).
+PKP_ROLE_ROW(0x7b3db0, IsVisitor, 0x360004c0u, "room", "leaving a house / the Center: the room is left locally (own room table), no AccessRoom request to the host")
 PKP_ROLE_ROW(0x7fca2c, IsVisitor, 0x370005a0u, "effects", "the cell effect after a use of this gimmick plays")
 PKP_ROLE_ROW(0x7fd1ac, IsVisitor, 0x370005a0u, "effects", "this gimmick cell effect plays")
 PKP_ROLE_ROW(0x7fd6b0, IsVisitor, 0x36000060u, "effects", "this gimmick cell effect plays")
@@ -38,12 +44,38 @@ PKP_ROLE_ROW(0x81dce8, IsVisitor, 0x36000320u, "effects", "this gimmick cell eff
 PKP_ROLE_ROW(0x81de30, IsVisitor, 0x36000320u, "effects", "this gimmick cell effect plays")
 PKP_ROLE_ROW(0x81f270, IsVisitor, 0x36000120u, "effects", "this gimmick effect plays (fx 0x19), first lookup path")
 PKP_ROLE_ROW(0x81f290, IsVisitor, 0x37000100u, "effects", "the same, second lookup path")
+// 0x95a608 state 1. State 2 (and its test 0x95a740) is entered only from here, so it is never reached.
+PKP_ROLE_ROW(0x95a718, IsVisitor, 0x36000220u, "room", "the room entry goes on to its next step at once (state 3), not to the visitor's wait for the host's answer (state 2)")
+// 0x95a608 state 6: with no request +0x64 stays -1, so the visitor arm would skip what a granted visitor runs.
+PKP_ROLE_ROW(0x95aa40, IsVisitor, 0x52000008u, "room", "the entry's arrival action plays as for a granted visitor")
+// 0x95a608 state 7, the same reason.
+PKP_ROLE_ROW(0x95b030, IsVisitor, 0x36000080u, "room", "the entry's arrival steps 0x109d44 / 0xfe20c run, as for a granted visitor")
+// 0x95b258 state 0xb. State 0xc (and its test 0x95b434) is entered only from here, so it is never reached.
+PKP_ROLE_ROW(0x95b420, IsVisitor, 0x36000180u, "room", "leaving a room goes on at once (state 0xd), not to the visitor's wait for the host's answer (state 0xc)")
 PKP_ROLE_ROW(0xab5ad8, IsVisitor, 0x36000200u, "crafting", "with ability 77 off, recipes 0x9a, 0x9c, 0x133 and 0x2a5 can be crafted, not 'cannot craft'")
+// #1215: the dex list builders 0xab8c60 (habitats) and 0xab93a0 (creatures) take a visitor-only path that classifies
+// entries by the characters gathered from the current world (0xaba5c0, 0xabac00); the host's path reads the dex itself.
+PKP_ROLE_ROW(0xab90ac, IsVisitor, 0x360002a0u, "dex", "the habitat list's entries keep the host's state, not the visitor-only 'a required creature is missing' state")
+// 0xab93a0: the visitor's three character lists (0xaba5c0 kinds 1..3) stay empty, as on the host.
+PKP_ROLE_ROW(0xab959c, IsVisitor, 0x36000240u, "dex", "the creature list is not narrowed to the characters gathered from the current world")
+// 0xab93a0: the per-creature state search at 0xab98c8 is skipped, as on the host.
+PKP_ROLE_ROW(0xab98a8, IsVisitor, 0x36000300u, "dex", "each creature's list state comes from the host's path, not the visitor-built lists (town residents no longer grey)")
 PKP_ROLE_ROW(0xfa9e00, IsVisitor, 0x360000e0u, "requests app", "the tabs of every opened area, not only the current one (type-3 stage, not Cloud Island)")
 PKP_ROLE_ROW(0xfaa3d0, IsVisitor, 0xf9000bf3u, "requests app", "the list includes the normal missions and the unique / general requests (first of three inlined copies)")
 PKP_ROLE_ROW(0xfaa3e4, IsVisitor, 0xf9000bf3u, "requests app", "the same, second copy")
 PKP_ROLE_ROW(0xfaa3f8, IsVisitor, 0xf9000bf3u, "requests app", "the same, third copy")
 PKP_ROLE_ROW(0xfab940, IsVisitor, 0x360000e0u, "requests app", "the 'new' badge also scans the normal missions and unique requests")
+// #1201: the map / Return Home page (UI class 0xba) picks, online and not host, 0xabe980 (0 for every stage but the current one)
+// where the host / offline read 0xabe940 (R+0x6d7775 + stage * 0x34 bit 2, the group record's home areas). IsHost's only
+// reader in 0xfbbb6c, 0xfc6c38 and 0xfc74e0 is that pick. A pick becomes the group's vote and move (pkp_coop_travel.cpp).
+PKP_ROLE_ROW(0xfbbb94, IsHost, 0x360000c0u, "home", "the map / Return Home page reads the group's per-area home bit (0xabe940), not the live check that is true for the current area alone (0xabe980)")
+// 0xfc6c38: the row-selectable test, the same pick.
+PKP_ROLE_ROW(0xfc6cc8, IsHost, 0x36000120u, "home", "a Return Home row of another area with a home is selectable, as on the host")
+// 0xfc74e0: the list builder; its visitor arm seeds the list with the current stage only (0xfc755c), the host's with 1..4 and
+// 0xc (0xfc7b98); 0x168e4 next is the split-screen P2 test.
+PKP_ROLE_ROW(0xfc754c, IsVisitor, 0x37000080u, "home", "the Return Home list starts from the main areas (1, 2, 3, 4, 0xc), not from the current area alone")
+// 0xfc74e0: the filter loop's pick (0xabe980 / 0xabe940) for each seeded stage.
+PKP_ROLE_ROW(0xfc75cc, IsHost, 0x3607ff20u, "home", "each listed area is kept by its home bit, as on the host")
 
 // ---- session-bit rows, after the story-record mirror (pkp_coop_records.cpp, the same build) ----
 // The host's path reads the member's own copy of the story records (stage data R+0x972ba0, the town flags R+0x4a27cc), which the
@@ -199,6 +231,10 @@ PKP_ROLE_BIT(0x136420, 8, 2, 0x37100388u, "contents notice", "this player's own 
 #ifdef PKP_ROLE_READY
 // PKP_ROLE_READY(site, what): the row at site answers as the host only once the member's copy of what the host's answer reads exists
 // (pkp_coop_role.cpp ready()): until then the game's own answer stands. A row not listed is always ready. what is a `Ready` enumerator.
+PKP_ROLE_READY(0xfbbb94, HomeAreas)
+PKP_ROLE_READY(0xfc6cc8, HomeAreas)
+PKP_ROLE_READY(0xfc754c, HomeAreas)
+PKP_ROLE_READY(0xfc75cc, HomeAreas)
 PKP_ROLE_READY(0x16b70, EffectCommands)
 PKP_ROLE_READY(0x16c44, TownFlags)
 PKP_ROLE_READY(0x31c84, EffectCommands)

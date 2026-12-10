@@ -209,11 +209,14 @@ int on_action(::Ctx* c, uint64_t site) {
     const bool in_record = actor::running(&r);
     uint64_t key = 0;
     bool granted = false;
-    if (!claims::member_running(actor::running_record(), &key, &granted)) {
+    const uint64_t running = actor::running_record();
+    if (!claims::member_running(running, &key, &granted)) {
+        // #1191: a member's walk order that never reached the authority; this says which claim state the run was in.
         if (in_record)
             NXLOG_I(kTag, "Co-op orders: action 0x%x (%s) of character %u [%s] runs here: its record %u/%u is not one of this member's "
-                    "claims (a per-player record, which the authority runs too, or one let go with no co-op channel)", a->id, a->what,
-                    w[1], words_text(w, n).c_str(), r.content, r.id);
+                    "running claims (a per-player record, which the authority runs too, or one let go with no co-op channel; %s), so "
+                    "no intent goes to the authority", a->id, a->what, w[1], words_text(w, n).c_str(), r.content, r.id,
+                    claims::member_ask_text(running).c_str());
         else
             NXLOG_I(kTag, "Co-op orders: action 0x%x (%s) of character %u [%s] runs here: outside a content record (none named this "
                     "frame)", a->id, a->what, w[1], words_text(w, n).c_str());

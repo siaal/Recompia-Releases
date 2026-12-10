@@ -11,6 +11,7 @@ mod cloud_passkey;
 mod cloud_signin;
 mod cli;
 mod cli_progress;
+mod components;
 mod config;
 mod coop;
 mod coop_cmds;
@@ -37,6 +38,9 @@ mod local_files;
 mod gamebuild;
 mod gh_product;
 mod gh_product_job;
+mod griddb;
+mod griddb_api;
+mod griddb_cmds;
 mod guard;
 mod harness;
 mod home_count;
@@ -45,10 +49,12 @@ mod ini;
 mod lan;
 mod logbundle;
 mod logbundle_cmds;
+mod logbundle_flight;
 mod machine_id;
 mod managed;
 #[cfg(test)]
 mod migration_tests;
+mod modtopia_component;
 mod modtopia_ffi;
 mod mods;
 mod mods_carried;
@@ -71,6 +77,7 @@ mod play;
 mod play_run;
 mod play_time;
 mod player_settings;
+mod player_session;
 mod presence;
 mod proc_tree;
 mod preflight;
@@ -162,6 +169,7 @@ fn main() {
         .register_uri_scheme_protocol(saveedit_data::PROTOCOL, |ctx, request| saveedit_data::respond(&game_dir(ctx.app_handle()), &request))
         // the themes (themes.rs): their pictures, read only, from the player's themes folder or the community packs' folder
         .register_uri_scheme_protocol(themes::PROTOCOL, |_, request| themes::respond(&request))
+        .register_uri_scheme_protocol(griddb::PROTOCOL, |_, request| griddb::respond(&request))
         .setup(|app| {
             themes::init_default();
             if let Some(window) = app.get_webview_window("main") {
@@ -192,6 +200,10 @@ fn main() {
             std::thread::spawn(move || coop_cmds::start_own_relays(&handle));
             // controllers read natively, for a webview without the Gamepad API (pad.rs)
             pad::start(app.handle().clone());
+            // Modular background components (currently Modtopia shared core & mappings): activate cached copy, then check `latest`.
+            let initial_game = game_dir(app.handle());
+            components::init_all(&initial_game);
+            components::update_all_async(app.package_info().version.to_string(), initial_game);
             #[cfg(debug_assertions)]
             testhook::drive_page(app);
             Ok(())
@@ -279,6 +291,11 @@ fn main() {
             saveedit_cmds::save_edit_prepare,
             branding_cmds::apply_branding,
             themes_cmds::list_themes,
+            griddb_cmds::griddb_hero,
+            griddb_cmds::griddb_thumb,
+            griddb_cmds::griddb_heroes,
+            griddb_cmds::griddb_has_key,
+            griddb_cmds::griddb_set_key,
             themes_cmds::add_theme,
             themes_cmds::remove_theme_pack,
             themes_cmds::set_theme,

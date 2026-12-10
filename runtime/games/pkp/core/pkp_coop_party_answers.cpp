@@ -33,6 +33,7 @@
 #include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
+#include "core/pkp_layout.h"
 #include "core/pkp_site_check.h"
 
 #include <algorithm>
@@ -222,6 +223,17 @@ enum : uint8_t { kUnchecked = 0, kGood = 1, kBad = 2 };
 
 constexpr size_t kUnknownMost = 32;     // unknown callers a session lists at most
 constexpr size_t kTriggersMost = 256;   // trigger lines a session writes at most (the 0xbb8 row alone covers about 100 boxes)
+constexpr size_t kAnswersMost = 64;     // follower and near answers a session tracks (row and argument), for the answer lines
+constexpr uint32_t kAnswerLinesMost = 64;   // answer lines one key writes at most a session (an answer that flips every frame)
+
+// The last answer logged for one key (trigger_key of the row and its argument): a line is written when it changes. Conditions are
+// evaluated every frame, so an unchanged answer is only counted.
+struct Answer {
+    uint64_t key = 0;
+    uint64_t value = 0;
+    uint32_t lines = 0;     // lines written for this key
+    uint32_t repeats = 0;   // evaluations since the last line (same answer, or past kAnswerLinesMost)
+};
 
 struct State {
     std::atomic<uint8_t> checked[kRowCount + 1] = {};   // off rows: kUnchecked / kGood / kBad, once per run
@@ -236,6 +248,9 @@ struct State {
     std::mutex unknown_lock;                            // guards the two below
     uint64_t unknown[kUnknownMost] = {};                // this session's callers in no table, by return address
     size_t unknown_count = 0;
+    std::mutex answers_lock;                            // guards the two below
+    Answer answers[kAnswersMost] = {};                  // this session's follower and near answers, last one logged per key
+    size_t answer_count = 0;
 };
 State& st() {
     static State s;
@@ -353,6 +368,68 @@ void clear_unknown() {
     s.unknown_count = 0;
 }
 
+// An answer line is due for `key` (trigger_key): `value` differs from the last one logged, or it is the key's first. *repeats: the
+// evaluations counted since the last line. A key past kAnswerLinesMost, or a key that finds the table full, only counts.
+bool answer_due(uint64_t key, uint64_t value, uint32_t* repeats) {
+    State& s = st();
+    std::lock_guard<std::mutex> lock(s.answers_lock);
+    Answer* a = std::find_if(s.answers, s.answers + s.answer_count, [&](const Answer& x) { return x.key == key; });
+    if (a == s.answers + s.answer_count) {
+        if (s.answer_count == kAnswersMost) return false;
+        *a = Answer{key, value, 0, 0};
+        ++s.answer_count;
+    } else if (a->value == value || a->lines >= kAnswerLinesMost) {
+        ++a->repeats;
+        return false;
+    }
+    *repeats = a->repeats;
+    a->value = value;
+    a->repeats = 0;
+    ++a->lines;
+    return true;
+}
+
+void clear_answers() {
+    State& s = st();
+    std::lock_guard<std::mutex> lock(s.answers_lock);
+    s.answer_count = 0;
+}
+
+// "own list" / "slot n's invited list" / "the escort record of slot n": where a follower answer came from.
+void follower_where(const FollowerHit& h, char* out, size_t n) {
+    if (h.list == FollowerHit::kEscort) std::snprintf(out, n, "the escort record of slot %u", h.slot);
+    else if (h.list == layout::kPartyOwnList) std::snprintf(out, n, "this player's own list");
+    else std::snprintf(out, n, "slot %u's invited list", h.list);
+}
+
+// One answer line of a follower fact (0x87a / 0x87c), when its answer for this argument changed: the result, which follower answered
+// (actor and data id, the list, this player's or a teammate's), and on a false answer every follower this process knows.
+void follower_line(::Ctx* c, const Row& r, uint32_t arg, bool yes, bool own, const FollowerHit& h) {
+    const uint64_t value = yes ? 1ull << 40 | static_cast<uint64_t>(own) << 32 | static_cast<uint64_t>(h.list) << 16 | h.actor : 0;
+    uint32_t repeats = 0;
+    if (!answer_due(trigger_key(r, arg), value, &repeats)) return;
+    const char* role = link::is_authority() ? "authority" : "member";
+    if (yes) {
+        char where[48];
+        follower_where(h, where, sizeof where);
+        NXLOG_I(kTag, "Co-op party: %s at main+0x%llx (%s), argument %u: true, follower actor 0x%04x data id %u (town creature %d) in %s, "
+                "%s (%u evaluations since the last line)", r.tag, static_cast<unsigned long long>(r.site), role, arg, h.actor, h.data,
+                h.resident ? 1 : 0, where, own ? "this player's" : "a teammate's", repeats);
+        return;
+    }
+    FollowerHit seen[kInvitedMost + 5];
+    const size_t n = followers_seen(c, seen, std::size(seen));
+    char list[320];
+    size_t at = 0;
+    list[0] = 0;
+    for (size_t i = 0; i < n && at < sizeof list; ++i)
+        at += static_cast<size_t>(std::snprintf(list + at, sizeof list - at, "%s0x%04x/data %u/town %d/list %u", i ? ", " : "",
+                                                seen[i].actor, seen[i].data, seen[i].resident ? 1 : 0, seen[i].list));
+    NXLOG_I(kTag, "Co-op party: %s at main+0x%llx (%s), argument %u: false, no player's follower matches; %zu followers known here "
+            "(actor/data id/town creature/list, list %u = this player's own): [%s] (%u evaluations since the last line)", r.tag,
+            static_cast<unsigned long long>(r.site), role, arg, n, static_cast<unsigned>(layout::kPartyOwnList), list, repeats);
+}
+
 bool check(const Row& r) {
     uint32_t before = 0;
     const uint64_t at = r.cat_pre ? r.site : r.site - 4;   // a category row's first hook sits on the `bl`, the others after it
@@ -415,8 +492,10 @@ int on_fact(::Ctx* c, uint64_t site) {
     if (!guest::ok(cond + kCondArg, 4)) return 0;
     const uint32_t arg = guest::rd<uint32_t>(cond + kCondArg);
     bool own = false;
-    const bool yes = r->fact == Fact::Follows ? follows(c, arg, &own) : follower_ability(c, arg, &own);
+    FollowerHit hit;
+    const bool yes = r->fact == Fact::Follows ? follows(c, arg, &own, &hit) : follower_ability(c, arg, &own, &hit);
     guest::wr<uint32_t>(out, yes ? 1u : 0u);
+    follower_line(c, *r, arg, yes, own, hit);
     if (yes && !own && first_log(*r))
         NXLOG_I(kTag, "Co-op party: %s at main+0x%llx answers for the party (argument %u: true of a teammate, not of this player)",
                 r->tag, static_cast<unsigned long long>(r->site), arg);
@@ -440,7 +519,13 @@ int on_near(::Ctx* c, uint64_t site) {
     bool own = false;
     const bool yes = near_creature(c, data, radius, &own);
     c->x[0] = yes ? 1 : 0;
-    if (!yes || own) return 1;   // the function's whole job is done; nothing to log
+    uint32_t repeats = 0;
+    if (answer_due(trigger_key(*r, static_cast<uint64_t>(from) << 16 | data), yes ? 1u + own : 0u, &repeats))
+        NXLOG_I(kTag, "Co-op party: %s at main+0x%llx (authority), creature %u within %.0f asked from main+0x%llx: %s (%u evaluations "
+                "since the last line)", r->tag, static_cast<unsigned long long>(r->site), data, static_cast<double>(radius),
+                static_cast<unsigned long long>(from), !yes ? "false, no player is near" : own ? "true, this player is near" : "true, a teammate is near",
+                repeats);
+    if (!yes || own) return 1;   // the function's whole job is done
     char what[80];
     std::snprintf(what, sizeof what, "creature %u within %.0f (asked from main+0x%llx)", data, static_cast<double>(radius),
                   static_cast<unsigned long long>(from));
@@ -584,6 +669,7 @@ void tick() {
         for (auto& l : s.logged) l.store(false, std::memory_order_relaxed);
         clear_triggers();
         clear_unknown();
+        clear_answers();
     }
     s.was_open = open;
 }
@@ -594,6 +680,7 @@ void reset() {
     for (auto& l : s.logged) l.store(false, std::memory_order_relaxed);
     clear_triggers();
     clear_unknown();
+    clear_answers();
     s.callers_checked.store(false, std::memory_order_relaxed);
     s.was_open = false;
 }

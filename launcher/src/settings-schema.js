@@ -28,7 +28,8 @@
 import { num, t } from './i18n.js';
 import { playTimeLine } from './play-time-model.js';
 import { previewItem } from './prompt-pack-model.js';
-import { LOOKS, gameIds, gameOf, shownIn, themed } from './games.js';
+import { LOOKS, lookCredit, gameIds, gameOf, shownIn, themed } from './games.js';
+import { chosenArt } from './look-art.js';
 import controlsSchema from '../../runtime/docs/controls_schema.json' with { type: 'json' };
 import gameIniSchema from '../../runtime/docs/pkp_ini_schema.json' with { type: 'json' };
 
@@ -414,7 +415,7 @@ const THEMED = gameIds(themed);
 
 /** One credit row per fixed look whose art is not ours (games.js LOOKS), in the games that show it (none yet: no row). */
 const lookCredits = () => Object.entries(LOOKS).map(([look, l]) => ({
-  id: `${look}_art_credit`, games: gameIds((g) => g.look === look), label: l.name, type: 'info', value: l.credit,
+  id: `${look}_art_credit`, games: gameIds((g) => g.look === look), label: l.name, type: 'info', value: () => lookCredit(chosenArt(look)),
 }));
 
 export const SECTIONS = [
@@ -887,6 +888,26 @@ export const SECTIONS = [
           },
           { id: 'theme_folder', label: t('Themes folder'), type: 'info', actions: [{ act: 'theme-open-folder', label: t('Open folder'), icon: 'folder-open' }] },
           { id: 'meadow-credit', label: 'Meadow', type: 'info', value: t('Original artwork made for the project') },
+        ],
+      },
+      {
+        // the background of a game with a look of its own: a SteamGridDB hero (look-art.js, pages/settings/look-art.js). Everyone gets
+        // the ones games.js links; the player's own SteamGridDB API key (griddb_api.rs) lists the rest of the game's
+        title: t('Background'), games: gameIds((g) => !!g.look),
+        rows: [
+          {
+            id: 'griddb_note', type: 'note',
+            note: () => ({ text: t('Backgrounds come from SteamGridDB, made by its community, and are downloaded to this PC when you pick one. For more choices, add your own free SteamGridDB API key (SteamGridDB > Preferences > API).') }),
+          },
+          { id: 'look_art', label: t('Background'), type: 'lookart' },
+          {
+            id: 'griddb_key', label: t('SteamGridDB API key'), type: 'info', value: (env) => (env.lookArt.hasKey ? t('Added') : t('Not added')),
+            actions: (env) => [
+              { act: 'griddb-key', label: env.lookArt.hasKey ? t('Change') : t('Add'), icon: 'key' },
+              ...(env.lookArt.hasKey ? [{ act: 'griddb-key-remove', label: t('Remove'), icon: 'trash-2' }] : []),
+              open('https://www.steamgriddb.com/profile/preferences/api', t('Get a key')),
+            ],
+          },
         ],
       },
     ],

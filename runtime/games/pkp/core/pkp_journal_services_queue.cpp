@@ -23,7 +23,15 @@ constexpr uint16_t kMaxType = 0x22;                                             
 constexpr uint32_t kStrictTypes = 0xa0000c00;                                   // pipelined records of these types (10, 11, 29, 31) are strict too
 constexpr uint16_t kTalkEndPlain = 10, kTalkEndItems = 11;                      // talk-end record types; 10 is never strict
 constexpr uint16_t kStrictAnswers = 0x23;                                       // q[4] must reach this before a strict record goes
-constexpr uint64_t kEntrySize = 0x50, kEntryFlags = 8, kEntryActor = 0xe, kEntryItem = 0x18, kEntryCount = 0x1a;   // talk-end entry
+// A talk-end entry, as the talk-end walk 0x480b60 fills it from the creature's component (comp; main 2.0.1a 0x481438..0x4816d4):
+// +0x8 u32 flags, +0xe u16 actor id, +0x18 / +0x1a u16 from comp +0x1a4 / +0x1a8 (not the gift; their meaning is not read), and the
+// gift a talk's give callback 0x49101c writes on a visitor (its visitor arm 0x491204..0x49149c): u16 item at +0x1c (comp +0x1e6), u8
+// count at +0x49 (comp +0x1e8), flag bits 14..16 from comp +0x248 bits 16..18 (the give's runner +0x1530 / +0x1534 / +0x1538 set).
+// The host's apply 0x2197a0 runs the gift (the eat step 0x333be0, then 0x46e308) for an item 1..0x11f7 unless flag bit 15 is set
+// (0x21c3e8..0x21c400).
+constexpr uint64_t kEntrySize = 0x50, kEntryFlags = 8, kEntryActor = 0xe, kEntryW18 = 0x18, kEntryW1a = 0x1a;
+constexpr uint64_t kEntryGift = 0x1c, kEntryGiftCount = 0x49;
+constexpr uint32_t kEntryGiftBits = 0x7u << 14, kEntryGiftSkip = 1u << 15;
 constexpr uint32_t kEntryMax = 4;
 constexpr uint64_t kPlayerChara = layout::kManagerPlayer;   // PM + 0x30: the local player; 0x2159c0 / 0x214974 return without one
 
@@ -131,7 +139,14 @@ void on_record_send(::Ctx* c) {
         const uint16_t actor = rd16(e + kEntryActor);
         if (actor & 0x800 || (actor >> 12) - 1u >= 4) continue;   // the game's own test for a used entry
         if (!list.empty()) list += ", ";
-        list += journal::fmt("#%u{actor=0x%04x flags=0x%08x item=%u count=%u}", i, actor, guest::rd<uint32_t>(e + kEntryFlags), rd16(e + kEntryItem), rd16(e + kEntryCount));
+        const uint32_t flags = guest::rd<uint32_t>(e + kEntryFlags);
+        const uint16_t gift = rd16(e + kEntryGift);
+        list += journal::fmt("#%u{actor=0x%04x flags=0x%08x w18=%u w1a=%u", i, actor, flags, rd16(e + kEntryW18), rd16(e + kEntryW1a));
+        if (gift) {
+            list += journal::fmt(" gift=%u x%u gift-bits=%u (%s)", gift, guest::rd<uint8_t>(e + kEntryGiftCount), (flags & kEntryGiftBits) >> 14,
+                                 flags & kEntryGiftSkip ? "the host's apply skips its eat and report" : "the host's apply runs its eat and report");
+        }
+        list += "}";
     }
     journal::Rec r(journal::Area::Service, "talk-end-send");
     r.in("type=%u entries=[%s] q=%s sess=%s from=%s", type, list.c_str(), queue_text(q).c_str(), session_text(sess).c_str(), lr_text(c).c_str());

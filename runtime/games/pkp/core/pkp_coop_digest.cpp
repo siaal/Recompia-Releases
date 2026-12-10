@@ -38,6 +38,7 @@
 // since the last save would be lost. Each process keeps the union and host domains' entries as last seen here (each look, and once more
 // at its trip filing 0xbcde0), and at its stage play start 0xb4240 queues what the load lost back into the domain's part.
 // Every look writes a line (j.sync digest) when a domain's own hash changed, on every process, so logs can also be compared by hand.
+#include "core/pkp_coop_flight.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_lease.h"
 #include "core/pkp_coop_schema.h"
@@ -246,12 +247,32 @@ std::string node_name(int node) {
     return journal::fmt("node %d", node);
 }
 
-// One repair through the domain's part, with its line.
-size_t repair(const Domain& d, const Entries& theirs, int origin, const char* at) {
+uint32_t value_of(const Entries& e, uint32_t id) {
+    for (const Entry& x : e)
+        if (x.id == id) return x.value;
+    return 0;
+}
+
+// The repair accounting of one entry (flight::repair: the "Co-op repair:" line, the flight record, the minute's count).
+void account(const Domain& d, const char* how, uint32_t id, uint32_t host, uint32_t here, uint8_t mode) {
+    flight::repair(d.id, journal::fmt("%s %s", d.name, how), id, host, here, mode);
+}
+
+// One repair through the domain's part, with its line and one line per entry (host and member value; host/here: both sides' entries
+// when the caller has them, else the entry's own bits are the host's and the member's are 0).
+size_t repair(const Domain& d, const Entries& theirs, int origin, const char* at, const Entries* host = nullptr,
+              const Entries* here = nullptr) {
     const size_t queued = d.repair(theirs, origin);
     journal::Rec(journal::Area::Sync, "sync repair")
         .in("domain=%s entries=%zu from=%s at=%s", d.name, theirs.size(), node_name(origin).c_str(), at)
         .out("queued %zu in %s", queued, d.part);
+    std::vector<std::string> items;
+    for (const Entry& e : theirs) {
+        const uint32_t hv = host ? value_of(*host, e.id) : e.value, mv = here ? value_of(*here, e.id) : 0;
+        if (items.size() < kLogMax) items.push_back(journal::fmt("%u host=0x%x member=0x%x lacking=0x%x", e.id, hv, mv, e.value));
+        account(d, "repair", e.id, hv, mv, 0);
+    }
+    if (!items.empty()) journal::list(journal::Area::Sync, journal::fmt("sync repair %s (id host member lacking)", d.name).c_str(), items);
     return queued;
 }
 
@@ -398,6 +419,7 @@ void on_digest_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         journal::Rec rec(journal::Area::Sync, "digest");
         rec.note("%s", d->name).in("host %u set, hash %08x", count, hash).out("here %u set, hash %08x", m.count, m.hash)
             .expect("the host's").ok(false).note(fresh ? "first digest after the pull" : "%u digests in a row", s.differs[i]);
+        flight::mismatch(d->id, d->name, hash, count, m.hash, m.count);
         if (s.gave_up[i].set && !s.gave_up[i].is(hash, m.hash)) s.gave_up[i] = {};   // a hash changed: asked again
         if (s.gave_up[i].set) {
             rec.note("asks given up for these hashes (until one changes or an area entry)");
@@ -494,7 +516,7 @@ void on_full_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     if (!items.empty()) journal::list(journal::Area::Sync, journal::fmt("digest diff %s (id host here)", d->name).c_str(), items);
     if (kept(*d)) {
         const Entries lack = minus(host, here);
-        if (!lack.empty()) repair(*d, lack, from, s.first_since_join ? "join" : "compare");
+        if (!lack.empty()) repair(*d, lack, from, s.first_since_join ? "join" : "compare", &host, &here);
         s.first_since_join = false;
     }
     const size_t i = index_of(d);
@@ -507,6 +529,7 @@ void on_full_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
             journal::Rec(journal::Area::Sync, "digest").note("%s pull", d->name).out("nothing to pull: the host's entries equal these now");
         } else {
             const size_t took = d->pull(host);
+            for (const Diff& x : diffs) account(*d, "pull", x.id, x.host, x.here, 1);
             NXLOG_I(kTag, "Co-op digest: %s differs %u times: pulled %zu entries (%s%s; handed to the %s, %zu taken)", d->name,
                     s.differs[i], diffs.size(), why ? "asked by " : "the authority is the truth", why ? why : "", d->part, took);
             journal::Rec(journal::Area::Sync, "digest")
@@ -531,11 +554,15 @@ void on_report_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
     const Domain* d = domain_of(id);
     if (!r.ok() || !d || n > kReportMax) return;
     std::vector<std::string> items;
-    Entries theirs;
+    Entries theirs, hosts, heres;
     for (uint16_t i = 0; i < n && r.ok(); ++i) {
         const uint32_t eid = r.u32(), host = r.u32(), here = r.u32();
         if (items.size() < kLogMax) items.push_back(journal::fmt("%u host=%u n%d=%u", eid, host, from, here));
-        if (here & ~host) theirs.push_back({eid, here & ~host});
+        if (here & ~host) {
+            theirs.push_back({eid, here & ~host});
+            hosts.push_back({eid, host});
+            heres.push_back({eid, here});
+        }
     }
     if (!r.ok()) return;
     journal::Rec(journal::Area::Sync, "digest report").note("%s of n%d", d->name, from).out("%u entries differ (%zu listed)", n, items.size())
@@ -548,7 +575,7 @@ void on_report_message(::Ctx*, int from, uint8_t, wire::Reader& r) {
         return;
     }
     sort_ids(theirs);
-    repair(*d, theirs, from, "compare");
+    repair(*d, theirs, from, "compare", &hosts, &heres);
 }
 
 void on_trip_filed() {
@@ -562,8 +589,76 @@ void on_trip_filed() {
     }
 }
 
+// #1213 (residents missing when a former visitor hosts): at each area entry, in a session or not, the residents' home records as
+// this process holds them, so a tester log settles the cause. Own records (CMNDAT m_Home, kSaveHome) and the visitor copy
+// (kSaveHomeMirror): homes (kind 1..3) per area. Roster (STGDAT flag, kAiStateRoster): charas in this world. For each rostered chara
+// the verdict the population candidates' home test would give here (HOME-RE 2: roster flag, then the record's kind and its stage ==
+// the current one), from the record the game reads (the copy on a visitor, else the own): "home here", "no home record", "home in
+// another area"; the first few charas of the last two are named. Static reading only: the game's own spawn vetoes are not seen.
+namespace {
+void log_homes() {
+    const uint64_t r = guest::rd<uint64_t>(base() + layout::kSaveRoot);
+    const uint64_t g = guest::rd<uint64_t>(base() + layout::kGameState);
+    if (!r || !g) return;
+    const size_t bytes = size_t{layout::kHomeCount} * layout::kHomeSize;
+    if (!guest::ok(r + layout::kSaveHome, bytes) || !guest::ok(r + layout::kSaveHomeMirror, bytes) ||
+        !guest::ok(r + layout::kAiState, size_t{layout::kHomeCount + 4} * layout::kAiStateSize))
+        return;
+    const bool visitor = guest::rd<uint8_t>(g + layout::kStateSession) & layout::kSessionVisitor;
+    const uint8_t stage = guest::rd<uint8_t>(g + layout::kStateStage);
+    auto census = [&](uint64_t at, unsigned* per, size_t* total) {
+        for (uint32_t c = 0; c < layout::kHomeCount; ++c) {
+            const uint8_t kind = guest::rd<uint8_t>(at + c * layout::kHomeSize + layout::kHomeKind);
+            const uint8_t s = guest::rd<uint8_t>(at + c * layout::kHomeSize + layout::kHomeStage);
+            if (kind < 1 || kind > 3) continue;
+            ++*total;
+            if (s < layout::kAreaStages) ++per[s];
+        }
+    };
+    auto areas = [](const unsigned* per) {
+        std::string out;
+        for (size_t s = 0; s < layout::kAreaStages; ++s)
+            if (per[s]) out += journal::fmt(" s%zu=%u", s, per[s]);
+        return out.empty() ? std::string(" none") : out;
+    };
+    unsigned own_per[layout::kAreaStages] = {}, mir_per[layout::kAreaStages] = {};
+    size_t own = 0, mir = 0;
+    census(r + layout::kSaveHome, own_per, &own);
+    census(r + layout::kSaveHomeMirror, mir_per, &mir);
+    const uint64_t read_at = r + (visitor ? layout::kSaveHomeMirror : layout::kSaveHome);
+    size_t roster = 0, here = 0, none = 0, elsewhere = 0, own_here = 0;
+    std::string none_ids, else_ids;
+    for (uint32_t c = 0; c < layout::kHomeCount; ++c) {
+        if (!guest::rd<uint8_t>(r + layout::kAiState + uint64_t{c} * layout::kAiStateSize + layout::kAiStateRoster)) continue;
+        ++roster;
+        const uint64_t rec = read_at + c * layout::kHomeSize;
+        const uint8_t kind = guest::rd<uint8_t>(rec + layout::kHomeKind), s = guest::rd<uint8_t>(rec + layout::kHomeStage);
+        const uint64_t orec = r + layout::kSaveHome + c * layout::kHomeSize;
+        const uint8_t okind = guest::rd<uint8_t>(orec + layout::kHomeKind);
+        own_here += okind >= 1 && okind <= 3 && guest::rd<uint8_t>(orec + layout::kHomeStage) == stage;
+        if (kind < 1 || kind > 3) {
+            ++none;
+            if (none <= 12) none_ids += journal::fmt(" c%u", c);
+        } else if (s != stage) {
+            ++elsewhere;
+            if (elsewhere <= 12) else_ids += journal::fmt(" c%u(s%u)", c, s);
+        } else {
+            ++here;
+        }
+    }
+    NXLOG_I(kTag, "Co-op homes (#1213): area %u entered as %s (%s); own home records: %zu homes, per area:%s; the visitor copy: %zu "
+            "homes, per area:%s", stage, link::in_session() ? (link::acting_authority() ? "the authority" : "a member") : "solo",
+            visitor ? "the game reads the visitor copy" : "the game reads the own records", own, areas(own_per).c_str(), mir,
+            areas(mir_per).c_str());
+    NXLOG_I(kTag, "Co-op homes (#1213): area %u: %zu charas on this world's roster; by the record the game reads: %zu home here, %zu "
+            "no home record%s%s, %zu home in another area%s%s; by the own records: %zu home here", stage, roster, here, none,
+            none ? ":" : "", none_ids.c_str(), elsewhere, elsewhere ? ":" : "", else_ids.c_str(), own_here);
+}
+}  // namespace
+
 void on_area_entry() {
     State& s = st();
+    log_homes();
     if (!link::in_session()) return;
     for (size_t i = 0; i < kCount; ++i)   // a new area's save: given-up asks and made pulls are re-armed
         if (s.gave_up[i].set || s.pulled[i].set) {
@@ -578,6 +673,7 @@ void on_area_entry() {
         const Entries lost = minus(s.keep[i], now);
         if (lost.empty()) continue;
         const size_t queued = d.repair(lost, link::self());
+        for (const Entry& e : lost) account(d, "reapply", e.id, value_of(s.keep[i], e.id), value_of(now, e.id), 2);
         journal::Rec(journal::Area::Sync, "sync reapply")
             .in("domain=%s lost=%zu after the load (epoch %u)", d.name, lost.size(), entry::epoch())
             .out("queued %zu", queued)

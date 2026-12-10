@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer, native touch: a tap on a wheel slot (pkp_wheel_touch.h). The slot's direction is taken from the kept pane picture: the
-// wheel's item panes (two per slot, same rectangle: one kept) form a ring of 8 around canvas 960, 504; the stick points from the ring's
-// centre to the touched slot's centre. A desk run (vpad switch pad, the emote wheel's first slot): the left stick at 0.8, -0.5
+// Game layer: touch taps and mouse direction on a wheel slot (pkp_wheel_touch.h). The slot's direction is taken from the kept pane
+// picture: the wheel's item panes (two per slot, same rectangle: one kept) form a ring of 8 around canvas 960, 504; the stick points
+// from the ring's centre to the touched slot's centre. A desk run (vpad switch pad, the emote wheel's first slot): the left stick at 0.8, -0.5
 // highlighted the top right slot and A closed the wheel; the stick pushed right and let go kept the right slot
 // highlighted; a D-right pulse did the same. Steps: the stick held kStickNs (3 game frames at 20 fps), centred kGapNs, A held kPressNs.
 // Logs under "touch": "wheel touch: slot k of n (stick x, y) then A".
@@ -11,6 +11,7 @@
 #include "ui/pkp_touch_map.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "nxrt/log.h"
@@ -31,6 +32,15 @@ struct State {
     float sx = 0, sy = 0;   // the stick toward the slot
 };
 State g;
+
+struct MouseState {
+    uint64_t screen = 0;
+    uint64_t target = 0;
+    std::chrono::steady_clock::time_point stick_until{}, confirm_at{};
+    bool confirm_pending = false;
+    float sx = 0, sy = 0;
+};
+MouseState mouse;
 
 }  // namespace
 
@@ -93,5 +103,62 @@ void output(uint64_t now_ns, float* lx, float* ly, uint64_t* held) {
 }
 
 void stop() { g.on = false; }
+
+void mouse_frame(const std::vector<menu_picture::Pane>& panes, float x, float y, bool pointer_shown, bool click,
+                 float* lx, float* ly, play::Act* press) {
+    using namespace std::chrono;
+    if (!lx || !ly || !press) return;
+    const uint64_t screen = touch_map::snapshot().top.screen;
+    if (mouse.screen != screen) {
+        mouse = {};
+        mouse.screen = screen;
+    }
+
+    const menu_picture::Pane* hit = nullptr;
+    if (pointer_shown) {
+        for (const auto& p : panes) {
+            if (p.lay_id != layout::kLayMoveWheel || !p.item || !p.contains(x, y)) continue;
+            if (!hit || p.area() < hit->area()) hit = &p;
+        }
+    }
+    const uint64_t target = hit ? hit->ptr : 0;
+    const auto now = steady_clock::now();
+    if (target != mouse.target) {
+        mouse.target = target;
+        mouse.confirm_pending = false;
+        if (hit) {
+            Ring r;
+            if (ring(panes, &r)) {
+                const float dx = hit->cx() - r.cx;
+                const float dy = r.cy - hit->cy();
+                const float len = std::hypot(dx, dy);
+                if (len >= 1.f) {
+                    mouse.sx = dx / len;
+                    mouse.sy = dy / len;
+                    mouse.stick_until = now + nanoseconds(kStickNs);
+                    const float deg = std::atan2(dx, dy) * 57.29578f;
+                    NXLOG_D(kTag, "wheel mouse: hover slot %d of %d (stick %.2f, %.2f)",
+                            (static_cast<int>(std::lround(deg * r.n / 360.f)) % r.n + r.n) % r.n, r.n, mouse.sx, mouse.sy);
+                }
+            }
+        }
+    }
+
+    if (click && hit && target == mouse.target) {
+        mouse.confirm_pending = true;
+        mouse.confirm_at = std::max(now, mouse.stick_until) + milliseconds(100);
+        NXLOG_D(kTag, "wheel mouse: click slot pane %s; confirm after selection", hit->name);
+    }
+    if (now < mouse.stick_until) {
+        *lx = mouse.sx;
+        *ly = mouse.sy;
+    }
+    if (mouse.confirm_pending && now >= mouse.confirm_at) {
+        *press = play::Act::BtnA;
+        mouse.confirm_pending = false;
+    }
+}
+
+void mouse_stop() { mouse = {}; }
 
 }  // namespace nxrt::games::pkp::wheel_touch

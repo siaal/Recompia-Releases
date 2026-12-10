@@ -25,6 +25,7 @@
 #include "test/pkp_coop_probe.h"
 #include "test/pkp_movie_test.h"
 #include "test/pkp_taa_probe.h"
+#include "test/pkp_test_bridge.h"
 #include "test/pkp_touch_probe.h"
 #endif
 #include "ui/pkp_options.h"
@@ -70,6 +71,7 @@ constexpr uint64_t kFrameUpdate = 0x1fdcde4;
 //   coop                after linkplay: both hook the permission mask's online pattern (main+0xb1030; both return 0, so both run), and
 //                       co-op's runs second, so its pattern is the one the builder keeps. Installs nothing unless this is a co-op launch
 //   coop_probe          a test tool (NXRT_TESTTOOLS only): after coop, so its game-frame state lines see the frame's co-op messages applied
+//   test_bridge         a test tool (NXRT_TESTTOOLS only): after coop_probe, so a status or stores request sees the frame's co-op messages applied
 //   mods                the Modtopia mods' frame tick (pkp_mods.h): first of the game-frame callbacks, so mods see each frame before our
 //                       features change anything in it
 //   play, kbm           play's status fields come first in the status line, kbm's right after them
@@ -106,7 +108,7 @@ using enum settings::Key;
 constexpr Entry kEntries[] = {
     port(&kSaveUuidFeature), port(&kLinkplayFeature), port(&kJournalFeature), port(&kCoopFeature),
 #if NXRT_TESTTOOLS
-    port(&kCoopProbeFeature),
+    port(&kCoopProbeFeature), port(&kTestBridgeFeature),
 #endif
     port(&kLinkTripsFeature), port(&kLinkDigSpotsFeature), port(&kModsFeature), port(&kPlayFeature), port(&kKbmFeature),
 #if NXRT_TESTTOOLS

@@ -29,6 +29,9 @@ constexpr std::uint32_t kSlots = 64;
 constexpr std::uint32_t kMaxResidentRow = 1050;
 constexpr std::uint32_t kSampleFrames = 120;
 constexpr std::uint32_t kDetailEverySamples = 15;
+// #1203: near the draw cap a creature can be invisible with the actor count unchanged by it, so every count change
+// from here up logs the full row set (kind + flags name the actors a tester screenshot shows without a model).
+constexpr std::uint32_t kRowsEveryChangeFrom = 45;
 
 struct State {
     std::uint64_t base = 0;
@@ -142,6 +145,15 @@ std::size_t positions(std::uint64_t main_base, float x, float z, float radius, f
     return n;
 }
 
+std::uint32_t live(std::uint64_t main_base) {
+    const auto pool = root(main_base, kPoolGlobal);
+    if (!pool || !guest::ok(pool + kSlotsOffset, kSlots * sizeof(std::uint64_t))) return 0;
+    std::uint32_t n = 0;
+    for (std::uint32_t i = 0; i < kSlots; ++i)
+        if (guest::rd<std::uint64_t>(pool + kSlotsOffset + std::uint64_t{i} * 8)) ++n;
+    return n;
+}
+
 void start(std::uint64_t main_base) {
     g = {};
     g.base = main_base;
@@ -201,7 +213,8 @@ void tick() {
     const bool details_needed = root_changed ||
         (count_changed && (crossed(g.occupied, occupied, 25) || crossed(g.occupied, occupied, 32) ||
                            crossed(g.occupied, occupied, 33) || crossed(g.occupied, occupied, 40) ||
-                           crossed(g.occupied, occupied, 50)));
+                           crossed(g.occupied, occupied, 50) ||
+                           occupied >= kRowsEveryChangeFrom));
     if (details_needed && occupied) {
         for (const Slot& s : details) {
             if (!s.valid) continue;

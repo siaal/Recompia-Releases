@@ -13,6 +13,17 @@ body:
       description: What you did, what happened, and where in the game. Screenshots or a video help a lot.
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Game mode
+      description: How you were playing when it happened. Pick Singleplayer for launcher, Set up or Update problems.
+      options:
+        - Singleplayer
+        - Multiplayer (Link Play)
+        - Seamless co-op
+    validations:
+      required: true
   - type: textarea
     id: expected
     attributes:

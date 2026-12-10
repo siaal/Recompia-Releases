@@ -481,6 +481,7 @@
     <string name="ui_saves_bad_zip">That zip does not hold a save folder.</string>
     <string name="ui_logs_none">No logs yet. They appear after the game or a build runs.</string>
     <string name="ui_logs_empty">This log is empty.</string>
+    <string name="ui_logs_flight">A co-op flight recording (binary). Save a copy and attach it to the bug report. It holds co-op message bytes, so a player name can be in it.</string>
     <string name="ui_about_version">Version %1$s</string>
     <string name="ui_about_body">Recompia is an independent project and is not affiliated with or endorsed by Nintendo, Creatures Inc., GAME FREAK inc., The Pokémon Company or Koei Tecmo. It ships no game files: the game is built from your own dump.</string>
     <string name="ui_about_license">Free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later).</string>

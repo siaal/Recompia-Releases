@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "合作已關閉：請在啟動器按「重新設定」，�
 T(CoopOffVersion, "合作已關閉：此遊戲版本與此 Recompia 版本不符")
 T(CoopDoorsLinkMenu, "合作時由啟動器管理連線：Link Play 無法變更")
 T(CoopDoorsSendHome, "合作時無法請隊友回家：每位玩家用「儲存並結束」離開")
+T(CoopDoorsCloud, "合作模式中無法使用雲之島:請在連線之外遊玩")
 T(CoopTeammate, "你的隊友")
 T(CoopTalkBusy, "這個角色正在和{0}說話。")
 T(CoopEscortStory, "這個角色正因劇情與你同行。")

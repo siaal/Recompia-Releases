@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer, the mouse in the game's menus (pkp_menu.cpp): the pointer over the game's UI panes, hover moves the game's own cursor
-// there, left click confirms, right click and the wheel are menu bindings (pkp_data.cpp). A feature of the registry; its frame answers
+// Game layer, the mouse in the game's menus (pkp_menu.cpp): hovering directly selects mapped entries and uses the cursor walk for
+// unmapped entries; left click activates entries and mapped prompts, right click and the wheel are menu bindings (pkp_data.cpp). A feature of the registry; its frame answers
 // are wired into play mode's GamePlay table by pkp_game.cpp.
 #pragma once
 #include <cstddef>
@@ -12,7 +12,7 @@
 namespace nxrt::games::pkp {
 
 extern const Feature kMenuFeature;
-play::Act menu_frame(bool menu_up, const play::mm::Geometry& g);   // main thread, once per frame (play_game.h GamePlay::menu_frame)
+void menu_frame(bool menu_up, const play::mm::Geometry& g, play::MenuInput* out);  // main thread, once per frame
 bool menu_over_value();                                             // the pointer is over a slider: the wheel steps it
 bool menu_active();                                                 // the menu hooks saw an active pointer this frame
 bool menu_in_game(bool in_game);                                    // main thread, once per frame before the context: a menu is up over play

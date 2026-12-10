@@ -12,7 +12,8 @@
 //   - a member parks every other record and asks the authority for it (RecordClaim: the key, how it was queued, its mode). Granted,
 //     it inserts the record itself (the hook lets that one call through) and the record runs here; refused (another process holds
 //     or ran it, or the authority gave the claim up), it is spent as 0x131200's end spends a record (rec u16 +0x22 + 1; mode 1 and
-//     no u64 +0x30: done bit +0x2c bit 0 and progress +0xe bit 0; progress +0xc 0 / +0xd 0 for mode 1, +0xc 2 for mode 0), unlinked
+//     no u64 +0x30: done bit +0x2c bit 0 and progress +0xe bit 0; progress +0xc 0 / +0xd 0 for mode 1, +0xc 2 for mode 0; progress
+//     +0xe bit 1, the "ran" bit 0x1266a0 reads, as the game's queue 0x133020 / 0x132a40 sets it), unlinked
 //     from its trigger list (0x132f00(0x134e2c(SC, rec), rec, 0), which keeps a mode-1 record) and its slot cleared. It ends the
 //     claim with RecordEnd once its run is over (ran: +0x22 went up; not run: the queue refused it or the slot was emptied, a
 //     scheduler reset 0x134580 or an area load).
@@ -29,7 +30,7 @@
 //     that pc through 0x132a40 itself; the queue comes back as a resume and is asked again, so the authority picks one runner (a
 //     key that ran or is held elsewhere is refused and spent here). A new queue of the key by the game starts it over instead.
 //   - the authority answers each ask from its own state: a member's claim (lease kind "record", taken at the grant, beaten by its member while
-//     the record waits or runs there), its own runs (from its own 0x1350c0 to the queued bit's clear), the keys that
+//     the record waits or runs there, renewed by its re-asks until the grant reaches it), its own runs (from its own 0x1350c0 to the queued bit's clear), the keys that
 //     ran this session (a mode-0 record ran once; a mode-1 one may run again kRepeatGap after another node's run), its own copies
 //     it parked, and its own save: a mode-0 record this save has done (progress 2) is refused as ran, whichever session ran it. The
 //     session's keys alone let a member run again a record the group finished before (its own save still has it open) and its
@@ -42,9 +43,13 @@
 //     is. A key a member ran is spent in the authority's copy too, queued or not (the authority's copy is the group's save).
 // No record runs on two processes: the authority is the one arbiter. A member runs a record only with a live grant, and the
 // authority grants a key only while no claim of its own or another member's lives on it and it did not run; it never runs (it
-// parks) a record whose key a member's live claim holds, until that claim ends. The one way left to a double run is a claim lost
-// both ways (the member's beats lost for a ttl while its record still runs: the authority gives up and runs its copy); its line
-// says so on both sides.
+// parks) a record whose key a member's live claim holds, until that claim ends. A claim ends on its member's end report or its leave
+// (the lease's "owner left"), never on a short silence: the record ttl is only a safety net for a member still connected but silent
+// for kRecordTtl (its give-up line is an error). The one way left to a double run is that net (the member's beats lost that long
+// while its record still runs: the authority gives up and runs its copy); its line says so on both sides.
+// The authority's copy of a member's finished run ends through the game's own resume at pc = count (end_copy); a member that leaves
+// mid-run has its run taken over here at its last beaten pc (the beat's word is pc + 1 while it runs: take_over). RE: modding-docs
+// coop-v2/RECORD-RUN-RE.md.
 // A member asks again every kResend while it waits; an ask with no answer for kAskMax: a notice's record runs here (no other
 // process could have matched it: the notice was this player's), a polled one is spent (the authority's own poller has its copy).
 // Joining (the game in the host's world, the channel not up) the asks wait; after kJoiningMax with no channel every parked record
@@ -81,10 +86,23 @@ void reset();
 // A member: the last tick at which a record of its claims was running here (inserted, still queued, or found finished at that
 // tick); 0: none. What changed in this save since a look at or before it may be that record's (pkp_coop_skits.cpp).
 double last_run();
+// A member: the key of a record of its claims that runs here now (granted or decided here); 0: none. For the flight recorder's attribution.
+uint64_t running_key();
+// A member: the claim generation of running_key()'s claim (RecordVerdict); 0: none runs or the grant carried none.
+uint32_t running_gen();
+// The authority: who holds the record claim on key and at which generation; false: none is held.
+bool record_claim(uint64_t key, int* owner, uint32_t* gen);
+// The authority, for a member's RecordEffects (pkp_coop_effects_apply.cpp): the progress writes spend() makes for a record that ran
+// elsewhere, on the record of key here: ran_bit true sets progress +0xe bit 1; state >= 0 writes progress +0xc. Done: written;
+// Same: already so; Refused: nothing written (*what says why: no record or progress here). *what holds the line's words.
+enum class Apply : uint8_t { Done, Same, Refused };
+Apply apply_progress(uint64_t key, bool ran_bit, int state, std::string* what);
 // A member: rec is a record of this member's own claims that runs here now (inserted on the authority's grant, or run here when the
 // authority did not answer): the authority's copy of it does not run, so what it orders the world's creatures to do must be made
 // there (pkp_coop_orders.cpp). *key its key, *granted whether the authority granted it (false: decided here with no answer).
 bool member_running(uint64_t rec, uint64_t* key, bool* granted);
+// A member: why rec is not one of its running claims, for the orders' line (its ask waits, is being spent, or there is none).
+std::string member_ask_text(uint64_t rec);
 std::string record_name(uint64_t key);   // "content 151 record 9 (#3)"
 
 // How a record came to the run queue (RecordClaim +10).
@@ -123,8 +141,25 @@ bool listed(::Ctx* c, uint64_t sc, uint64_t rec);
 // progress is 1: unlinked first (0x132a40 lists it again), progress +0xc = 1 / +0xd = pc. Its queue reaches the hook as a resume.
 // Queued; Later (*why: not listed yet, the content was not loaded again; no free run slot); Never (*why: done in this save, ran
 // since its load, no progress, pc past the progress byte).
+// passed non-null: the queue is the claims' own (passing() lets it through, it is not parked or keyed), its run slot written there;
+// at pc >= count the "ran since its load" test is skipped (0x131200 runs no action then, only its end writes).
 enum class Requeue : uint8_t { Queued, Later, Never };
-Requeue resume(::Ctx* c, uint64_t sc, uint64_t rec, uint32_t pc, const char** why);
+Requeue resume(::Ctx* c, uint64_t sc, uint64_t rec, uint32_t pc, const char** why, uint64_t* passed = nullptr);
+// The record's action count (u8 +0x1e, which 0x132a40 reads signed into its run slot +0xc); 0 or less: no action.
+int count_of(uint64_t rec);
+// A parked record out of its slot without a run: its queued bit cleared, its slot emptied; it stays in its trigger list.
+void let_go(uint64_t rec, uint64_t slot);
+// The authority's copy of a record a member ran, ended (pkp_coop_claims_end.cpp): queued at pc = its count through the game's own
+// resume, so 0x131200 does its end writes next tick; spend() when the resume cannot take it (no action, no progress, done here, not
+// listed, no run slot). slot: its slot when it is parked here (0: not queued). Both paths are logged with why.
+void end_copy(::Ctx* c, uint64_t sc, uint64_t key, uint64_t rec, uint64_t slot, const std::string& why);
+// A left member's run taken over here at its last beaten pc through the same resume. Queued (*run its run slot); Refused (*why:
+// nothing was touched, the caller runs it as before); Lost (*why: let out of its slot, but the game did not queue it).
+enum class TakeOver : uint8_t { Queued, Refused, Lost };
+TakeOver take_over(::Ctx* c, uint64_t sc, uint64_t key, uint64_t rec, uint64_t slot, uint32_t pc, int node, uint64_t* run,
+                   const char** why);
+void end_tick(::Ctx* c, uint64_t sc);   // the game's ends queued earlier: what they left, logged once they are done
+void end_reset();
 const lease::Kind& record_kind();   // "record": a member's claim, beaten by it
 void ran_there(uint64_t key, int from, bool mode1);   // the authority: a member ran key (pkp_coop_claims_grant.cpp)
 

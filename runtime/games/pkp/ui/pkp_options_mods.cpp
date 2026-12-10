@@ -89,9 +89,13 @@ std::string tags(const MtModInfo& m) {
     else if (f & MT_MOD_HAS_DATA) add("files");
     if (f & MT_MOD_HAS_PATCHES) add("patches");
     std::string out = has.empty() ? "" : "Has " + has + ". ";
-    out += f & MT_MOD_GAMEPLAY ? "Changes gameplay: every player of a Link Play session needs it" : "Looks only";
+    if (m.scope == MT_SCOPE_ALL || (f & MT_MOD_GAMEPLAY)) out += "Changes gameplay: every player of a Link Play session needs it";
+    else if (m.scope == MT_SCOPE_HOST || (f & MT_MOD_HOST_ONLY)) out += "Link Play host only: guests follow the host";
+    else if (f & MT_MOD_LOCAL) out += "Client only: local gameplay";
+    else out += "Looks only";
     if (f & MT_MOD_KIND_GUESSED) out += " (guessed from its files)";
     out += ".";
+    if (m.tags && *m.tags) out += std::string(" Tags: ") + m.tags + ".";
     if ((f & MT_MOD_NETWORK) && m.network && *m.network) {
         std::string hosts = m.network;
         if (hosts.size() > kHosts) hosts = hosts.substr(0, nxrt::text::utf8_cut(hosts, kHosts - 3)) + "...";
@@ -121,11 +125,11 @@ public:
     const char* name() const override { return label.c_str(); }
     std::string bound() const override {
         char buf[128] = {};
-        return L && mt_setting_get_text(L, mod, setting, buf, sizeof buf) == MT_OK ? buf : "";
+        return L && mods::core_api().setting_get_text(L, mod, setting, buf, sizeof buf) == MT_OK ? buf : "";
     }
     bool take(const play::InputId& in) override {
         if (!L || in.kind != play::InKind::Key) return false;   // a mod's key setting holds a keyboard key
-        return mt_setting_set_text(L, mod, setting, play::input_name(in).c_str()) == MT_OK;
+        return mods::core_api().setting_set_text(L, mod, setting, play::input_name(in).c_str()) == MT_OK;
     }
 };
 
@@ -154,7 +158,7 @@ public:
 private:
     int first_setting_row() const { return paged() ? kFirstSetting + 1 : kFirstSetting; }
     bool paged() const { return settings_of(shown_) > kSettingRows; }
-    int settings_of(int m) const { return L_ && m >= 0 ? mt_setting_count(L_, m) : 0; }
+    int settings_of(int m) const { return L_ && m >= 0 ? mods::core_api().setting_count(L_, m) : 0; }
     int pages() const { return (settings_of(shown_) + kPageSize - 1) / kPageSize; }
     bool on_screen(int m, int s) const;
     bool setting_changed(int m, int s) const;
@@ -204,7 +208,7 @@ int ModsTab::position(const Line& l, double v) const {
 double ModsTab::value(const Line& l, int pos) const { return l.type == MT_SET_NUMBER ? std::min(l.lo + pos * l.step, l.hi) : pos; }
 
 Line ModsTab::setting_line(int s, int row) {
-    const MtSettingInfo* in = mt_setting_info(L_, shown_, s);
+    const MtSettingInfo* in = mods::core_api().setting_info(L_, shown_, s);
     Line l;
     l.kind = Kind::Setting;
     l.setting = s;
@@ -263,7 +267,7 @@ Line ModsTab::setting_line(int s, int row) {
     if (mods::setting_locked(mods_[shown_].id.c_str(), in->key)) {
         // shown as the core words its value (On, the choice, the number, the key), not changeable here
         char buf[128] = {};
-        mt_setting_get_text(L_, shown_, s, buf, sizeof buf);
+        mods::core_api().setting_get_text(L_, shown_, s, buf, sizeof buf);
         l.names = {buf, buf};
         l.shape = Shape{2, 0, 1, Use::ReadOnly};
         l.desc += (l.desc.empty() ? "" : " ") + std::string("Locked in the launcher, which keeps it as it is. Unlock it in the launcher's Mods page to change it.");
@@ -355,10 +359,11 @@ void ModsTab::build() {
 
 void ModsTab::open() {
     L_ = mods::loader();
+    const auto& api = mods::core_api();
     mods_.clear();
-    const int n = L_ ? std::min(mt_loader_count(L_), kMaxMods) : 0;
+    const int n = L_ ? std::min(api.loader_count(L_), kMaxMods) : 0;
     for (int i = 0; i < n; ++i) {
-        const MtModInfo* in = mt_loader_info(L_, i);
+        const MtModInfo* in = api.loader_info(L_, i);
         if (!in) break;
         Mod m;
         m.id = str(in->id);
@@ -379,9 +384,9 @@ void ModsTab::open() {
         m.num.assign(static_cast<size_t>(ns), 0);
         m.text.assign(static_cast<size_t>(ns), "");
         for (int s = 0; s < ns; ++s) {
-            m.num[static_cast<size_t>(s)] = mt_setting_get_number(L_, static_cast<int>(i), s);
+            m.num[static_cast<size_t>(s)] = api.setting_get_number(L_, static_cast<int>(i), s);
             char buf[512] = {};
-            if (mt_setting_get_text(L_, static_cast<int>(i), s, buf, sizeof buf) == MT_OK) m.text[static_cast<size_t>(s)] = buf;
+            if (api.setting_get_text(L_, static_cast<int>(i), s, buf, sizeof buf) == MT_OK) m.text[static_cast<size_t>(s)] = buf;
         }
     }
     if (shown_ >= static_cast<int>(mods_.size())) shown_ = 0;   // the mod shown last time stays shown
@@ -397,26 +402,28 @@ void ModsTab::keep_switch() {
 
 void ModsTab::commit(Apply&) {
     keep_switch();
+    const auto& api = mods::core_api();
     bool any = false;
     for (const Mod& m : mods_)
         if (m.on_cur != m.on_orig) {
-            mt_loader_set_enabled(L_, m.id.c_str(), m.on_cur);
+            api.loader_set_enabled(L_, m.id.c_str(), m.on_cur);
             any = true;
         }
-    if (any) mt_loader_save_list(L_);
+    if (any) api.loader_save_list(L_);
 }
 
 // After the commit: what is in force now is what a discard goes back to.
 void ModsTab::accept() {
     TabModel::accept();
+    const auto& api = mods::core_api();
     for (size_t i = 0; i < mods_.size(); ++i) {
         Mod& m = mods_[i];
         m.on_orig = m.on_cur;
-        if (const MtModInfo* in = mt_loader_info(L_, static_cast<int>(i))) m.state = state_word(*in, m.on_at_start, m.on_orig != 0);
+        if (const MtModInfo* in = api.loader_info(L_, static_cast<int>(i))) m.state = state_word(*in, m.on_at_start, m.on_orig != 0);
         for (size_t s = 0; s < m.num.size(); ++s) {
-            m.num[s] = mt_setting_get_number(L_, static_cast<int>(i), static_cast<int>(s));
+            m.num[s] = api.setting_get_number(L_, static_cast<int>(i), static_cast<int>(s));
             char buf[512] = {};
-            if (mt_setting_get_text(L_, static_cast<int>(i), static_cast<int>(s), buf, sizeof buf) == MT_OK) m.text[s] = buf;
+            if (api.setting_get_text(L_, static_cast<int>(i), static_cast<int>(s), buf, sizeof buf) == MT_OK) m.text[s] = buf;
         }
     }
     for (Line& l : lines_)
@@ -425,14 +432,15 @@ void ModsTab::accept() {
 
 // Every switch as saved, every setting the screen changed back to its value (the mod is told again).
 void ModsTab::revert() {
+    const auto& api = mods::core_api();
     for (size_t i = 0; i < mods_.size(); ++i) {
         Mod& m = mods_[i];
         m.on_cur = m.on_orig;
         for (size_t s = 0; s < m.num.size(); ++s) {
             if (!setting_changed(static_cast<int>(i), static_cast<int>(s))) continue;
-            const int type = mt_setting_info(L_, static_cast<int>(i), static_cast<int>(s))->type;
-            if (type == MT_SET_TEXT || type == MT_SET_KEY) mt_setting_set_text(L_, static_cast<int>(i), static_cast<int>(s), m.text[s].c_str());
-            else mt_setting_set_number(L_, static_cast<int>(i), static_cast<int>(s), m.num[s]);
+            const int type = api.setting_info(L_, static_cast<int>(i), static_cast<int>(s))->type;
+            if (type == MT_SET_TEXT || type == MT_SET_KEY) api.setting_set_text(L_, static_cast<int>(i), static_cast<int>(s), m.text[s].c_str());
+            else api.setting_set_number(L_, static_cast<int>(i), static_cast<int>(s), m.num[s]);
         }
     }
     if (!mods_.empty()) build();
@@ -442,7 +450,7 @@ void ModsTab::revert() {
 // A live setting row moved: the mod gets the value now.
 void ModsTab::preview(int i, int pos) {
     const Line& l = lines_[i];
-    if (l.kind == Kind::Setting) mt_setting_set_number(L_, shown_, l.setting, value(l, pos));
+    if (l.kind == Kind::Setting) mods::core_api().setting_set_number(L_, shown_, l.setting, value(l, pos));
 }
 
 // The Mod or the Page row moved.
@@ -465,23 +473,25 @@ bool ModsTab::on_screen(int m, int s) const {
 }
 
 bool ModsTab::setting_changed(int m, int s) const {
+    const auto& api = mods::core_api();
     const Mod& mod = mods_[static_cast<size_t>(m)];
-    const int type = mt_setting_info(L_, m, s)->type;
+    const int type = api.setting_info(L_, m, s)->type;
     if (type == MT_SET_TEXT || type == MT_SET_KEY) {
         char buf[512] = {};
-        mt_setting_get_text(L_, m, s, buf, sizeof buf);
+        api.setting_get_text(L_, m, s, buf, sizeof buf);
         return mod.text[static_cast<size_t>(s)] != buf;
     }
-    return mt_setting_get_number(L_, m, s) != mod.num[static_cast<size_t>(s)];
+    return api.setting_get_number(L_, m, s) != mod.num[static_cast<size_t>(s)];
 }
 
 // Switches of the other mods and settings not on the rows now (a key set by a capture counts as hidden: its row's value means nothing).
 bool ModsTab::hidden_changes() const {
+    const auto& api = mods::core_api();
     for (size_t i = 0; i < mods_.size(); ++i) {
         const int m = static_cast<int>(i);
         if (m != shown_ && mods_[i].on_cur != mods_[i].on_orig) return true;
         for (size_t s = 0; s < mods_[i].num.size(); ++s) {
-            const int type = mt_setting_info(L_, m, static_cast<int>(s))->type;
+            const int type = api.setting_info(L_, m, static_cast<int>(s))->type;
             if ((type == MT_SET_KEY || !on_screen(m, static_cast<int>(s))) && setting_changed(m, static_cast<int>(s))) return true;
         }
     }

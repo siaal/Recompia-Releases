@@ -2,8 +2,60 @@
 
 ## Unreleased
 
+**Update:** press **Update** in the launcher, then **Set up again** once. Saves and shaders are kept; no shader is rebuilt.
+
+### Fixed
+- Mouse: hovering over mapped menu entries now selects and highlights them immediately, including distant inventory slots and move/emote wheel slots; clicking activates entries and on-screen prompts, confirms wheel slots, and selects mapped menu tabs without hiding the cursor
+
+## 0.24.1 (build B: Basilisk Hotfix a1)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt). Co-op: every player of a session needs this version.
+
+### Fixed
+- Launcher: Zonith and Crest can show another SteamGridDB background, picked from previews in Settings > Background; your own free SteamGridDB API key adds more
+- Launcher: Zonith's and Crest's backgrounds come from SteamGridDB, downloaded once and kept, credited by artist in Settings > About. Crest is now Graywolf The 45th's banner, and its buttons take their colour from it instead of Recompia's
+- Mouse mode: the Mouse mode key no longer switches to Rock Smash before you have learned it; until then the key does nothing, as on the Switch 2
+- Launcher: Crest's Home shows Crest's full wordmark as its logo; the square winged C stays its icon
+- Audio (Linux and Steam Deck): no more steady warble in the sound on PipeWire, which played the game's audio in 21 ms bursts
+- Co-op: in Bleak Beach, Trubbish and Meowth no longer stay stuck in front of the creature center after a visitor played Tangrowth's story step there. A save already stuck gets Tangrowth's talk back the next time its host opens it in Bleak Beach; talk to Tangrowth to go on
+- Co-op: the "You cannot use moves or items right now because this area is in Spectator Mode" message no longer shows on every area change in a session.
+- Co-op: the tutorials "Playing on a Cloud Island", "Ask Again If You're Stuck" and "Making Walkable Roads" show again in a session.
+- Display: changing a setting or showing the frame rate (F2) no longer recreates the picture's swapchain, which could black the screen in borderless on some NVIDIA PCs
+- Co-op: a visitor's dex list no longer shows the host town's residents and habitats greyed out as only seen
+- Co-op: a visitor entering a house or the creature center through its door no longer gets a black screen that never goes away
+- Creature cap: when the game runs out of memory for a creature's animations, no further creatures are let in until some leave, so more of them no longer turn up invisible
+- Co-op: a visitor's Return Home now lists every area where the group has a home, not only the area the visitor is in
+- Co-op: Chef Dente's hamburger steak goes on when a visitor makes the frying pan or the steak, and other story steps a visitor triggers that the host's game never saw no longer stall or go back. A save already stuck at the hamburger steak moves on the next time its host hosts co-op in Rocky Ridges
+
+## 0.24.0 (build B: Basilisk)
+
+**Update:** press **Update**, then **Set up again** for the in-game player menu and co-op. Existing shaders are kept. Co-op: every player of a session needs this version.
 ### Added
+- Modtopia: synced core to API 0.12 with modular background auto-updating on launcher startup, fetching the latest `Dittobyte/modtopia` release silently and loading newer ABI-compatible shared libraries and mappings in both the launcher and runtime
+- In-game Settings > Players & Online: before, choosing a player required the launcher; now, singleplayer can queue an existing player for the next start after a normal exit; still no player picker before loading, profile management, co-op or save tools in-game (#1159)
+- Save Editor: updated PokoHex with the Photo Ops tab (view, export and reset Photo Ops and browse Frames and Filters), the Catalogue tab (Pokédex, Habitats, Crafting and Cooking unlocks), and automatic Collection obtained flags for added items; the editor refreshes its extracted game data folder automatically on first open
+- Mods: category tags and a tag filter bar on Browse, plus host-only Link Play mods (`scope = "host"`, such as clock and weather mods) that no longer require guests to install them
+- Co-op: a flight recorder keeps the last minutes of co-op messages and writes them to the `flight` folder next to `pkp.log` when a session ends, the players' states differ, a connection breaks or the game crashes; the launcher's bug report and the Android Logs screen include the newest ones. Player names and save files are not stored in them
+- Co-op: much more detail in `pkp.log` for bug reports: what a visitor changed outside the host's story, every repair the game makes between players, the hook sites in use, and one line at the start of a session listing the co-op features active
 - On Android, Settings > Controller > Touch Screen has a Full (Experimental) choice: with no controller, the game plays on the touch screen alone with its own buttons and the button prompts are drawn larger (Settings > Controller > Prompt Size). The app's menu button has a new Touch screen item to change the setting. Auto and Hybrid work as before
+
+### Fixed
+- Co-op: a screen left black after a story scene ends now fades back in after a few seconds, and the scene's holds on the player are let go
+- Co-op: a finished building left waiting for completion ("one more minute") is completed by the host after a minute and a half, and a building a visitor completes is completed for the host too
+- Co-op: things that could wait for ever now end with a line in the log: a talk held by a stuck scene (5 minutes), a Pokémon that kept following after its story was over, a trip to another area that never finished loading, a stuck PC menu and the name prompt
+- Co-op: what a visitor does in a story step (quest progress, a step played) reaches the host even when the visitor's step ends while the host is busy, and late or old messages from before an area change are refused instead of applied
+- Co-op: the game treats the visitor as the player when the host acts for them
+- Co-op: players whose game was set up from different builds are told so when they join, instead of playing out of step. Every player needs this version
+- Co-op: a story stage's building state (the story's rebuilt center, and the stage 2 story step that marks it) now comes from the host on every player, so it no longer goes back when another player hosts the next session; more co-op log lines for building completions, crops, the honey gift and the relic event
+- Co-op: when a visitor finishes one of the buildings that completes without the builder's confirm talk, the host's game now completes it, so every player sees the same finished building and the story waiting on it goes on.
+- Co-op: choosing a Cloud Island in Link Play now says Cloud Islands aren't available in co-op (play them outside a co-op session), instead of the general Link Play notice
+- Co-op: a Pokémon request the game binds to one player (such as Piplup's shower) can be finished by any player of the session, and closes for everyone once it is handed in, instead of staying open in the other players' Requests app
+- Co-op: what one player starts or befriends in the shared town counts for every player: a finished job (such as Frillish's) can be collected by any player, and the town's Pokémon treat every player as their own in talks, lists and reactions. Needs **Set up again**
+- Co-op: what a visitor puts in a Pokémon's container (such as DJ Rotom's CDs) now stays in the shared world, where every player sees it, instead of moving to the host's PC box when the visitor leaves. Items already stuck there move back into the world when the host next enters the area. Needs **Set up again**
+- Co-op: a visitor is now offered the talk with the builder that confirms a finished building, and when they confirm it the host's game completes it, so the building is done for everyone and the story that waits for it goes on. A building left waiting in an old save is finished the same way by whichever player talks to the builder. Works when both players have this version; with an older one it behaves as before. Update: Set up again (relinks the game; saves and shaders are kept)
+- Co-op: a story step a visitor starts is no longer taken back by the host when the host's answer reaches the visitor late, so the walk or follow it starts (such as Gardevoir's "follow me") happens
+- Co-op: a story step a visitor plays is no longer played a second time by the host when the visitor's connection lags for a few seconds; if the visitor leaves in the middle of it, the host carries on from where the visitor was instead of starting it over
+- Co-op: a story step a visitor played now counts as played on the host too, so the story goes on after it. The screen no longer stays black after the Mewtwo scene, and its music and Tinkmaster's line follow. Saves already stuck there repair themselves when the host next loads the area
 
 ## 0.23.1 (build A: Amarok Hotfix a1)
 
@@ -48,6 +100,7 @@
 - On Linux and macOS, freeze reports show each thread's own processor time. Every thread showed the same few milliseconds
 - Mods whose settings file has decimal numbers (such as 0.25) load on Linux with a language that writes decimals with a comma (Portuguese, German and others). The launcher refused them with "a bad number" and could save settings with a comma
 - On Linux and macOS, the launcher asks for the game files again when the folder it remembered was moved or deleted. It used to offer Continue setup, which stopped at once with "Choose usable game files first." every time
+- In co-op, the screen no longer stays black after the tower is finished in the sky area: that scene ends on a black screen that the game should lift once it is over, and in a co-op session it never did. Now the picture comes back a few seconds after such a scene if nothing else brings it back. Saves stuck there need nothing done: play the scene again
 - On the Linux build started from Steam, the controller's gyro works with Steam Input on: Steam hides the real controller and its stand-in has no motion sensor, so the gyro read nothing. Steam's overlay and Quick Access menu also no longer press buttons in the game while they are open
 
 ## 0.22.5 (build Z: Zebra Hotfix a5)

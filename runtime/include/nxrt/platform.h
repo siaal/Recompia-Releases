@@ -60,6 +60,9 @@ enum class FullscreenMode { Windowed, Borderless, Exclusive };
 // reports the new state or ~2 s.
 bool set_fullscreen(FullscreenMode mode, int w = 0, int h = 0, float hz = 0.f);
 FullscreenMode fullscreen_mode();
+// One log-ready line about the window: its mode, SDL window flags, the display it is on (number and bounds) and its rect. False
+// (and "no window") without a window.
+bool describe_window(char* out, int cap);
 float display_refresh_hz();                   // refresh rate of the display the window is on (desktop mode), 0 if unknown
 // The rate the screen runs at now, 0 if unknown. Android: Display.getRefreshRate (the mode the system picked after the frame rate vote,
 // battery saver and the player's peak rate; JNI, so about once a second); else the desktop mode of the window's display.

@@ -85,6 +85,9 @@ struct Kind {
 
 using Id = uint32_t;   // 0: none
 
+// give_up()'s why when the owner node left the session (on_member): a kind tells a leave from a silence by it.
+inline constexpr const char* kOwnerLeft = "owner left";
+
 // A claim of kind k on key for owner (a node). An equal (kind, key) is replaced (its old owner logged). Never fails.
 Id take(const Kind& k, uint64_t key, int owner);
 // The owner's code says the claim is live (a local kind's renew; a beaten kind's local beat): its next look is a ttl from now.
@@ -94,6 +97,19 @@ bool end(Id id, const char* why);
 // The claim of kind k on key (0: none), and its owner.
 Id find(const Kind& k, uint64_t key);
 bool held(const Kind& k, uint64_t key, int* owner = nullptr);
+// The owner's word from its last beat (beat_mine's word, the kind's own meaning); 0 before any beat or for no such claim.
+uint32_t word(Id id);
+// A claim's generation: per (kind, key) a counter that goes up by one at every take() of it (a replace too) and never goes back, so a
+// message made for an earlier claim of the same key is told from the current one. 0 for no such claim. gen_of: the counter of a
+// (kind, key) whether or not a claim lives on it now (0: never taken).
+uint32_t gen(Id id);
+uint32_t gen_of(const Kind& k, uint64_t key);
+// The authority: a message `what` from node about the claim of kind k on key says it holds generation gen. False (refuse
+// "claim.stale_gen", flight claim op 4, both generations in the line) when that claim is node's and has another generation; true for
+// gen 0 (the sender does not know it), no such claim here or another owner (the callers' own paths say that).
+bool gen_ok(int node, const Kind& k, uint64_t key, uint32_t gen, const char* what);
+// Gives one claim up by the authority's own call (its give-up action runs, the line says why); false when there was no such claim.
+bool give_up_claim(Id id, const char* why);
 // The consecutive Unknown looks of a claim (what renew_max counts; 0 also for no such claim): the bounded asks' try count.
 uint32_t unknowns(Id id);
 // The claims of one kind, for a newcomer's copy (key and owner, oldest first).
@@ -114,7 +130,9 @@ std::vector<Owned> owned(int node);
 size_t give_up_owned(int node, const char* why);
 
 // The owner side: this process still holds (kind, key); it goes out in the next ClaimBeat (on the authority: beaten at once).
-void beat_mine(const Kind& k, uint64_t key);
+// word: what the kind tells the authority with each beat (a record claim: its run's pc + 1, 0 while it waits); the latest wins.
+// gen: the generation of the claim the owner was granted (0: not known: the authority does not test it); it goes out with the beat.
+void beat_mine(const Kind& k, uint64_t key, uint32_t word = 0, uint32_t gen = 0);
 // ClaimBeat (pkp_coop_link.cpp).
 void on_beat_message(::Ctx* c, int from, uint8_t origin, wire::Reader& r);
 
@@ -129,7 +147,8 @@ bool in_window(int node);
 
 // For pkp_coop_lease_beat.cpp only: the registry's side of a beat.
 namespace detail {
-void beaten(int node, uint8_t kind, uint64_t key);        // a beat from node for (kind, key)
+void beaten(int node, uint8_t kind, uint64_t key, uint32_t word, uint32_t gen = 0);   // a beat from node for (kind, key), with its word
+                                                                                    // and the generation it holds (0: unknown)
 void in_window(int node, bool in);                        // node's beat says whether it is in its own trip window
 void beat_tick();                                         // the marks out, every kBeatEvery
 void beat_reset();

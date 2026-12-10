@@ -18,7 +18,7 @@ import { confirm, errText, esc, field, icon, row, segmented, select, slider, toa
 import { store } from '../store.js';
 import { gamePhase } from '../action.js';
 import { modLine, modState, sharingText } from '../achievements-model.js';
-import { allowQuestion, badges, byLine, canMove, cardAction, cardSummary, detailsView, installQuestion, isSlider, keepScope, lockAction, modsTabs, nativeLine, nextVote, openingTab, ratingState, reviewNotice, runsCode, scopeArgs, scopeOf, scopeOptions, settingValue, unlockQuestion } from '../mods-model.js';
+import { allowQuestion, availableTags, badges, byLine, canMove, cardAction, cardSummary, detailsView, hostsLine, installQuestion, isSlider, keepScope, lockAction, modsTabs, nativeLine, nextVote, openingTab, ratingState, reviewNotice, runsCode, scopeArgs, scopeBadge, scopeOf, scopeOptions, settingValue, tagLabel, unlockQuestion } from '../mods-model.js';
 import { NATIVE_MODS } from '../settings-schema.js';
 import { mountPanel } from './settings/panel.js';
 
@@ -44,6 +44,7 @@ export async function render(el, ctx) {
   let listError = '';
   let catalog = null;     // mods_catalog
   let catalogError = '';
+  let activeTag = '';       // Browse category filter ('' = All)
   let ratings = null;     // mods_ratings: { available, counts, mine, offline }; null until read (or when it could not be)
   let rating = false;     // a vote is on its way
   let busy = false;      // a change or an install is on its way: every control waits
@@ -142,7 +143,7 @@ export async function render(el, ctx) {
         </button>
         ${enabled}
       </div>
-      <div class="cluster">${badges(m).map(chip).join('')}</div>
+      <div class="cluster">${badges(m).map(chip).join('')}${(m.tags || []).map((tag) => chip({ text: tagLabel(tag), kind: '' })).join('')}</div>
       ${msg}
       ${opened ? `${m.description ? `<p class="mod-desc">${esc(m.description)}</p>` : ''}
       ${achievementsHtml(m)}
@@ -184,9 +185,10 @@ export async function render(el, ctx) {
       installed: `<span class="chip ok">${icon('check')}${esc(t('Installed'))}</span>`,
       soon: `<span class="chip">${esc(t('Coming soon'))}</span>`,
     }[act];
-    const chips = c.soon ? [] : [{ text: c.gameplay ? t('Changes gameplay') : t('Looks only'), kind: c.gameplay ? 'warn' : '' }];
+    const chips = c.soon ? [] : [scopeBadge(c)];
     if (runsCode(c)) chips.push({ text: t('Runs code on your PC'), kind: 'warn' });
     if (c.network.length || c.warnings.includes('network')) chips.push({ text: t('Goes online'), kind: '' });
+    const tagButtons = c.soon ? '' : (c.tags || []).map((tag) => `<button class="btn quiet sm mod-tag ${activeTag === tag ? 'on' : ''}" data-act="tag" data-tag="${esc(tag)}">${esc(tagLabel(tag))}</button>`).join('');
     const summary = cardSummary(c);
     const r = ratingState(c, ratings);
     const thumb = (vote, ic, n, label) => `<button class="btn quiet sm mod-vote ${r.mine === vote ? 'on' : ''}" data-act="rate" data-id="${i}" data-vote="${vote}"
@@ -200,7 +202,7 @@ export async function render(el, ctx) {
         </div>
       </div>
       ${summary ? `<p class="mod-desc">${esc(summary)}</p>` : ''}
-      <div class="cluster">${chips.map(chip).join('')}${c.installed && c.newer ? `<span class="chip">${esc(t('{version} installed', { version: c.installed }))}</span>` : ''}</div>
+      <div class="cluster">${chips.map(chip).join('')}${tagButtons}${c.installed && c.newer ? `<span class="chip">${esc(t('{version} installed', { version: c.installed }))}</span>` : ''}</div>
       <div class="cluster mod-actions"><button class="btn quiet sm" data-act="details" data-id="${i}">${icon('info')}${esc(t('Details'))}</button>${linkButton(c.page || c.source, t('Mod page'))}${votes}<span class="grow"></span>${button}</div>
     </section>`;
   }
@@ -215,10 +217,20 @@ export async function render(el, ctx) {
     const rated = !ratings ? '' : ratings.available ? t('Rate a mod with thumbs up or down; you do not need to install it. Counts update within a few minutes.')
       : t('Ratings are not available in this build.');
     const ratingNote = rated ? `<p class="faint mods-rating-note">${esc(rated)}</p>` : '';
-    const cards = catalog.mods.length
-      ? catalog.mods.map(cardHtml).join('')
-      : `<div class="empty glass">${icon('puzzle')}<strong>${esc(t('No mods for this game version yet'))}</strong></div>`;
-    return offline + notice + ratingNote + cards + links;
+    const tags = availableTags(catalog.mods, catalog.tags);
+    if (activeTag && !tags.includes(activeTag)) activeTag = '';
+    const filterBar = tags.length
+      ? `<div class="cluster mods-tags"><button class="btn sm ${activeTag === '' ? 'primary' : 'quiet'}" data-act="tag" data-tag="">${esc(t('All'))}</button>${tags
+          .map((tag) => `<button class="btn sm ${activeTag === tag ? 'primary' : 'quiet'}" data-act="tag" data-tag="${esc(tag)}">${esc(tagLabel(tag))}</button>`)
+          .join('')}</div>`
+      : '';
+    const shown = catalog.mods.map((c, i) => ({ c, i })).filter(({ c }) => !activeTag || (!c.soon && Array.isArray(c.tags) && c.tags.includes(activeTag)));
+    const cards = !catalog.mods.length
+      ? `<div class="empty glass">${icon('puzzle')}<strong>${esc(t('No mods for this game version yet'))}</strong></div>`
+      : shown.length
+        ? shown.map(({ c, i }) => cardHtml(c, i)).join('')
+        : `<div class="empty glass">${icon('puzzle')}<strong>${esc(t('No mods match this tag'))}</strong></div>`;
+    return offline + notice + ratingNote + filterBar + cards + links;
   }
 
   // a redraw keeps the focus on the same control (the pad and the keyboard must not lose their place)
@@ -226,7 +238,7 @@ export async function render(el, ctx) {
     const a = document.activeElement;
     if (!el.contains(a)) return null;
     if (a.id) return `#${CSS.escape(a.id)}`;
-    if (a.dataset.act) return `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${CSS.escape(a.dataset.id)}"]` : ''}${a.dataset.vote ? `[data-vote="${a.dataset.vote}"]` : ''}`;
+    if (a.dataset.act) return `[data-act="${a.dataset.act}"]${a.dataset.id ? `[data-id="${CSS.escape(a.dataset.id)}"]` : ''}${a.dataset.vote ? `[data-vote="${a.dataset.vote}"]` : ''}${a.dataset.tag !== undefined ? `[data-tag="${CSS.escape(a.dataset.tag)}"]` : ''}`;
     return a.name ? `input[name="${a.name}"]:checked` : null;
   }
 
@@ -459,6 +471,7 @@ export async function render(el, ctx) {
       case 'install': return install(id);
       case 'details': return details(id);
       case 'rate': return rate(id, Number(b.dataset.vote));
+      case 'tag': activeTag = activeTag === b.dataset.tag ? '' : (b.dataset.tag || ''); return draw();
       case 'folder': return api.openModsDir().catch((err) => toast(errText(err), 'error'));
       case 'link': return api.openLink({ url: b.dataset.url }).catch((err) => toast(errText(err), 'error'));
       case 'refresh': return loadCatalog(true);

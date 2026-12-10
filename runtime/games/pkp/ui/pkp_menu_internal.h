@@ -18,6 +18,7 @@
 #include "core/pkp_layout.h"
 #include "play_game.h"
 #include "ui/pkp_menu_picture.h"
+#include "ui/pkp_select.h"
 
 namespace nxrt::games::pkp::menu_detail {
 
@@ -67,6 +68,13 @@ struct State {
     std::vector<Layout> layouts;
     std::vector<Pane> panes;
     int hovered = -1, focused = -1, cursor = -1, slider = -1;
+    bool pointer_select_active = false;
+    play::Act pointer_activate = play::Act::None;
+    select::Target pointer_select_target{};
+    uint32_t pointer_select_ticket = 0;
+    bool pointer_tab_active = false;
+    int pointer_tab_target = -1, pointer_tab_index = -1;
+    std::chrono::steady_clock::time_point pointer_tab_started{}, pointer_tab_last{}, pointer_tab_progress{};
     // how pick() found the selection (menus outside play, see pick_extend): 0 the cursor's rule, 1 promoted to the list entry that holds
     // the cursor's part, 2 sibling instances of one button layout (group = their entry panes)
     int mode = 0;

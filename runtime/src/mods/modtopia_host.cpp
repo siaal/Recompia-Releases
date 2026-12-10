@@ -50,11 +50,26 @@ std::string utf8_of(const stdfs::path& p) {
 }
 
 // The embedded mappings (third_party/modtopia/mappings) into dir, each file written when it is missing or its bytes differ (the launcher
-// writes the same files from its own copy).
+// writes the same files from its own copy). When `.managed` names a Modtopia version at least as new as the built-in core, newer
+// downloaded mappings are preserved and only missing files are filled in from the embedded fallback.
 void write_mappings(const std::string& dir) {
+    const stdfs::path base = stdfs::u8path(dir);
+    const stdfs::path managed = base / ".managed";
+    bool preserve_existing = false;
+    if (std::ifstream min(managed, std::ios::binary); min) {
+        const std::string ver = text::trim(std::string(std::istreambuf_iterator<char>(min), {}));
+        if (!ver.empty() && mt_version_compare(ver.c_str(), MT_CORE_VERSION) >= 0) {
+            preserve_existing = true;
+        } else {
+            min.close();
+            std::error_code ec;
+            stdfs::remove(managed, ec);
+        }
+    }
     for (const ModtopiaMapping& m : kModtopiaMappings) {
-        const stdfs::path p = stdfs::u8path(dir) / m.name;
+        const stdfs::path p = base / m.name;
         const std::string_view want(reinterpret_cast<const char*>(m.data), m.size);
+        if (preserve_existing && stdfs::is_regular_file(p)) continue;
         std::ifstream in(p, std::ios::binary);
         const std::string have = in ? std::string(std::istreambuf_iterator<char>(in), {}) : std::string();
         in.close();
@@ -102,26 +117,27 @@ size_t read_built(const std::string& path, const MtBackend& be) {
 // returns from the game function. An entry stop that call_original asked to skip carries on into the function this once.
 void on_inline(::Ctx* c, uint64_t addr, void*) {
     Stop s{c, addr};
-    mt_hook_dispatch(host().L, addr, &s);
+    core_api().hook_dispatch(host().L, addr, &s);
 }
 int on_mid(::Ctx* c, uint64_t addr, void*) {
     Stop s{c, addr};
-    return mt_hook_dispatch(host().L, addr, &s) == MT_HANDLED ? 1 : 0;
+    return core_api().hook_dispatch(host().L, addr, &s) == MT_HANDLED ? 1 : 0;
 }
 int on_entry(::Ctx* c, uint64_t addr, void*) {
     if (detail::take_skip(addr)) return 0;
     Stop s{c, addr};
-    return mt_hook_dispatch(host().L, addr, &s) == MT_HANDLED ? 1 : 0;
+    return core_api().hook_dispatch(host().L, addr, &s) == MT_HANDLED ? 1 : 0;
 }
 
 // One runtime hook at every address a mod that is on uses and the game build has, by the site that was built there.
 void register_hooks(MtLoader* L) {
+    const auto& api = core_api();
     std::vector<uint64_t> done;
-    for (int i = 0, n = mt_loader_point_count(L); i < n; ++i) {
+    for (int i = 0, n = api.loader_point_count(L); i < n; ++i) {
         uint64_t addr = 0;
         int kind = 0;
         const char *mod = nullptr, *name = nullptr;
-        if (mt_loader_point(L, i, &addr, &kind, &mod, &name) != MT_OK || !addr) continue;
+        if (api.loader_point(L, i, &addr, &kind, &mod, &name) != MT_OK || !addr) continue;
         if (std::find(done.begin(), done.end(), addr) != done.end()) continue;
         const auto it = host().built.find(addr);
         if (it == host().built.end()) continue;   // not built in: the core turns the mod off at start (hook_built_in)
@@ -138,13 +154,14 @@ void register_hooks(MtLoader* L) {
 // folders wait with its code: the core lists them at scan although its code is off this time (no_code), and drops them only when the
 // patches step builds the list again, so without this a code mod's files would be served or not depending on whether any patch applied.
 void lay_overlay(MtLoader* L) {
+    const auto& api = core_api();
     std::vector<std::string> roots;
-    for (int i = 0, n = mt_loader_overlay_count(L); i < n; ++i) {
-        const char* r = mt_loader_overlay_root(L, i);
+    for (int i = 0, n = api.loader_overlay_count(L); i < n; ++i) {
+        const char* r = api.loader_overlay_root(L, i);
         if (!r) continue;
         if (host().code_held) {
-            const char* id = mt_loader_overlay_mod(L, i);
-            const MtModInfo* m = id ? mt_loader_info(L, mt_loader_find(L, id)) : nullptr;
+            const char* id = api.loader_overlay_mod(L, i);
+            const MtModInfo* m = id ? api.loader_info(L, api.loader_find(L, id)) : nullptr;
             if (m && (m->flags & MT_MOD_HAS_CODE)) continue;
         }
         roots.emplace_back(r);
@@ -154,19 +171,20 @@ void lay_overlay(MtLoader* L) {
 
 // A new loader on the host's folders, the mods found and resolved. no_code: no code mod is loaded this time (data mods still are).
 MtLoader* open_loader(const MtBackend& be, bool no_code) {
+    const auto& api = core_api();
     detail::Host& h = host();
     MtOptions o{};
     o.mods_dir = h.mods_dir.c_str();
     o.mappings_dir = h.mappings_dir.c_str();
     o.no_code = no_code ? 1 : 0;
-    MtLoader* L = mt_loader_new(&o, &be);
+    MtLoader* L = api.loader_new(&o, &be);
     if (!L) {
         NXLOG_E(kTag, "mods: the mod loader could not start");
         return nullptr;
     }
-    if (mt_loader_scan(L) < 0) {
+    if (api.loader_scan(L) < 0) {
         NXLOG_E(kTag, "mods: %s cannot be read, none loaded", h.mods_dir.c_str());
-        mt_loader_free(L);
+        api.loader_free(L);
         return nullptr;
     }
     return L;
@@ -175,9 +193,10 @@ MtLoader* open_loader(const MtBackend& be, bool no_code) {
 // The code mods that are on after the scan, those with code the player has not allowed (new, or changed since the launcher recorded the
 // player's yes) when fresh, the others otherwise.
 std::vector<std::string> code_mods(MtLoader* L, bool fresh) {
+    const auto& api = core_api();
     std::vector<std::string> out;
-    for (int i = 0, n = mt_loader_count(L); i < n; ++i) {
-        const MtModInfo* m = mt_loader_info(L, i);
+    for (int i = 0, n = api.loader_count(L); i < n; ++i) {
+        const MtModInfo* m = api.loader_info(L, i);
         if (m && m->state == MT_STATE_OK && (m->flags & MT_MOD_HAS_CODE) && !(m->flags & MT_MOD_NEW_CODE) == !fresh) out.emplace_back(m->id);
     }
     return out;
@@ -186,36 +205,47 @@ std::vector<std::string> code_mods(MtLoader* L, bool fresh) {
 // After a start with code held: one line a new mod, and the reason in each held code mod's message (the in-game Mods list shows it). The
 // note goes in after mt_loader_start, which sets the message of each code mod it leaves off.
 void report_held(MtLoader* L, const std::vector<std::string>& waiting) {
+    const auto& api = core_api();
     for (const std::string& id : host().new_code) {
-        const MtModInfo* m = mt_loader_info(L, mt_loader_find(L, id.c_str()));
+        const MtModInfo* m = api.loader_info(L, api.loader_find(L, id.c_str()));
         NXLOG_W(kTag, "mods: %s %s has new or changed code: allow it in the launcher's Mods page", id.c_str(), m ? m->version : "?");
-        mt_loader_note(L, id.c_str(), "new or changed code: allow it in the launcher's Mods page");
+        api.loader_note(L, id.c_str(), "new or changed code: allow it in the launcher's Mods page");
         notices::post("mods:" + id, std::string("Mod ") + (m && m->name && *m->name ? m->name : id.c_str()) +
                       " has new or changed code and did not run: allow it in the launcher's Mods page", 12);
     }
     for (const std::string& id : waiting)
-        mt_loader_note(L, id.c_str(), "waits until the new code of another mod is allowed in the launcher's Mods page");
+        api.loader_note(L, id.c_str(), "waits until the new code of another mod is allowed in the launcher's Mods page");
 }
 
 // For bug reports, once the mods are started, patched and checked: one line a mod (its state this run, id, version, what it holds, and the
-// core's message: why it is off, or a note), then the gameplay mods every player of a Link Play session needs (gameplay_mods()).
+// core's message: why it is off, or a note), then the Link Play mods (all-player and host-only).
 void log_mods(MtLoader* L) {
-    for (int i = 0, n = mt_loader_count(L); i < n; ++i) {
-        const MtModInfo* m = mt_loader_info(L, i);
+    const auto& api = core_api();
+    for (int i = 0, n = api.loader_count(L); i < n; ++i) {
+        const MtModInfo* m = api.loader_info(L, i);
         if (!m) continue;
         const int f = m->flags;
         const char* state = m->state == MT_STATE_OK ? "on" : m->state == MT_STATE_OFF ? "off" : "error";
+        const char* sc = f & MT_MOD_GAMEPLAY ? " [gameplay]" : f & MT_MOD_HOST_ONLY ? " [host]" : f & MT_MOD_LOCAL ? " [local]" : "";
+        const bool has_tags = m->tags && *m->tags;
         const bool msg = m->message && *m->message;
-        NXLOG_AT(m->state == MT_STATE_ERROR ? LogLevel::Warn : LogLevel::Info, kTag, "mods: %-5s %s %s%s%s%s%s%s%s%s%s", state, m->id, m->version,
+        NXLOG_AT(m->state == MT_STATE_ERROR ? LogLevel::Warn : LogLevel::Info, kTag, "mods: %-5s %s %s%s%s%s%s%s%s%s%s%s%s%s", state, m->id, m->version,
                  f & MT_MOD_HAS_CODE ? " [code]" : "", f & MT_MOD_NEW_CODE ? " [new code]" : "", f & MT_MOD_HAS_DATA ? " [data]" : "",
-                 f & MT_MOD_HAS_PATCHES ? " [patches]" : "", f & MT_MOD_LAYEREDFS ? " [LayeredFS]" : "", f & MT_MOD_GAMEPLAY ? " [gameplay]" : "",
+                 f & MT_MOD_HAS_PATCHES ? " [patches]" : "", f & MT_MOD_LAYEREDFS ? " [LayeredFS]" : "", sc,
+                 has_tags ? " [" : "", has_tags ? m->tags : "", has_tags ? "]" : "",
                  msg ? ": " : "", msg ? m->message : "");
     }
+    auto join = [](const std::vector<std::string>& items) {
+        std::string list;
+        for (const std::string& s : items) list += (list.empty() ? "" : ", ") + s;
+        return list;
+    };
     const std::vector<std::string> gameplay = gameplay_mods();
-    if (gameplay.empty()) return;
-    std::string list;
-    for (const std::string& g : gameplay) list += (list.empty() ? "" : ", ") + g;
-    NXLOG_I(kTag, "mods: Link Play: every player in a session needs these gameplay mods: %s", list.c_str());
+    if (!gameplay.empty())
+        NXLOG_I(kTag, "mods: Link Play: every player in a session needs these gameplay mods: %s", join(gameplay).c_str());
+    const std::vector<std::string> host_only = host_mods();
+    if (!host_only.empty())
+        NXLOG_I(kTag, "mods: Link Play: host-only mods (only the host needs these): %s", join(host_only).c_str());
 }
 
 // A comma- or blank-separated ini list (the launcher writes `a, b`).
@@ -263,12 +293,14 @@ void start(const StartOptions& opt) {
         return;
     }
     h.mods_dir = utf8_of(mods_dir);
-    h.mappings_dir = utf8_of(stdfs::absolute(stdfs::u8path(gi.mods->mappings_dir), ec));
+    const stdfs::path mappings_path = stdfs::absolute(stdfs::u8path(gi.mods->mappings_dir), ec);
+    h.mappings_dir = utf8_of(mappings_path);
     h.host_name = std::string(gi.mods->host) + (opt.host_version && *opt.host_version ? std::string(" ") + opt.host_version : std::string());
     h.game_version = gi.version;
     const Module* main = module_by_name("main");
     h.build_id = main ? main->build_id() : std::string();
     h.save_dir = services::save_dir();
+    detail::load_dynamic(utf8_of(mappings_path.parent_path()));
     write_mappings(h.mappings_dir);
 
     // HOST.md section 3, before the game's first instruction: find and resolve the mods, lay the data over the RomFS, start the code. The
@@ -278,12 +310,13 @@ void start(const StartOptions& opt) {
     // mt_loader_trust_mod). The core only flags it (MT_MOD_NEW_CODE) and would load it, and it has no per-mod switch for one run that is
     // not saved to the player's list. So when a mod that is on has new code, the loader is made again with no_code: no code mod runs this
     // time, the player's saved switches stay as they are, data-only mods still load.
+    const auto& api = core_api();
     const MtBackend be = detail::make_backend();
     MtLoader* L = open_loader(be, false);
     if (!L) return;
     h.new_code = code_mods(L, true);
     if (!h.new_code.empty()) {
-        mt_loader_free(L);   // nothing was started: it unloads nothing
+        api.loader_free(L);   // nothing was started: it unloads nothing
         h.code_held = true;
         if (!(L = open_loader(be, true))) return;
     }
@@ -292,38 +325,44 @@ void start(const StartOptions& opt) {
     if (!h.code_held) register_hooks(L);   // held: no code runs, so no handler could be at any point
     lay_overlay(L);
     const std::vector<std::string> waiting = h.code_held ? code_mods(L, false) : std::vector<std::string>();
-    const int code = mt_loader_start(L);
+    const int code = api.loader_start(L);
     if (code > 0) detail::install_input();   // the pads mods read and hold, only once a code mod runs
     if (h.code_held) report_held(L, waiting);
-    if (mt_loader_apply_patches(L) > 0) lay_overlay(L);
-    mt_loader_check_data(L);
+    if (api.loader_apply_patches(L) > 0) lay_overlay(L);
+    api.loader_check_data(L);
     log_mods(L);
     services::fsapi::romfs_game_release();
     services::fsapi::set_save_commit_listener(&on_save_committed);
 
     int on = 0;
-    const int found = mt_loader_count(L);
+    const int found = api.loader_count(L);
     for (int i = 0; i < found; ++i)
-        if (const MtModInfo* m = mt_loader_info(L, i); m && m->state == MT_STATE_OK) ++on;
+        if (const MtModInfo* m = api.loader_info(L, i); m && m->state == MT_STATE_OK) ++on;
     NXLOG_I(kTag, "mods: %d found, %d on, %d code; hooks built: %zu", found, on, code, built);
 }
 
 void frame() {
     detail::Host& h = host();
     if (MtLoader* L = h.L) {
+        const auto& api = core_api();
         // The saves committed since the last frame, on this thread, before this frame's FrameStart: the fs listener only queues them.
-        for (uint32_t n = h.saves_pending.exchange(0, std::memory_order_acq_rel); n; --n) mt_loader_save_written(L);
-        mt_loader_frame(L);
+        for (uint32_t n = h.saves_pending.exchange(0, std::memory_order_acq_rel); n; --n) api.loader_save_written(L);
+        api.loader_frame(L);
     }
 }
 
-std::vector<std::string> gameplay_mods() {
+namespace {
+std::vector<std::string> collect_mods(int (*fn)(MtLoader*, void (*)(void*, const char*), void*)) {
     std::vector<std::string> out;
     if (MtLoader* L = host().L)
-        mt_loader_gameplay_mods(L, [](void* user, const char* id) { static_cast<std::vector<std::string>*>(user)->emplace_back(id); }, &out);
+        fn(L, [](void* user, const char* id) { static_cast<std::vector<std::string>*>(user)->emplace_back(id); }, &out);
     std::sort(out.begin(), out.end());
     return out;
 }
+}  // namespace
+
+std::vector<std::string> gameplay_mods() { return collect_mods(core_api().loader_gameplay_mods); }
+std::vector<std::string> host_mods() { return collect_mods(core_api().loader_host_mods); }
 
 MtLoader* loader() { return host().L; }
 bool started_without() { return host().off; }

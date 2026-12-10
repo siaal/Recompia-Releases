@@ -542,6 +542,7 @@ function handle(cmd, args) {
       mockOnline = { online_asked: !!args.config.online_asked, online_name: args.config.online_name ?? '', online_salt: args.config.online_salt ?? '' };
       return null;
     case 'apply_branding': return null;
+    case 'griddb_hero': return args.url.split('/').pop();   // the window cannot load it here: the look shows its colours only
     case 'list_themes': return { packs: mockPacks };
     case 'add_theme': mockPacks.push({ folder: 'added-pack', name: 'Added Pack', version: 2, error: null, community: false, themes: [{ key: 'added-pack/one', name: 'One', background: null, background_position: null, colors: { accent: '#ff8fd0', base: '#240a1c' }, logo: null, mark: null }] }); return { name: 'Added Pack', themes: 1 };
     case 'remove_theme_pack': { const i = mockPacks.findIndex((p) => p.folder === args.pack); if (mockPacks[i]?.community) throw 'A community theme comes with the launcher and cannot be removed.'; if (i >= 0) mockPacks.splice(i, 1); if (mockTheme.startsWith(`${args.pack}/`)) mockTheme = ''; return null; }

@@ -9,6 +9,18 @@ body:
       description: What it should do, and what it would let you do that you cannot now.
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Game mode
+      description: Which way of playing it is for. Pick all that apply.
+      multiple: true
+      options:
+        - Singleplayer
+        - Multiplayer (Link Play)
+        - Seamless co-op
+    validations:
+      required: true
   - type: textarea
     id: why
     attributes:

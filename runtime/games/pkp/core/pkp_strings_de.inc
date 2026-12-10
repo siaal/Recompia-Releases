@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "Koop ist aus: Drücke im Launcher auf Erneut einrichten un
 T(CoopOffVersion, "Koop ist aus: Diese Spielversion passt nicht zu diesem Recompia-Build")
 T(CoopDoorsLinkMenu, "Im Koop steuert der Launcher die Sitzung: Link Play kann sie nicht ändern")
 T(CoopDoorsSendHome, "Im Koop kann niemand nach Hause geschickt werden: Jeder geht mit Speichern und beenden")
+T(CoopDoorsCloud, "Wolkeninseln gibt es im Koop nicht: Spiele sie allein, ohne Koop-Sitzung")
 T(CoopTeammate, "Dein Mitspieler")
 T(CoopTalkBusy, "{0} spricht gerade mit diesem Charakter.")
 T(CoopEscortStory, "Dieser Charakter begleitet dich für die Geschichte.")

@@ -58,6 +58,14 @@ bool session_call(uint32_t state) {
     }
 }
 
+// Of those, the ones on the way to a Cloud Island (online steps, island number, settings, trips, create / search / join, the list):
+// co-op keeps the group's shared state in m_CloudStageSaveData (pkp_coop_stage.cpp), so a Cloud Island has no co-op path and the
+// notice says so instead of the general one.
+bool cloud_island(uint32_t state) {
+    return (state >= 0x27 && state <= 0x2a) || (state >= 0x2e && state <= 0x31) || (state >= 0x3b && state <= 0x3d) || state == 0x40 ||
+           state == 0x42 || state == 0x43;
+}
+
 struct State {
     bool refusing = false;   // inside the Link Play screen's refusal (its own state entry runs again from there)
 };
@@ -70,14 +78,16 @@ State& st() {
 
 int on_link_menu(::Ctx* c) {
     const uint64_t screen = c->x[0];
-    if (!link::in_session() || !guest::ok(screen, layout::kLinkMenuState + 4)) return 0;
+    if (!link::in_session() || !guest::ok(screen, layout::kLinkMenuState + 8)) return 0;   // the state and the old one
     const uint32_t state = guest::rd<uint32_t>(screen + layout::kLinkMenuState);
     if (!session_call(state)) return 0;
     State& s = st();
     const uint32_t back = s.refusing ? kLinkPageState : kLinkFirstState;
-    NXLOG_I(kTag, "Co-op doors: the Link Play screen's state 0x%x (a session call) is refused in the co-op session, back to state %u", state,
-            back);
-    notices::post(kNotice, strings::get(base(), strings::Str::CoopDoorsLinkMenu), kNoticeSeconds);
+    const bool cloud = cloud_island(state);
+    NXLOG_I(kTag, "Co-op doors: the Link Play screen's state 0x%x (%s) is refused in the co-op session, back to state %u (was 0x%x)", state,
+            cloud ? "a Cloud Island step: Cloud Islands have no co-op path" : "a session call", back,
+            guest::rd<uint32_t>(screen + layout::kLinkMenuState + 4));
+    notices::post(kNotice, strings::get(base(), cloud ? strings::Str::CoopDoorsCloud : strings::Str::CoopDoorsLinkMenu), kNoticeSeconds);
     s.refusing = true;
     guest::call(c, base() + layout::kLinkMenuEnter, screen, back);
     s.refusing = false;

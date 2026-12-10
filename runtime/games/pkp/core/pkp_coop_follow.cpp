@@ -27,9 +27,10 @@
 //   The owner: the story step whose start made it (the running record's content and that content's quest, owner::running(); a
 //   member's ask carries its record's content). A newer start of the same creature owns it from then. Each escort is a claim (kind
 //   escort, local on the authority, owner the authority's node so a leader that leaves does not end it): every kEscortTtl the
-//   owner's quest is read: 3 renews; 4 gives it up, the escort is released ("its story step is over, no release came": the close
-//   cancelled the content, so no release record of it can still run, TANGROWTH-FOLLOW-RE G1..G3 after the fact); anything else
-//   (no quest, no owner, a quest at 1 / 2) renews for ever: a scripted release, the leader's word or the session's end ends it.
+//   owner's quest is read: 3 renews, up to kQuestMax; 4 gives it up, the escort is released ("its story step is over, no release
+//   came": the close cancelled the content, so no release record of it can still run, TANGROWTH-FOLLOW-RE G1..G3 after the fact);
+//   anything else (no quest, no owner, a quest at 1 / 2) renews kUnknownMax looks, then it is given up too: a scripted release, the
+//   leader's word or the session's end ends it sooner.
 //   The record in the save (pkp_coop_escort_marks.cpp): the game's own story mark of a creature, in the row the running game
 //   reads: the authority's own save, and on a member the copy of the host's rows it reads while visiting (a member's own save is
 //   never written). The game's own "is it the story's follower" answers then hold for an escort on every process, and the record
@@ -68,6 +69,7 @@
 //   recorded right before (pkp_coop_carry.cpp) and follow their leaders again in the next area.
 #include "core/pkp_coop_actor.h"
 #include "core/pkp_coop_follow_internal.h"
+#include "core/pkp_coop_mut.h"
 #include "core/pkp_coop_refuse.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -110,6 +112,8 @@ constexpr double kRetry = 2.0;              // the record is compared with the w
 constexpr double kSendEvery = 1.0;          // the record is sent at most this often
 constexpr double kGone = 30.0;              // a leader of unknown node absent this long has left
 constexpr double kEscortTtl = 30.0;         // an escort's owner is looked at this often
+constexpr double kQuestMax = 600.0;         // an escort whose owner's quest stays at 3 this long is given up (the scene never played)
+constexpr uint8_t kUnknownMax = 4;          // looks of an Unknown owner in a row (4 * kEscortTtl = 120 s) before the escort is given up
 constexpr size_t kEscorts = 16;
 
 constexpr refuse::Reason kNoSlot{"follow.no_slot", journal::Area::Quest, 30.0};
@@ -160,18 +164,31 @@ bool save_marks(State& s) {
 
 // An escort's claim (the authority): its owner's story step, by its quest's state (owner::live).
 lease::Live check_escort(uint64_t key, int) {
-    const Escort* e = escort_of(static_cast<uint16_t>(key));
-    return e ? owner::live(e->owner) : lease::Live::No;
+    Escort* e = escort_of(static_cast<uint16_t>(key));
+    if (!e) return lease::Live::No;
+    const lease::Live live = owner::live(e->owner);
+    if (live != lease::Live::Yes) {
+        e->yes_since = 0.0;
+        if (live == lease::Live::Unknown && COOP_MUT_IF("escort_caps")) return lease::Live::Yes;
+        return live;
+    }
+    const double now = qpc::seconds();
+    if (!e->yes_since) e->yes_since = now;
+    if (now - e->yes_since < kQuestMax || COOP_MUT_IF("escort_caps")) return lease::Live::Yes;
+    NXLOG_W(kTag, "Co-op follow: escort %u given up: owner %s unchanged for %.0f s", e->data, owner::text(e->owner).c_str(),
+            now - e->yes_since);
+    return lease::Live::No;
 }
 // Given up (the owner's quest is closed): released at the next look, which has a Ctx and a safe moment.
 void give_up_escort(uint64_t key, int, const char* why) {
     State& s = st();
     const uint16_t data = static_cast<uint16_t>(key);
     if (escort_of(data) && std::find(s.over.begin(), s.over.end(), data) == s.over.end()) s.over.push_back(data);
-    NXLOG_I(kTag, "Co-op follow: escort %u given up (%s): its story step is over and no release came; it is released at the next look",
-            data, why);
+    const Escort* e = escort_of(data);
+    NXLOG_W(kTag, "Co-op follow: escort %u given up (%s), owner %s: no release came; it is released at the next look", data, why,
+            e ? owner::text(e->owner).c_str() : "gone");
 }
-constexpr lease::Kind kEscortKind{lease::KindId::Escort, "escort", kEscortTtl, false, &check_escort, &give_up_escort, 0, true};
+constexpr lease::Kind kEscortKind{lease::KindId::Escort, "escort", kEscortTtl, false, &check_escort, &give_up_escort, kUnknownMax, true};
 
 // ---- the authority: the record ----
 

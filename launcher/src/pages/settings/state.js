@@ -9,6 +9,7 @@ import { backupDetail, backupText } from '../backups.js';
 import { pickerChannel, pickerVersion } from '../version-picker.js';
 import { pickerNote } from '../../version-model.js';
 import { getPacks } from '../../themes.js';
+import { chosenArt } from '../../look-art.js';
 
 let lastSection = 'display';   // coming back to Settings lands where the player was
 
@@ -78,6 +79,8 @@ export function env(st) {
     steamBusy: st.steamBusy,
     themePacks: getPacks().filter((p) => !p.community),   // the player's own: the community packs come with the launcher
     themeBusy: st.themeBusy,
+    lookArt: st.lookArt ?? { hasKey: false, heroes: [] },   // the background picker (settings/look-art.js)
+    lookArtUrl: chosenArt(gameOf(st.game)?.look)?.url ?? '',
     backupDetail: backupDetail(st.backups),
     importing: st.importing,
     importResult: st.importResult,

@@ -55,6 +55,8 @@ uint8_t own_index();
 void learn_index(int node, uint8_t index, const char* from);
 // The authority: the member node whose Link Play index (a character's member index) this is, or -1 (the authority's own, or not learned).
 int node_of(uint8_t index);
+// The authority: the Link Play index learned for member node (its character's member index), or -1 (not learned).
+int member_index(int node);
 // The authority: node holds the character (lock key, u16 actor id) for cause: the game's byte names node's index from the next frame.
 void hold(int node, uint32_t key, uint16_t actor, Cause cause);
 // The authority: node's hold for cause ended (why). With no cause left, the byte is freed after kClearAfter if it still names node.

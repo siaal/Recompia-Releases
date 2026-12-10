@@ -1,5 +1,6 @@
-Modtopia (MIT, `LICENSE`), based on 0.6.1 with local API 0.7 save identity and core 0.8 profile overrides. The runtime links
-the core as `nxrt_modtopia` and embeds the mappings. Preserve these local extensions when updating the vendored sources.
+Modtopia (MIT, `LICENSE`), synced from `Dittobyte/modtopia` (exact revision pinned in `PIN`) with `mt_config.c` account-override layers and
+`save_identity` upstreamed. The runtime and launcher link the static fallback core and upgrade in place when the launcher downloads a
+newer ABI-compatible release from `Dittobyte/modtopia`. Use `tools/scripts/sync_modtopia.py` to pull upstream updates cleanly.
 
 All mods inherit global settings from `config/<mod-id>.toml` (falling back to manifest defaults) and global enabled states from
 `mods/modtopia.toml`. A profile may override individual keys in `config/accounts/<32-hex-account-key>/<mod-id>.toml`, and enabled

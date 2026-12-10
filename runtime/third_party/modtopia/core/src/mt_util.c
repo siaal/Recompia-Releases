@@ -438,3 +438,17 @@ int mt_walk_files(const char *root, void (*fn)(void *user, const char *rel), voi
     walk_t w = {root, (char *)"", fn, user};
     return mt_list_dir(root, walk_entry, &w);
 }
+
+/* ---------------------------------------------------------------- a clock that only goes forward, in nanoseconds */
+uint64_t mt_time_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000000ull + (uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ull / (uint64_t)f.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
+}

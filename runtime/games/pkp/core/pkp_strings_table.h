@@ -19,6 +19,7 @@ S(CoopOffVersion, Overlay, "Co-op is off: this game version doesn't match this R
 // co-op: the game's own session menus, refused (pkp_coop_doors.cpp)
 S(CoopDoorsLinkMenu, Overlay, "In co-op, the launcher runs the session: Link Play can't change it")
 S(CoopDoorsSendHome, Overlay, "In co-op, teammates can't be sent home: each player leaves with Save and Quit")
+S(CoopDoorsCloud, Overlay, "Cloud Islands aren't available in co-op: play them outside a co-op session")
 // co-op: the message log (pkp_coop_notice.cpp and the modules that post to it)
 S(CoopTeammate, Log, "Your teammate")
 S(CoopTalkBusy, Log, "{0} is talking with this character.")

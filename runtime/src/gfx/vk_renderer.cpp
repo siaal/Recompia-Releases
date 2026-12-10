@@ -180,6 +180,11 @@ struct Renderer::Impl {
     };
     std::vector<Target> targets;
     bool dirty = true;
+    const char* dirty_why = "first frame";     // why the next recreate runs, for its log line (#1212)
+    void mark_dirty(const char* why) {
+        dirty = true;
+        dirty_why = why;
+    }
     // The swapchain is IDENTITY on a rotated surface: Android then answers every acquire and present with VK_SUBOPTIMAL_KHR, which
     // only says the picture is not pre-rotated. Rebuilding on it made a new swapchain every frame; size changes still come as
     // OUT_OF_DATE or a new window pixel size.
@@ -496,7 +501,7 @@ struct Renderer::Impl {
         return ok;
     }
 
-    bool recreate(uint32_t want_w, uint32_t want_h) {
+    bool recreate(uint32_t want_w, uint32_t want_h, const char* why) {
         dev->wait_idle();
         if (dev->device_lost()) return false;
         if (headless) {
@@ -532,7 +537,7 @@ struct Renderer::Impl {
             active = requested;
             dirty = false;
             st.swapchain_creates++;
-            NXLOG_I(kTag, "offscreen targets: %u x %ux%u", count, want_w, want_h);
+            NXLOG_I(kTag, "offscreen targets: %u x %ux%u (%s)", count, want_w, want_h, why);
             return true;
         }
 
@@ -698,6 +703,12 @@ struct Renderer::Impl {
         st.swapchain_creates++;
         NXLOG_I(kTag, "swapchain %ux%u, %u images, format %d, color space %d (%s), present mode %s%s", ext.width, ext.height, count, static_cast<int>(format),
                 static_cast<int>(color_space), extras::output_kind_name(kind), present_mode_name(active), active != requested ? " (requested mode not available)" : "");
+        // #1212: a rebuild of a monitor-covering borderless swapchain went black on an NVIDIA desktop; the reason and the window state
+        // at each create say which rebuild did it in the next log.
+        char win[256];
+        platform::describe_window(win, sizeof win);
+        NXLOG_I(kTag, "swapchain: made because %s; requested %s, chosen %s, %u images asked (%u made), extent %ux%u (window %ux%u); %s", why,
+                present_mode_name(requested), present_mode_name(active), images, count, ext.width, ext.height, want_w, want_h, win);
         return true;
     }
 
@@ -759,7 +770,7 @@ struct Renderer::Impl {
         }
         const bool ok = dev->replace_surface();
         NXLOG_I(kTag, "swapchain: the window has a new surface (back from the background): %s", ok ? "surface and swapchain made again" : "a new surface failed");
-        dirty = true;
+        mark_dirty("the window got a new surface");
     }
 
     void destroy_all() {
@@ -808,8 +819,8 @@ std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc
     int pw = static_cast<int>(s.headless_w), ph = static_cast<int>(s.headless_h);
     if (!s.headless) platform::pixel_size(&pw, &ph);
     if (!s.headless && (pw == 0 || ph == 0)) {
-        s.dirty = true;   // created while minimised: the first begin_frame builds the swapchain
-    } else if (!s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph))) {
+        s.mark_dirty("created while minimised");   // the first begin_frame builds the swapchain
+    } else if (!s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph), "renderer created")) {
         if (error) *error = "could not create the swapchain";
         return nullptr;
     }
@@ -843,11 +854,11 @@ bool Renderer::begin_frame(FrameInfo* out) {
         s.unusable("the surface was lost");
     }
     if (pw != s.last_px_w || ph != s.last_px_h) {
-        s.dirty = true;
+        s.mark_dirty("the window pixel size changed");
         s.last_px_w = pw;
         s.last_px_h = ph;
     }
-    if (s.dirty && !s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph))) {
+    if (s.dirty && !s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph), s.dirty_why)) {
         if (!s.headless) s.unusable("the swapchain could not be made");
         s.st.skipped++;
         return false;
@@ -876,7 +887,7 @@ bool Renderer::begin_frame(FrameInfo* out) {
         r = vkAcquireNextImageKHR(s.vk(), s.swapchain, UINT64_MAX, slot.acquire, VK_NULL_HANDLE, &idx);
         s.dev->note_result(r, "vkAcquireNextImageKHR");
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
-            s.dirty = true;
+            s.mark_dirty(r == VK_ERROR_SURFACE_LOST_KHR ? "acquire: surface lost" : "acquire: out of date");
             if (r == VK_ERROR_SURFACE_LOST_KHR) s.surface_lost = true;
             s.st.out_of_date++;
             s.st.skipped++;
@@ -884,7 +895,7 @@ bool Renderer::begin_frame(FrameInfo* out) {
         }
         if (r == VK_SUBOPTIMAL_KHR) {
             if (!s.engine_rotates) {
-                s.dirty = true;     // finish this frame, rebuild before the next
+                s.mark_dirty("acquire: suboptimal");     // finish this frame, rebuild before the next
                 s.st.out_of_date++;
             }
         } else if (r != VK_SUCCESS) {
@@ -1081,7 +1092,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
             presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
             if (presented && s.unusable_since) s.usable();
             if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !s.engine_rotates) || r == VK_ERROR_SURFACE_LOST_KHR) {
-                s.dirty = true;
+                s.mark_dirty(r == VK_ERROR_SURFACE_LOST_KHR ? "present: surface lost" : r == VK_SUBOPTIMAL_KHR ? "present: suboptimal" : "present: out of date");
                 if (r == VK_ERROR_SURFACE_LOST_KHR) s.surface_lost = true;
                 s.st.out_of_date++;
             } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && !s.dev->device_lost()) {
@@ -1209,14 +1220,24 @@ void Renderer::set_submit_queue(std::function<void(std::function<void()>)> q, st
 
 bool Renderer::set_present_mode(PresentMode m) {
     Impl& s = *impl_;
+    // Every settings apply (and the frame rate counter, F2) asks for the present mode again. The same mode on a swapchain with nothing
+    // pending keeps it: a rebuild here waited for the GPU, hitched ~250 ms and went black in borderless on an NVIDIA desktop (#1212).
+    // Nothing else is refreshed through this rebuild: the HDR output is decided at creation, HDR levels go out as metadata
+    // (begin_frame, metadata_serial), and the low latency mode is fixed at creation (frame cap changes: LowLatency::set_cap_fps).
+    // Compared with requested, not active: an unavailable mode resolves to the same fallback again.
+    const bool have = s.headless ? !s.targets.empty() : s.swapchain != VK_NULL_HANDLE;
+    if (m == s.requested && have && !s.dirty) {
+        NXLOG_I(kTag, "present mode %s asked again: swapchain kept (active %s)", present_mode_name(m), present_mode_name(s.active));
+        return true;
+    }
     s.requested = m;
     int pw = static_cast<int>(s.headless_w), ph = static_cast<int>(s.headless_h);
     if (!s.headless) platform::pixel_size(&pw, &ph);
     if (!s.headless && (pw == 0 || ph == 0)) {   // minimised: applied when the window is back
-        s.dirty = true;
+        s.mark_dirty("present mode changed while minimised");
         return true;
     }
-    return s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph));
+    return s.recreate(static_cast<uint32_t>(pw), static_cast<uint32_t>(ph), "present mode changed");
 }
 
 PresentMode Renderer::requested_present_mode() const { return impl_->requested; }
@@ -1232,7 +1253,7 @@ bool Renderer::resize_headless(uint32_t w, uint32_t h) {
     if (!s.headless || !w || !h) return false;
     s.headless_w = w;
     s.headless_h = h;
-    s.dirty = true;
+    s.mark_dirty("offscreen size changed");
     return true;
 }
 

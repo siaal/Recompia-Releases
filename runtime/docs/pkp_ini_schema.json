@@ -17,7 +17,7 @@
         {"key": "camera_shoulder_height", "type": "real", "default": "0", "min": -1, "max": 2, "clamped": true, "env": "NXRT_PKP_CAMERA_SHOULDER_HEIGHT", "scope": "player", "doc": "Over-the-shoulder camera: how far the view is moved up, in blocks (positive: up, 0: the game's own camera)."},
         {"key": "menu_mouse", "type": "bool", "default": "1", "env": "NXRT_PKP_MENU_MOUSE", "scope": "player", "doc": "The mouse pointer in the game's menus. Next start."},
         {"key": "menu_log", "type": "int", "default": "1", "env": "NXRT_PKP_MENU_LOG", "scope": "pc", "doc": "Menu logging: 0 off, 1 what the pointer does (and the sort's and search's lists), 2 more detail, 3 the layout chain once a second. Next start."},
-        {"key": "menu_in_game", "type": "bool", "default": "1", "env": "NXRT_PKP_MENU_IN_GAME", "scope": "player", "doc": "The mouse pointer also works in menus opened during play. Next start."},
+        {"key": "menu_in_game", "type": "bool", "default": "1", "env": "NXRT_PKP_MENU_IN_GAME", "scope": "player", "doc": "Hovering directly selects mapped entries in menus opened during play; clicking activates them. Next start."},
         {"key": "menu_in_game_ignore", "type": "text", "default": "", "env": "NXRT_PKP_MENU_IN_GAME_IGNORE", "scope": "pc", "doc": "Layouts (id/sub ...) never treated as an in-game menu. Next start."},
         {"key": "menu_key_guides", "type": "text", "default": "881468973=btn_minus", "env": "NXRT_PKP_MENU_KEY_GUIDES", "scope": "pc", "doc": "Key guide layouts a click sends a button for (id=action ...). Next start."},
         {"key": "kbm_icons", "type": "bool", "default": "1", "env": "NXRT_PKP_KBM_ICONS", "scope": "player", "doc": "Keyboard and mouse icons in the game's button prompts. Next start."},

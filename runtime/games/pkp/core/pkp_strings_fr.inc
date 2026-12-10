@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "Coop désactivée : appuie sur Relancer l'installation dan
 T(CoopOffVersion, "Coop désactivée : cette version du jeu ne correspond pas à cette build de Recompia")
 T(CoopDoorsLinkMenu, "En coop, le lanceur gère la session : Link Play ne peut pas la changer")
 T(CoopDoorsSendHome, "En coop, on ne peut pas renvoyer un coéquipier : chacun part avec Sauvegarder et quitter")
+T(CoopDoorsCloud, "Les îles nuage ne sont pas disponibles en coop : jouez-y hors de la session")
 T(CoopTeammate, "Ton coéquipier")
 T(CoopTalkBusy, "{0} parle déjà avec ce personnage.")
 T(CoopEscortStory, "Ce personnage t'accompagne pour l'histoire.")

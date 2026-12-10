@@ -45,6 +45,7 @@ enum class Area : uint8_t {
     Service,     // creatures' work, NPC services, requests, shop
     Interact,    // the player's presses on world objects (doors, gates, boxes, signs)
     Tip,         // the game's tip pop-ups: shown, dropped
+    Player,      // the local player's own saved state: move power-ups (food), and the game's saves that keep it
     Count
 };
 const char* area_name(Area a);

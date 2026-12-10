@@ -12,7 +12,7 @@ fn modtopia() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/third_party/modtopia");
     let src = root.join("core/src");
     let mut build = cc::Build::new();
-    for name in ["mt_util", "mt_toml", "mt_version", "mt_zip", "mt_manifest", "mt_loader", "mt_runtime", "mt_patch", "mt_net", "mt_png", "mt_config"] {
+    for name in ["mt_util", "mt_toml", "mt_version", "mt_zip", "mt_manifest", "mt_loader", "mt_runtime", "mt_patch", "mt_net", "mt_png", "mt_config", "mt_ask"] {
         build.file(src.join(format!("{name}.c")));
     }
     build.include(root.join("sdk/include")).define("_CRT_SECURE_NO_WARNINGS", None).warnings(false);

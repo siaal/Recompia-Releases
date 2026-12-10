@@ -30,6 +30,7 @@ struct MtMod {
     int npatches;
     char *data_dir;      /* config/<id>/, made when the mod first asks */
     char *net_text;      /* its hosts joined, for MtModInfo.network */
+    char *tags_text;     /* its tags joined, for MtModInfo.tags */
     MtPad hold[MT_PLAYERS];
     uint8_t holding[MT_PLAYERS];
     float cmat[12];
@@ -38,6 +39,7 @@ struct MtMod {
     uint8_t blocking[MT_PLAYERS];
     int hides_ui;
     int voice;           /* its sound voice + 1 (API 0.5), 0 while it has not played */
+    size_t guest_bytes;  /* game memory it has been given (API 0.9), at most MT_GUEST_ALLOC_MAX */
     MtPoint *pts;
     int npts;
     MtCfgVal *cfg;
@@ -46,11 +48,20 @@ struct MtMod {
     int cfg_error;
     MtConfigFn cfg_fn;
     void *cfg_user;
+    uint64_t draw_frame; /* the frame its drawn shapes are counted for, + 1 (API 0.10) */
+    int draw_n;
+    float wheel_read;    /* of MtLoader.wheel_seen, what this mod has been given (API 0.11, pointer_read) */
     void *lib;
     int order_pos;       /* the player's order (mods/modtopia.toml), INT_MAX when not listed */
+    int held;            /* held back this run: 1 by mt_loader_hold, 2 for a mod that needs a held one (its points stay in the plan) */
 };
 typedef struct MtMod Mod;
 int mt_net_request(MtMod *m, const char *method, const char *url, const char *body, MtNetFn done, void *user);
+/* mt_ask.c (API 0.11) */
+int mt_defer(MtMod *m, void (*fn)(MtMod *mod, void *user), void *user);
+int mt_ask(MtMod *m, int kind, const char *title, const char *initial, int max_bytes, MtAnswerFn done, void *user);
+int mt_provide(MtMod *m, const char *name, const void *api);
+const void *mt_find(MtMod *m, const char *name);
 
 typedef struct HookReg { Mod *mod; int kind; MtHookFn fn; void *user; } HookReg;
 typedef struct Site {
@@ -68,15 +79,16 @@ typedef struct EventSlot { char *name; SubList *volatile list; } EventSlot;
 struct MtLoader {
     MtBackend be;
     char *mods_dir, *config_dir, *cache_dir, *mappings_dir;
-    char config_account[33]; /* hex account-id bytes; empty when no account is selected */
-    MtStrs profile_on, profile_off;
-    int profile_error;
     int no_code;
+    int allowed_code_only;   /* hold every code mod whose code the player has not allowed (mt_loader_scan) */
     Mod **mods;
     int nmods;
     Mod **order;
     int norder;
     MtStrs player_order, disabled, affects_ids, affects_vals;   /* mods/modtopia.toml: order, disabled, [affects] */
+    MtStrs profile_on, profile_off;
+    int profile_error;
+    char config_account[33];
     MtStrs known_ids, known_shas;   /* code the player has already allowed (.modtopia/known-code.toml) */
     MtPlanPoint *plan;
     int nplan;
@@ -99,20 +111,29 @@ struct MtLoader {
     uint32_t area_off, area_size;
     uint32_t ready_off, ready_size;   /* [core] area's ready field: the world is up while it is not zero (0 size: no such field) */
     int world;                        /* the world was up at the last read */
+    uint64_t online_global;           /* [core] online (API 0.11): a pointer global, a field of what it points at, a bit of the field */
+    uint32_t online_off, online_size, online_bit;
+    int online;                       /* a Link Play session was open at the last read */
+    MtStrs svc_names;                 /* what mods provide each other (API 0.11): "<mod id>:<name>" and its pointer */
+    const void **svc;
+    float wheel_seen;                 /* the pointer's wheel: all the host has reported (each mod reads on from where it last was) */
     int started;
 };
 
 /* mt_loader.c */
+Mod *mt_mod_at(MtLoader *L, int i);
 int mt_mod_is_ok(const Mod *m);
 const char *mt_mapping_area_name(MtLoader *L, int32_t area);
 uint64_t mt_resolve_name(MtLoader *L, const char *name, uint32_t *word, char module[16], uint64_t *offset);
 void mt_mod_message(Mod *m, int state, const char *fmt, ...);
 void mt_info_refresh(Mod *m);
-Mod *mt_mod_at(MtLoader *L, int index);
-/* mt_config.c: layered settings and the selected profile's enabled-state overrides */
-void mt_config_load(MtLoader *L, Mod *m);
+
+/* mt_config.c */
 void mt_profile_load(MtLoader *L);
-int mt_profile_set_enabled(MtLoader *L, const char *id, int value); /* -1 removes the override */
+int mt_profile_set_enabled(MtLoader *L, const char *id, int value);
+void mt_config_load(MtLoader *L, Mod *m);
+int mt_config_set(MtLoader *L, Mod *m, const char *key, const char *value);
+int mt_config_set_choices(MtLoader *L, Mod *m, const char *key, const char *const *names, int n);
 
 /* mt_runtime.c */
 void mt_host_init(MtLoader *L);

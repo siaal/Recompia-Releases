@@ -51,17 +51,38 @@ fn mappings_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("modtopia").join("mappings")
 }
 
-/// Writes the embedded mappings into `<game>/modtopia/mappings/`, each file only when its content differs (the runtime does the same).
-fn write_mappings(game_dir: &Path) -> Result<(), String> {
+/// Writes embedded mappings into `<game>/modtopia/mappings/`, preserving newer managed mappings staged by the component updater.
+pub(crate) fn write_embedded_mappings(game_dir: &Path) -> Result<(), String> {
     let dir = mappings_dir(game_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {}", dir.display(), e))?;
+    let managed = dir.join(".managed");
+    let preserve_existing = fs::read_to_string(&managed)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .is_some_and(|v| {
+            let ok = ffi::version_compare(&v, ffi::builtin_core_version()) != std::cmp::Ordering::Less;
+            if !ok {
+                let _ = fs::remove_file(&managed);
+            }
+            ok
+        });
     for (name, bytes) in MAPPINGS {
         let path = dir.join(name);
+        if preserve_existing && path.is_file() {
+            continue;
+        }
         if fs::read(&path).ok().as_deref() != Some(*bytes) {
             crate::fsutil::write_atomic(&path, bytes).map_err(|_| format!("Cannot write {}.", path.display()))?;
         }
     }
     Ok(())
+}
+
+/// Syncs any active downloaded Modtopia component into `game_dir`, then fills missing/unmanaged mappings from embedded fallbacks.
+fn write_mappings(game_dir: &Path) -> Result<(), String> {
+    let _ = crate::modtopia_component::sync_to_game_dir(game_dir);
+    write_embedded_mappings(game_dir)
 }
 
 /// The host name mods see: "Recompia <version>".
@@ -124,6 +145,18 @@ fn write_plan(core: &Core, game_dir: &Path) -> Result<String, String> {
 pub fn refresh_plan(game_dir: &Path) -> Result<(), String> {
     let profiles = crate::profiles::load(game_dir);
     let core = open_scope(game_dir, &Scope::Profile(profiles.active_profile().id.clone()))?;
+    write_plan(&core, game_dir).map(|_| ())
+}
+
+/// Refreshes the hook plan without invoking `modtopia_component::sync_to_game_dir` (called from `modtopia_component` after activation).
+pub fn refresh_plan_without_component_sync(game_dir: &Path) -> Result<(), String> {
+    let profiles = crate::profiles::load(game_dir);
+    let scope = Scope::Profile(profiles.active_profile().id.clone());
+    write_embedded_mappings(game_dir)?;
+    let core = match scope.account(game_dir)? {
+        Some(account) => Core::open(&mods_dir(game_dir), &mappings_dir(game_dir), &host_name(), Some(&account)),
+        None => scan(game_dir),
+    };
     write_plan(&core, game_dir).map(|_| ())
 }
 
@@ -198,8 +231,12 @@ pub struct ModView {
     pub description: String,
     /// its file or folder in mods/
     pub source: String,
-    /// changes gameplay (everyone in a Link Play session needs it) rather than looks only
+    /// changes gameplay (everyone in a Link Play session needs it) rather than host-only or client-only
     pub gameplay: bool,
+    /// Link Play requirement: "all", "host", or "client"
+    pub scope: &'static str,
+    /// category tags from mod.toml (e.g. ["time", "weather"])
+    pub tags: Vec<String>,
     pub global_enabled: bool,
     pub enabled_override: Option<bool>,
     /// a LayeredFS folder or zip without a mod.toml: the core guessed `gameplay` from its files
@@ -234,8 +271,10 @@ pub struct ModsView {
     pub dir: String,
     /// installed mods: those that load, in load order, then the rest
     pub mods: Vec<ModView>,
-    /// "id@version" of every gameplay mod that is on (what the other Link Play players need too)
+    /// "id@version" of every mod with scope = "all" that is on (what the other Link Play players need too)
     pub gameplay: Vec<String>,
+    /// "id@version" of every mod with scope = "host" that is on (only the host needs these in Link Play)
+    pub host_only: Vec<String>,
     /// hook points the mods that are on need
     pub points: i32,
     /// what the launcher locks now (mods_lock.rs `mark`; None until marked), so a page can offer Lock for a mod that is not installed
@@ -249,35 +288,55 @@ fn view_of(core: &Core, game_dir: &Path) -> ModsView {
         .mods()
         .into_iter()
         .enumerate()
-        .map(|(i, m)| ModView {
-            gameplay: m.flags & ffi::FLAG_GAMEPLAY != 0,
-            global_enabled: m.global_enabled,
-            enabled_override: m.enabled_override,
-            guessed: m.flags & ffi::FLAG_LAYEREDFS != 0 && m.flags & ffi::FLAG_KIND_GUESSED != 0,
-            code: m.flags & ffi::FLAG_CODE != 0,
-            needs_yes: needs_yes(&m),
-            network: if m.flags & ffi::FLAG_NETWORK != 0 { m.network.clone() } else { String::new() },
-            state: match m.state {
-                ffi::STATE_OK => "ok",
-                ffi::STATE_ERROR => "error",
-                _ => "off",
-            },
-            settings: core.settings(i as i32).into_iter().map(setting_view).collect(),
-            id: m.id,
-            name: m.name,
-            version: m.version,
-            authors: m.authors,
-            license: m.license,
-            description: m.description,
-            source: m.source,
-            enabled: m.enabled,
-            message: m.message,
-            hook_points: m.hook_points,
-            locked: false,
-            lockable: false,
+        .map(|(i, m)| {
+            let scope = match m.scope {
+                ffi::SCOPE_ALL => "all",
+                ffi::SCOPE_HOST => "host",
+                _ => "client",
+            };
+            let needs_yes = needs_yes(&m);
+            ModView {
+                gameplay: m.scope == ffi::SCOPE_ALL,
+                scope,
+                tags: m.tags,
+                global_enabled: m.global_enabled,
+                enabled_override: m.enabled_override,
+                guessed: m.flags & ffi::FLAG_LAYEREDFS != 0 && m.flags & ffi::FLAG_KIND_GUESSED != 0,
+                code: m.flags & ffi::FLAG_CODE != 0,
+                needs_yes,
+                network: if m.flags & ffi::FLAG_NETWORK != 0 { m.network.clone() } else { String::new() },
+                state: match m.state {
+                    ffi::STATE_OK => "ok",
+                    ffi::STATE_ERROR => "error",
+                    _ => "off",
+                },
+                settings: core.settings(i as i32).into_iter().map(setting_view).collect(),
+                id: m.id,
+                name: m.name,
+                version: m.version,
+                authors: m.authors,
+                license: m.license,
+                description: m.description,
+                source: m.source,
+                enabled: m.enabled,
+                message: m.message,
+                hook_points: m.hook_points,
+                locked: false,
+                lockable: false,
+            }
         })
         .collect();
-    ModsView { profile: None, coop: None, dir: crate::dump::fwd(&mods_dir(game_dir)), mods, gameplay: core.gameplay_mods(), points: core.plan_count(), locks: None, achievements_mod: crate::achievements::MOD_ID }
+    ModsView {
+        profile: None,
+        coop: None,
+        dir: crate::dump::fwd(&mods_dir(game_dir)),
+        mods,
+        gameplay: core.gameplay_mods(),
+        host_only: core.host_mods(),
+        points: core.plan_count(),
+        locks: None,
+        achievements_mod: crate::achievements::MOD_ID,
+    }
 }
 
 /// The installed mods, after writing their plan (a mod dropped in by hand changes it as much as a click does).

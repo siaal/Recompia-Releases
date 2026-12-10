@@ -151,7 +151,7 @@
 //   EntryPull   +2 u32 the member's entry count (epoch), +6 u8 its stage   (a member, after its own stage play start 0xb4240: the
 //               authority has every part send its whole state, then answers EntryDone; again after 10 s with no answer)
 //   EntryDone   +2 u32 the pull's epoch, +6 u8 the authority's stage, +7 u16 how many parts sent their whole state   (once they
-//               all have, or after 20 s with some still due)
+//               all have, or after 20 s with some still due), +9 u32 the authority's world epoch (pkp_coop_epoch.h)
 //   ---- a member's intents (pkp_coop_intents.cpp) ----
 //   Intent      +2 u32 the origin's sequence (from 1), +6 u8 kind (intents::Kind 1..12), +7 u8 the origin's stage, +8 u32 a, +12 u32 b,
 //               +16 u8 n (at most 9), n u32 words (0 but for kind 12) (a member, in order; again every 10 s until an
@@ -166,16 +166,18 @@
 //               bit 3 +0x17d; 0 none); 9 friendship flag: a the chara, b the friend record byte set (0x17a); 10 talk record armed:
 //               a the chara, b 0; 11 story talk: a the data id (1..0x415) | the scene (0..0xbb7) << 16, b the content | the
 //               origin's scene before it << 16 (the authority sets it only over that scene); 12 story order: a the order action's
-//               id | the character's data id << 16, b the content | the record id << 16, words the action's own (id first)
+//               id | the character's data id << 16, b the content | the record id << 16, words the action's own (id first);
+//               then u32 the sender's world epoch (pkp_coop_epoch.h; the authority refuses another, with no IntentAck)
 //   IntentAck   +2 u32 the intent's sequence, +6 u8 verdict (1 queued, 7 still waits; retired: 2 applied, 3 nothing waits on it, 4
 //               replaced by a newer one, 5 nothing to do here, 6 refused), +7 u16 the records the authority's notice queued (verdict
 //               2), +9 u8 n, n bytes (at most 120, no terminator): why (what it waits for, or the retire's reason; may be empty)
 //               (the authority to the origin: once at receipt, at a new wait reason (at most every 10 s), once at retirement)
 //   ---- the group record (pkp_coop_group.cpp) ----
-//   GroupState  +2 u64 the record's sequence, +10 u8 count n, then n times: u8 field (group::Domain 1..10), u64 the sequence of
+//   GroupState  +2 u64 the record's sequence, +10 u8 count n, then n times: u8 field (group::Domain 1..12), u64 the sequence of
 //               its last change, u16 its size (the field's; a message with another size is not taken), that many bytes: the field as the
 //               authority's save holds it, masked to the group's bits   (the fields that changed; all of them at a member's pull
-//               and every 30 s; a member keeps each field whose sequence is newer than its copy's)
+//               and every 30 s; a member keeps each field whose sequence is newer than its copy's), then u32 the authority's world epoch
+//               (pkp_coop_epoch.h; the group-state file does not hold it)
 //   (81..83 were the routed scenes; a member runs its own records since slice R14, pkp_coop_claims.h. Not reused.)
 //   ---- a record the authority runs for a member (pkp_coop_warp.cpp) ----
 //   Warp        +2 u8 kind (1 warp to a cell 0x4a6: x, y, z, yaw; 2 warp to a stage point 0x4ab: point, second arg, yaw, 0; 3 push 0xe74:
@@ -183,7 +185,9 @@
 //               the member makes it in that stage only)
 //   ---- the claims (pkp_coop_lease.h) ----
 //   ClaimBeat   +2 u8 flags (bit 0: the sender is in its own trip window), +3 u8 count n, then n times: u8 kind (lease::KindId),
-//               u64 key   (a member to the authority every 2 s: the claims it still holds; not held by the trip window)
+//               u64 key, u32 word (the kind's own: a record claim's run pc + 1, 0 while it waits)   (a member to the authority
+//               every 2 s: the claims it still holds; not held by the trip window), then u32 the sender's world epoch (pkp_coop_epoch.h),
+//               then n times u32 the claim generation the sender holds for mark i (0: not known; pkp_coop_lease.h gen_ok)
 //   ---- the group's vote on an area change (pkp_coop_vote.cpp); none of them is held by the trip window ----
 //   VoteAsk     +2 u8 source (vote::Source 1 a held script poll, 2 a move by index, 3 an area gate), +3 u8 the stage, +4 u8 the
 //               member's stage   (a member's press to the authority; answered by a VoteOpen, or a VoteResult with id 0)
@@ -198,14 +202,24 @@
 //   ---- the record claims (pkp_coop_claims.cpp); none of them is held by the trip window ----
 //   RecordClaim +2 u64 the record's key (content << 48 | its sorted index << 32 | its id), +10 u8 how it was queued (claims::Source
 //               1 a notice, 2 a poller, 3 a resume), +11 u8 1 for a mode-1 record (0 mode 0), +12 u8 the asker's stage   (a member, for
-//               a record it parked; again every 1 s until a RecordVerdict)
+//               a record it parked; again every 1 s until a RecordVerdict), +13 u32 the sender's world epoch (another: no verdict)
 //   RecordVerdict +2 u64 key, +10 u8 verdict (claims::Verdict 1 granted, 2 held by another node, 3 ran on another node, 4 the
-//               authority gave the claim up), +11 u8 the node it names (0xff none)   (the authority to the asker)
+//               authority gave the claim up), +11 u8 the node it names (0xff none), +12 u32 the claim's generation (a grant; else 0)
+//               (the authority to the asker)
 //   RecordEnd   +2 u64 key, +10 u8 how (claims::End 1 it ran there, 2 not run, 3 lost from its slot, 4 not taken: the grant came
-//               late)   (a member, once for each grant it had)
+//               late), +11 u8 the run's last pc (its slot's pc at its last look there; 0 when it never ran), +12 u32 the sender's world
+//               epoch, +16 u32 the claim generation its grant carried (0: none)   (a member, once for each grant it had)
+//   RecordEffects +2 u64 the claim's record key, +10 u32 the claim generation, +14 u32 the sender's world epoch, +18 u16 n, then n times:
+//               u8 store (stores::Store), u64 key, u32 old, u32 new   (a member to the authority: what its run of the claimed record
+//               wrote into the stores of pkp_coop_stores.h, every 2 s while it runs and once before its RecordEnd, 64 a message at
+//               most; the authority applies what it has an applier for while the claim is the sender's at that generation)
+//   ---- what each node's build can do (pkp_coop_caps.cpp) ----
+//   Caps        +2 u32 the sender's bits (caps::kWorldAction ...)   (shared: every node learns every node's). The one optional type:
+//               it raised neither kVersion nor the rules, so an older build stays in the session (its channel drops the type with a
+//               line) and both sides keep the paths they had, unless both advertise a bit
 // Every new type and every layout change raises kVersion and the co-op rules together (pkp_coop.h kCoopRules): the rules are in the
 // session's mods fingerprint, so a build with other rules is refused at the join; kVersion alone only drops messages. No type is
-// optional and none has an older layout beside it.
+// optional (but Caps) and none has an older layout beside it.
 // Every payload's origin is checked against its real sender (pkp_coop_link.cpp deliver()): a member's message comes from its own
 // node, a shared message a member receives comes from the authority, and the authority-only types come from the authority alone.
 //   StoryStates states: 2 started, 3 complete, 4 closed; any other value is dropped. StoryDigest states: 0..4, a higher one is
@@ -218,7 +232,7 @@
 
 namespace nxrt::games::pkp::coop::wire {
 
-constexpr uint8_t kVersion = 34;  // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
+constexpr uint8_t kVersion = 38;  // 2: StoryStates replaced 1's quest flag sets; 3: StoryDigest, MemberName; 4: EntryPull, EntryDone;
                                   // 5: StateReport's layout, FieldDigest, the digests' domains 14 and 15; 6: Intent and IntentAck
                                   // replaced CreatureEvent, NewcomerAsk, ReqOutcome and QuestFlagAsk; 7: story record 10 (the trainer level);
                                   // 8: GroupState replaced StoryFlags and story records 2, 3, 4 and 10;
@@ -249,6 +263,11 @@ constexpr uint8_t kVersion = 34;  // 2: StoryStates replaced 1's quest flag sets
                                   // 32: StoryRecordBits (35): a member's own bits of a set-only story record reach the authority; record 1's tip id is each process's own (31: story talk intent)
                                   // 33: Intent + u8 n words (kind 12, a member's story order, pkp_coop_orders.cpp) (32: story record bits)
                                   // 34: a save copy (SaveHave, SaveOffer) no longer lists G00/SCSHDAT.BIN: the photo album is each player's own (33: story order words)
+                                  // 35: ClaimBeat + u32 word per claim (a record claim's run pc), RecordEnd + u8 last pc (34: album)
+                                  // 36: GroupState field 11, the stage states (m_storyStageState) (35: claim run pc)
+                                  // 37: world epoch + claim gen (Intent, GroupState, EntryDone, ClaimBeat, RecordClaim, RecordVerdict,
+                                  //     RecordEnd: appended), RecordEffects
+                                  // 38: GroupState field 12, the home areas (m_stageHistoryVer2 bit 2) (37: world epoch)
 constexpr uint8_t kNobody = 0xff;
 constexpr size_t kHeader = 2;
 constexpr size_t kEffectSize = 0x14;
@@ -367,6 +386,10 @@ enum class Type : uint32_t {
     RecordClaim = 145,
     RecordVerdict = 146,
     RecordEnd = 147,
+    // ---- what each node's build can do (pkp_coop_caps.cpp) ----
+    Caps = 160,
+    // ---- what a member's claimed record run changed in the authority's stores (pkp_coop_effects.cpp) ----
+    RecordEffects = 161,
 };
 
 // Builds one payload: the header, then the fields in order.

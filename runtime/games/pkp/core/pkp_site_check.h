@@ -20,14 +20,18 @@ struct HookSite {
     bool entry;      // an entry hook; else a midhook, run before the instruction
 };
 
+// Whether the site is as expected (*word: what main has there, 0 when unmapped).
+inline bool site_ok(uint64_t base, const HookSite& site, uint32_t* word) {
+    const uint64_t a = base + site.site;
+    *word = 0;
+    if (mem::is_mapped(a, 4)) std::memcpy(word, reinterpret_cast<const void*>(a), 4);
+    return *word == site.word && (site.entry || fn_lookup(a) != nullptr);
+}
+
 // The first of the n sites that is not as expected (*word: what main has there, 0 when unmapped), or null when all are.
 inline const HookSite* first_bad_site(uint64_t base, const HookSite* sites, size_t n, uint32_t* word) {
-    for (size_t i = 0; i < n; ++i) {
-        const uint64_t a = base + sites[i].site;
-        *word = 0;
-        if (mem::is_mapped(a, 4)) std::memcpy(word, reinterpret_cast<const void*>(a), 4);
-        if (*word != sites[i].word || (!sites[i].entry && fn_lookup(a) == nullptr)) return &sites[i];
-    }
+    for (size_t i = 0; i < n; ++i)
+        if (!site_ok(base, sites[i], word)) return &sites[i];
     return nullptr;
 }
 

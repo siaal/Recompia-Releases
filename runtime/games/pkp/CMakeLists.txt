@@ -5,6 +5,21 @@
 #   nxrt_game_pkp        + play-mode hooks (links nxrt_gfx; only with NXRT_BUILD_GFX). pkp.exe links this one.
 set(_pkp "${CMAKE_CURRENT_SOURCE_DIR}")
 set(_rt "${PROJECT_SOURCE_DIR}")
+# The hook sites the lift was made from, as a short hash (line endings folded) in the co-op rules (pkp_coop.h kCoopRules): a build lifted
+# from other sites is refused at the co-op join. Read at configure time only: main.sites is not made a configure dependency, because
+# NxRecomp.cmake already declares it in builds that move the guest layout (Android), and ninja refuses one file declared twice under
+# two spellings (a stale lift is caught by pkp_lift_check).
+set(_pkp_sites "${_rt}/../recomp/games/pkp/main.sites")
+if(EXISTS "${_pkp_sites}")
+    file(READ "${_pkp_sites}" _pkp_sites_text)
+    string(REPLACE "\r\n" "\n" _pkp_sites_text "${_pkp_sites_text}")
+    string(SHA256 _pkp_sites_hash "${_pkp_sites_text}")
+    string(SUBSTRING "${_pkp_sites_hash}" 0 12 _pkp_sites_hash)
+else()
+    set(_pkp_sites_hash "nosites")
+endif()
+message(STATUS "pkp: main.sites hash ${_pkp_sites_hash}")
+add_compile_definitions(PKP_SITES_HASH="${_pkp_sites_hash}")
 set(NXRT_GAME_PKP_INCLUDES "${_rt}/include" "${_rt}/games" "${_pkp}" "${_rt}/src/gfx" "${_rt}/src/gfx/play")
 if(NXRT_TESTTOOLS OR NXRT_TEST_SCRIPTS)
     list(APPEND NXRT_GAME_PKP_INCLUDES "${_rt}/src/testtools")   # test/pkp_tt_probe.cpp
@@ -36,6 +51,7 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_bags_store.cpp"
         "${_pkp}/core/pkp_coop_bags_credit.cpp"
         "${_pkp}/core/pkp_coop_catchup.cpp"
+        "${_pkp}/core/pkp_coop_census.cpp"
         "${_pkp}/core/pkp_coop_curtain.cpp"
         "${_pkp}/core/pkp_coop_events.cpp"
         "${_pkp}/core/pkp_coop_join.cpp"
@@ -70,6 +86,7 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_memberhold.cpp"
         "${_pkp}/core/pkp_coop_claims.cpp"
         "${_pkp}/core/pkp_coop_claims_grant.cpp"
+        "${_pkp}/core/pkp_coop_claims_end.cpp"
         "${_pkp}/core/pkp_coop_quests.cpp"
         "${_pkp}/core/pkp_coop_talk.cpp"
         "${_pkp}/core/pkp_coop_gimmicks.cpp"
@@ -78,11 +95,15 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_linkqueue.cpp"
         "${_pkp}/core/pkp_coop_placement.cpp"
         "${_pkp}/core/pkp_coop_contents.cpp"
+        "${_pkp}/core/pkp_coop_fadeout.cpp"
         "${_pkp}/core/pkp_coop_scenes.cpp"
         "${_pkp}/core/pkp_coop_charown.cpp"
+        "${_pkp}/core/pkp_coop_containers.cpp"
+        "${_pkp}/core/pkp_coop_stores.cpp"
         "${_pkp}/core/pkp_coop_travel.cpp"
         "${_pkp}/core/pkp_coop_vote.cpp"
         "${_pkp}/core/pkp_coop_polls.cpp"
+        "${_pkp}/core/pkp_coop_minigame.cpp"
         "${_pkp}/core/pkp_coop_wirelog.cpp"
         "${_pkp}/core/pkp_coop_digest.cpp"
         "${_pkp}/core/pkp_coop_fields.cpp"
@@ -93,18 +114,21 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_group.cpp"
         "${_pkp}/core/pkp_coop_groupfile.cpp"
         "${_pkp}/core/pkp_coop_skits.cpp"
+        "${_pkp}/core/pkp_coop_content_state.cpp"
         "${_pkp}/core/pkp_coop_orders.cpp"
         "${_pkp}/core/pkp_coop_role.cpp"
         "${_pkp}/core/pkp_coop_party.cpp"
         "${_pkp}/core/pkp_coop_party_answers.cpp"
         "${_pkp}/core/pkp_coop_party_check.cpp"
         "${_pkp}/core/pkp_coop_party_bags.cpp"
+        "${_pkp}/core/pkp_coop_party_self.cpp"
         "${_pkp}/core/pkp_coop_jobs.cpp"
         "${_pkp}/core/pkp_coop_friendship.cpp"
         "${_pkp}/core/pkp_coop_feed.cpp"
         "${_pkp}/core/pkp_coop_posters.cpp"
         "${_pkp}/core/pkp_coop_gives.cpp"
         "${_pkp}/core/pkp_coop_ground.cpp"
+        "${_pkp}/core/pkp_coop_acting.cpp"
         "${_pkp}/core/pkp_coop_actor.cpp"
         "${_pkp}/core/pkp_coop_actor_ledger.cpp"
         "${_pkp}/core/pkp_coop_owner.cpp"
@@ -118,6 +142,9 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_deposit.cpp"
         "${_pkp}/core/pkp_coop_buildstart.cpp"
         "${_pkp}/core/pkp_coop_builddone.cpp"
+        "${_pkp}/core/pkp_coop_worldaction.cpp"
+        "${_pkp}/core/pkp_coop_caps.cpp"
+        "${_pkp}/core/pkp_coop_confirmtalk.cpp"
         "${_pkp}/core/pkp_coop_repairs.cpp"
         "${_pkp}/core/pkp_coop_reconcile.cpp"
         "${_pkp}/core/pkp_coop_follow.cpp"
@@ -135,17 +162,25 @@ if(TARGET nxrt_gfx)
         "${_pkp}/core/pkp_coop_stage.cpp"
         "${_pkp}/core/pkp_coop_drop.cpp"
         "${_pkp}/core/pkp_coop_entry.cpp"
+        "${_pkp}/core/pkp_coop_epoch.cpp"
         "${_pkp}/core/pkp_coop_quality.cpp"
         "${_pkp}/core/pkp_coop_cutoff.cpp"
+        "${_pkp}/core/pkp_coop_flight.cpp"
+        "${_pkp}/core/pkp_coop_hooks_census.cpp"
+        "${_pkp}/core/pkp_coop_oob.cpp"
+        "${_pkp}/core/pkp_coop_effects.cpp"
+        "${_pkp}/core/pkp_coop_effects_apply.cpp"
         "${_pkp}/core/pkp_journal.cpp"
         "${_pkp}/core/pkp_journal_feature.cpp"
         "${_pkp}/core/pkp_journal_actor.cpp"
         "${_pkp}/core/pkp_journal_events.cpp"
         "${_pkp}/core/pkp_journal_talk.cpp"
         "${_pkp}/core/pkp_journal_roles.cpp"
+        "${_pkp}/core/pkp_journal_player.cpp"
         "${_pkp}/core/pkp_journal_quests.cpp"
         "${_pkp}/core/pkp_journal_items.cpp"
         "${_pkp}/core/pkp_journal_travel.cpp"
+        "${_pkp}/core/pkp_journal_rooms.cpp"
         "${_pkp}/core/pkp_journal_interact.cpp"
         "${_pkp}/core/pkp_journal_services.cpp"
         "${_pkp}/core/pkp_journal_services_queue.cpp"
@@ -214,6 +249,8 @@ if(TARGET nxrt_gfx)
         "${_pkp}/ui/pkp_options_time.cpp"
         "${_pkp}/ui/pkp_options_items.cpp"
         "${_pkp}/ui/pkp_options_online.cpp"
+        "${_pkp}/ui/pkp_options_players.cpp"
+        "${_pkp}/ui/pkp_player_session.cpp"
         "${_pkp}/ui/pkp_options_icons.cpp"
         "${_pkp}/ui/pkp_key_guide.cpp"
         "${_pkp}/ui/pkp_cross_guide.cpp"
@@ -247,7 +284,9 @@ if(TARGET nxrt_gfx)
             "${_pkp}/test/pkp_coop_probe.cpp"
             "${_pkp}/test/pkp_movie_test.cpp"
             "${_pkp}/test/pkp_taa_probe.cpp"
+            "${_pkp}/test/pkp_test_bridge.cpp"
             "${_pkp}/test/pkp_touch_probe.cpp")   # test-only features (pkp_game.cpp, NXRT_TESTTOOLS)
+        target_include_directories(nxrt_game_pkp PRIVATE "${_rt}/src/net")   # win_sock.h for test/pkp_test_bridge.cpp
     endif()
     target_link_libraries(nxrt_game_pkp PUBLIC nxrt_game_pkp_core nxrt_gfx PRIVATE nxrt_miniz)
     target_sources(nxrt_game_pkp PRIVATE "${_pkp}/render/pkp_render_info.cpp")   # game::Info::render (nxrt/game_render.h)

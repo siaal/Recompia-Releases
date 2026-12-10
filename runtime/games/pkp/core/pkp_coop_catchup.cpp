@@ -69,6 +69,8 @@ constexpr float kAutosaveSoon = 570.0f;
 constexpr double kWatchName = 600.0;   // how long after command 0x44 this player's name slot is watched
 constexpr uint8_t kCancelMax = 5;      // name prompts cancelled before it is given up
 constexpr double kPromptLog = 60.0;    // a wanted prompt that cannot open this long gets a line
+constexpr double kOpenMax = 300.0;     // an open prompt left this long is closed and its input lock released
+constexpr double kWantedMax = 600.0;   // a wanted prompt that cannot open this long is given up
 constexpr double kGivesLog = 120.0;    // received gives waiting this long for the player get a line
 constexpr refuse::Reason kNameGivenUp{"catchup.name_given_up", journal::Area::Session, 0.0};
 
@@ -92,6 +94,8 @@ struct State {
     uint8_t cancels = 0;               // this prompt's cancels
     double wanted_at = 0;              // the prompt is wanted and has not opened since then (0: not)
     bool wanted_told = false;
+    double open_at = 0;                // the prompt opened at (0: not open)
+    double open_told = 0;              // the last "still open" line
     double gives_at = 0;               // gives wait for this player's actor since then (0: none waits)
     bool gives_told = false;
     bool was_in = false;               // in a session at the last tick
@@ -178,16 +182,40 @@ void tick_prompt(::Ctx* c, bool in_game) {
         if (!why && !open_prompt(c, me)) why = "the prompt did not open";
         if (!why) {
             s.prompt = Prompt::Open;
+            NXLOG_I(kTag, "Co-op catch-up: asking this player's name (wanted for %.1f s; closes unanswered after %.0f s)", now - s.wanted_at, kOpenMax);
             s.wanted_at = 0;
             s.wanted_told = false;
-            NXLOG_I(kTag, "Co-op catch-up: asking this player's name");
+            s.open_at = s.open_told = now;
+        } else if (now - s.wanted_at >= kWantedMax) {
+            NXLOG_W(kTag, "Co-op catch-up: the name prompt was wanted %.0f s and never opened (%s): given up; asked again at the next name entry",
+                    now - s.wanted_at, why);
+            s.prompt = Prompt::None;
+            s.wanted_at = 0;
+            s.wanted_told = false;
         } else if (!s.wanted_told && now - s.wanted_at >= kPromptLog) {
             s.wanted_told = true;
-            NXLOG_W(kTag, "Co-op catch-up: the name prompt is wanted but has not opened for %.0f s: %s", now - s.wanted_at, why);
+            NXLOG_W(kTag, "Co-op catch-up: the name prompt is wanted but has not opened for %.0f s: %s (given up at %.0f s)", now - s.wanted_at, why,
+                    kWantedMax);
         }
         return;
     }
-    if (s.prompt != Prompt::Open || (guest::call_n<0>(c, base() + kKeyboardBusy, {}) & 1)) return;
+    if (s.prompt != Prompt::Open) return;
+    if (guest::call_n<0>(c, base() + kKeyboardBusy, {}) & 1) {
+        const double now = qpc::seconds();
+        if (now - s.open_at >= kOpenMax) {
+            guest::call_n<0>(c, base() + kKeyboardEnd, {});
+            lock::release(lock::Holder::Name);
+            NXLOG_W(kTag, "Co-op catch-up: the name prompt stood open %.0f s unanswered: closed, input lock released; asked again at the next name entry",
+                    now - s.open_at);
+            s.prompt = Prompt::None;
+            s.open_at = 0;
+        } else if (now - s.open_told >= 60.0) {
+            s.open_told = now;
+            NXLOG_I(kTag, "Co-op catch-up: the name prompt is open %.0f s (closed at %.0f s)", now - s.open_at, kOpenMax);
+        }
+        return;
+    }
+    s.open_at = 0;
     const bool ok = guest::call_n<0>(c, base() + kKeyboardOk, {}) & 1;
     guest::call_n<0>(c, base() + kKeyboardEnd, {});
     lock::release(lock::Holder::Name);

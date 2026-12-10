@@ -22,6 +22,7 @@ constexpr WatchSite kSites[] = {
     {{0x48fdac, 0x79400008u, true}, &on_service_offer, "service-offer 0x48fdac"},    // ldrh w8, [x0]
     {{0x4984a0, 0x79400008u, true}, &on_service_start, "service-start 0x4984a0"},    // ldrh w8, [x0]
     {{0x34dc64, kPacibsp, true}, &on_job_start, "job-start 0x34dc64"},
+    {{0x3180e0, kPacibsp, true}, &on_work_press, "work-talk 0x3180e0"},              // the talk watcher's site too
     // requests
     {{0x629004, 0x39002115u, false}, &on_general_state, "general-state 0x629004"},   // strb w21, [x8, #8]
     {{0x6290ac, 0x39002115u, false}, &on_general_state, "general-state 0x6290ac"},   // strb w21, [x8, #8] (stage 0x11 copy)
@@ -51,6 +52,7 @@ constexpr WatchSite kSites[] = {
 
 void game_frame(::Ctx* c, bool in_game) {
     queue_frame(c, in_game);
+    work_frame(c, in_game);
     requests_frame(c, in_game);
     shop_frame(c, in_game);
     discovery_frame(c, in_game);
@@ -58,6 +60,7 @@ void game_frame(::Ctx* c, bool in_game) {
 
 void reset() {
     queue_reset();
+    work_reset();
     requests_reset();
     shop_reset();
     discovery_reset();

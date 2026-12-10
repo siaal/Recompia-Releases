@@ -63,7 +63,8 @@
 //   - the authority's own run while a replay waits does the world part itself: the waiting intent is retired as done and the
 //     waiting world part finds the bit set (its #6 then counts once more than the member's: each hand-in counts);
 //   - a waiting replay lives in our memory for the session, not in the save;
-//   - ids the game binds to one player (requests::own_request) are not touched: the game's own step runs as it does.
+//   - ids the game binds to one player (a request row's owner character) are handled as every id: in a session the owner gate
+//     answers for the party (pkp_coop_party_self_table.inc, 0x613d94), so a member's hand-in of one is the group's.
 // The ledger lives in the authority's save, so a later session does not apply the world part again: the unused elements of the
 // record array (256 of 4 bytes, ids 1..200 used; every reader checks id - 1 <= 0xc7, and the file is the flat CMNDAT image,
 // elements 201..255 seen at their default 01 01 00 00 in a real save): element 201 holds kLedgerMagic, 202..208 hold one bit per
@@ -164,7 +165,7 @@ uint32_t slot_id(::Ctx* c) {
         return 0;
     }
     const uint32_t id = guest::rd<uint8_t>(slot + kSlotId);
-    return id >= 1 && id <= kIdMax && !requests::own_request(id) ? id : 0;
+    return id >= 1 && id <= kIdMax ? id : 0;
 }
 
 // Decides one completion step's #6 and #11 and does the bookkeeping that goes with the decision.
@@ -261,8 +262,8 @@ bool valid_intent(const intents::Intent& it) { return it.a >= 1 && it.a <= kIdMa
 intents::Result receive_intent(const intents::Intent& it, bool waiting) {
     using intents::Verdict;
     const uint32_t id = it.a;
-    if (!link::acting_authority() || requests::own_request(id)) {
-        refuse::say(kNoRole, it.origin, "request %u reported by node %u: refused, %s", id, it.origin, !link::acting_authority() ? "this process is not the authority" : "it is this host's own request");
+    if (!link::acting_authority()) {
+        refuse::say(kNoRole, it.origin, "request %u reported by node %u: refused, this process is not the authority", id, it.origin);
         return {Verdict::Refused, 0, "not a shared request of this host"};
     }
     const uint64_t recs = records();
@@ -281,7 +282,7 @@ intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool) {
     using intents::Verdict;
     const uint64_t recs = records();
     if (!recs) return {Verdict::Wait, 0, "the save is not there this frame"};
-    if (done(it.a) || requests::own_request(it.a)) return {Verdict::Done, 0, "applied meanwhile, or no longer shared"};
+    if (done(it.a)) return {Verdict::Done, 0, "applied meanwhile"};
     if (guest::rd<uint8_t>(recs + it.a * 4) != kDone)
         return {Verdict::Wait, 0, "its close waits for the authority's safe moment (the record here is not 5 yet)"};
     switch (replay(c, it.a, static_cast<uint8_t>(it.origin))) {
@@ -295,7 +296,7 @@ intents::Result apply_intent(::Ctx* c, const intents::Intent& it, bool) {
 }
 
 const char* world_part(::Ctx* c, uint32_t id, uint8_t origin) {
-    if (done(id) || requests::own_request(id)) return "applied meanwhile (the group's ledger has it): nothing to run";
+    if (done(id)) return "applied meanwhile (the group's ledger has it): nothing to run";
     switch (replay(c, id, origin)) {
     case Replay::NotLoaded: return nullptr;   // still waits
     case Replay::NoRow: return "the request has no row here: no world part to make";

@@ -18,7 +18,7 @@ pub const DATA_DIR: &str = "pokohex_data";
 /// The protocol the editor loads the folder through (http://pokohex-data.localhost/ on Windows, pokohex-data://localhost/ elsewhere).
 pub const PROTOCOL: &str = "pokohex-data";
 /// The manifest version pokohex-extract writes (GameDataExporter.Version); a folder of another version is made again.
-const EXPORT_VERSION: u64 = 1;
+const EXPORT_VERSION: u64 = 2;
 const SOURCE: &str = "source.txt";
 
 #[derive(Serialize, Clone, Debug)]
@@ -121,11 +121,11 @@ mod tests {
         let dir = data_dir(&game);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!is_ready(&game));
-        std::fs::write(dir.join("manifest.json"), r#"{"Version":1,"Text":[],"Byte":[],"Images":[]}"#).unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"Version":2,"Text":[],"Byte":[],"Images":[]}"#).unwrap();
         assert!(!is_ready(&game), "no source");
         std::fs::write(dir.join(SOURCE), romfs.to_string_lossy().as_bytes()).unwrap();
         assert!(is_ready(&game));
-        std::fs::write(dir.join("manifest.json"), r#"{"Version":2}"#).unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"Version":1}"#).unwrap();
         assert!(!is_ready(&game), "another version");
         let _ = std::fs::remove_dir_all(&game);
     }

@@ -1,7 +1,21 @@
 /* Modtopia core: reading and checking mod.toml. MIT. */
 #include "mt_manifest.h"
+#include "mt_tags.h"
 
 #include <ctype.h>
+
+int mt_tag_count(void) { return (int)(sizeof MT_TAGS / sizeof MT_TAGS[0]); }
+const char *mt_tag_name(int i) { return (i >= 0 && i < mt_tag_count()) ? MT_TAGS[i].id : NULL; }
+static const MtTagDef *find_tag(const char *tag) {
+    if (!tag) return NULL;
+    for (int i = 0; i < mt_tag_count(); i++)
+        if (!strcmp(MT_TAGS[i].id, tag)) return &MT_TAGS[i];
+    return NULL;
+}
+int mt_tag_known(const char *tag) { return find_tag(tag) != NULL; }
+static void add_unique(MtStrs *out, const char *s) {
+    if (s && *s && mt_strs_find(out, s) < 0) mt_strs_add(out, s);
+}
 
 int mt_id_valid(const char *id) {   /* lowercase letters, digits, '_' and '-', starting with a letter; 2..64 characters */
     size_t n = strlen(id);
@@ -50,6 +64,7 @@ static int parse_setting(const MtToml *t, MtSetting *s, char *err, size_t errn) 
     i->label = mt_strdup(mt_toml_str(t, "label", key));
     i->description = mt_strdup(mt_toml_str(t, "description", ""));
     i->restart = mt_toml_bool(t, "restart", 0);
+    i->hidden = mt_toml_bool(t, "hidden", 0);
     MtToml *def = mt_toml_get(t, "default");
     if (!strcmp(type, "bool")) {
         i->type = MT_SET_BOOL;
@@ -80,8 +95,12 @@ static int parse_setting(const MtToml *t, MtSetting *s, char *err, size_t errn) 
         i->type = !strcmp(type, "text") ? MT_SET_TEXT : MT_SET_KEY;
         if (def && def->type != MT_T_STRING) return bad(err, errn, "the setting '%s': default must be a string", key);
         s->def_text = mt_strdup(def ? def->s : "");
+    } else if (!strcmp(type, "action")) {   /* a button: no value, no default */
+        i->type = MT_SET_ACTION;
+        i->restart = 0;
+        if (def) return bad(err, errn, "the setting '%s': an action has no default", key);
     } else {
-        return bad(err, errn, "the setting '%s' has an unknown type '%s' (bool, number, choice, text, key)", key, type);
+        return bad(err, errn, "the setting '%s' has an unknown type '%s' (bool, number, choice, text, key, action)", key, type);
     }
     return 0;
 }
@@ -155,9 +174,70 @@ int mt_manifest_parse(const char *text, MtManifest *m, char *err, size_t errn) {
     if (str_list(t, "network", &m->network, err, errn)) goto out;
     for (int i = 0; i < m->network.n; i++)
         if (!mt_net_host_valid(m->network.v[i])) { bad(err, errn, "'network' names hosts only, like \"stats.example.org\": '%s' is not one", m->network.v[i]); goto out; }
-    const char *affects = mt_toml_str(t, "affects", "gameplay");
-    if (strcmp(affects, "gameplay") && strcmp(affects, "visual")) { bad(err, errn, "affects must be \"gameplay\" or \"visual\""); goto out; }
-    m->gameplay = !strcmp(affects, "gameplay");
+    MtStrs aff = {0}, raw_tags = {0};
+    MtToml *sc = mt_toml_get(t, "scope");
+    int has_scope = sc != NULL, scope = MT_SCOPE_ALL;
+    if (sc) {
+        if (sc->type != MT_T_STRING || (strcmp(sc->s, "all") && strcmp(sc->s, "host") && strcmp(sc->s, "client"))) {
+            bad(err, errn, "scope must be \"all\", \"host\" or \"client\"");
+            goto out_tags;
+        }
+        scope = !strcmp(sc->s, "host") ? MT_SCOPE_HOST : !strcmp(sc->s, "client") ? MT_SCOPE_CLIENT : MT_SCOPE_ALL;
+    }
+    if (str_list(t, "affects", &aff, err, errn) || str_list(t, "tags", &raw_tags, err, errn)) goto out_tags;
+    for (int i = 0; i < aff.n; i++)
+        if (!aff.v[i][0]) { bad(err, errn, "'affects' cannot contain an empty tag"); goto out_tags; }
+    for (int i = 0; i < raw_tags.n; i++)
+        if (!raw_tags.v[i][0]) { bad(err, errn, "'tags' cannot contain an empty tag"); goto out_tags; }
+    {
+        int has_legacy_scope = 0, legacy_scope = MT_SCOPE_ALL;
+        if (aff.n == 1 && (!strcmp(aff.v[0], "gameplay") || !strcmp(aff.v[0], "visual") || !strcmp(aff.v[0], "local"))) {
+            has_legacy_scope = 1;
+            if (!strcmp(aff.v[0], "local")) {
+                legacy_scope = MT_SCOPE_CLIENT;
+                m->local = 1;
+                if (!raw_tags.n) add_unique(&m->tags, "gameplay");
+            } else if (!strcmp(aff.v[0], "visual")) {
+                legacy_scope = MT_SCOPE_CLIENT;
+                if (!raw_tags.n) add_unique(&m->tags, "visual");
+            } else {
+                legacy_scope = MT_SCOPE_ALL;
+                if (!raw_tags.n) add_unique(&m->tags, "gameplay");
+            }
+        } else {
+            for (int i = 0; i < aff.n; i++) add_unique(&m->tags, aff.v[i]);
+        }
+        for (int i = 0; i < raw_tags.n; i++) add_unique(&m->tags, raw_tags.v[i]);
+        if (!aff.n && !raw_tags.n) add_unique(&m->tags, "gameplay");
+
+        int all_client_tags = m->tags.n > 0;
+        for (int i = 0; i < m->tags.n; i++) {
+            const MtTagDef *td = find_tag(m->tags.v[i]);
+            if (!td) {
+                add_unique(&m->unknown_tags, m->tags.v[i]);
+                all_client_tags = 0;
+            } else if (td->default_scope != MT_SCOPE_CLIENT) {
+                all_client_tags = 0;
+            }
+        }
+        if (has_scope) m->scope = scope;
+        else if (has_legacy_scope) m->scope = legacy_scope;
+        else m->scope = all_client_tags ? MT_SCOPE_CLIENT : MT_SCOPE_ALL;
+        m->gameplay = (m->scope == MT_SCOPE_ALL);
+        m->host_only = (m->scope == MT_SCOPE_HOST);
+        if (m->scope == MT_SCOPE_CLIENT && mt_strs_find(&m->tags, "gameplay") >= 0) m->local = 1;
+    }
+    mt_strs_free(&aff);
+    mt_strs_free(&raw_tags);
+    if (0) {
+    out_tags:
+        mt_strs_free(&aff);
+        mt_strs_free(&raw_tags);
+        goto out;
+    }
+    MtToml *en = mt_toml_get(t, "enabled");
+    if (en && en->type != MT_T_BOOL) { bad(err, errn, "'enabled' must be true or false"); goto out; }
+    m->default_off = en && !en->b;
 
     MtToml *deps = mt_toml_get(t, "dependencies");
     if (deps) {
@@ -204,6 +284,8 @@ void mt_manifest_free(MtManifest *m) {
     mt_strs_free(&m->games);
     mt_strs_free(&m->platforms);
     mt_strs_free(&m->network);
+    mt_strs_free(&m->tags);
+    mt_strs_free(&m->unknown_tags);
     for (int i = 0; i < m->ndeps; i++) free(m->deps[i].id), free(m->deps[i].range);
     free(m->deps);
     for (int i = 0; i < m->nsettings; i++) {

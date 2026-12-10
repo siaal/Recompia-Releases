@@ -13,7 +13,7 @@
         {"key": "pitch_source", "type": "real", "read_only": true, "scope": "player", "doc": "Vertical sensitivity on the Source engine scale, stored as pitch."},
         {"key": "invert_y", "type": "bool", "default": "0", "scope": "player", "doc": "1: moving the mouse up looks down."},
         {"key": "invert_x", "type": "bool", "default": "0", "scope": "player", "doc": "1: moving the mouse right looks left."},
-        {"key": "menu_cursor", "type": "bool", "default": "1", "scope": "player", "doc": "In menus the mouse is a pointer: a visible cursor, left click activates, right click goes back, the wheel scrolls."},
+        {"key": "menu_cursor", "type": "bool", "default": "1", "scope": "player", "doc": "In menus the mouse is a pointer: hovering directly selects and highlights mapped entries, including distant inventory slots; left click activates entries and mapped on-screen prompts, right click goes back, the wheel scrolls. On move and emote wheels, hover highlights a slot and left click confirms it."},
         {"key": "wheel_cycles", "type": "bool", "default": "1", "scope": "player", "doc": "Kept in the file; no action reads it since the cycle actions went. A game may rename the key."}
     ]},
     {"name": "tweaks", "keys": [

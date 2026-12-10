@@ -35,7 +35,10 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 constexpr char kMagic[4] = {'C', 'G', 'R', 'P'};
-constexpr uint8_t kFormat = 3;   // 2: fields 7..10 (abilities, story lines, save flag, area levels); 3: framed parts, the escort owners
+constexpr uint8_t kFormat = 3;   // 2: fields 7..10 (abilities, story lines, save flag, area levels); 3: framed parts, the escort owners.
+                                 // Fields 11 (the stage states) and 12 (the home areas) did not raise it: a format-3 file without
+                                 // the field is read and the field seeds from the save (group::seed), so an existing file keeps its
+                                 // other fields
 constexpr size_t kHead = sizeof kMagic + 1;
 enum class Part : uint8_t { Record = 0, Escorts = 1 };
 

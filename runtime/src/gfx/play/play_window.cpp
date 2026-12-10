@@ -21,7 +21,11 @@ void set_window_mode(const std::string& mode) {
     const platform::FullscreenMode want = mode == "borderless" ? platform::FullscreenMode::Borderless
                                          : mode == "exclusive" ? platform::FullscreenMode::Exclusive
                                                                : platform::FullscreenMode::Windowed;
-    if (platform::fullscreen_mode() == want) return;
+    if (platform::fullscreen_mode() == want) {
+        NXLOG_I(kTag, "window mode '%s': already in it, nothing to change", mode.c_str());
+        return;
+    }
+    NXLOG_I(kTag, "window mode '%s' asked (now %s)", mode.c_str(), window_mode_name(platform::fullscreen_mode()));
     if (!platform::set_fullscreen(want)) {
         NXLOG_W(kTag, "window mode '%s' was refused", mode.c_str());
         // Exclusive fullscreen needs the display to accept a mode change (it does not on a remote or locked session, or with some drivers).
@@ -31,6 +35,7 @@ void set_window_mode(const std::string& mode) {
             else NXLOG_W(kTag, "borderless fullscreen was refused too; staying windowed");
         }
     }
+    NXLOG_I(kTag, "window mode '%s' asked: reached %s", mode.c_str(), window_mode_name(platform::fullscreen_mode()));
     st.limiter.reset_schedule();
 }
 

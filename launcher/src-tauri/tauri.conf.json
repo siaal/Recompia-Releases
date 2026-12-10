@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: pokohex-data: http://pokohex-data.localhost theme-data: http://theme-data.localhost; media-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost pokohex-data: http://pokohex-data.localhost"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: pokohex-data: http://pokohex-data.localhost theme-data: http://theme-data.localhost griddb-data: http://griddb-data.localhost; media-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost pokohex-data: http://pokohex-data.localhost"
     }
   },
   "bundle": {

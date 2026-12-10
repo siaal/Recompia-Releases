@@ -106,6 +106,11 @@ export const api = {
   // Steam
   steamStatus: () => invoke('steam_status'),
   applyBranding: () => invoke('apply_branding'),
+  griddbHero: (args) => invoke('griddb_hero', args),   // { url }: a SteamGridDB hero CDN address; its cached file name, for the griddb-data protocol (griddb.rs)
+  griddbThumb: (args) => invoke('griddb_thumb', args),   // { url }: a hero preview's CDN address; its protocol path (thumb/<file>)
+  griddbHeroes: (args) => invoke('griddb_heroes', args),   // { game, page }: { heroes: [{ url, thumb, artist }], more } (griddb_api.rs)
+  griddbHasKey: () => invoke('griddb_has_key'),
+  griddbSetKey: (args) => invoke('griddb_set_key', args),   // { key }: '' removes it
   listThemes: () => invoke('list_themes'),   // { packs: [{ folder, name, version, themes: [...], error }] } (themes.rs)
   addTheme: (args) => invoke('add_theme', args),   // { path }: a pack folder or .zip; { name, themes }
   setTheme: (args) => invoke('set_theme', args),   // { theme }: '<pack folder>/<id>', '' for the launcher's own looks (save_config never changes it)

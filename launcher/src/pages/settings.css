@@ -94,3 +94,10 @@
 .backup-choice { display: flex; align-items: flex-start; gap: var(--space-3); cursor: pointer; }
 .backup-choice input { margin-top: 3px; flex: none; }
 .backup-note { display: block; color: var(--color-text-2); font-size: var(--text-sm); font-weight: normal; }
+
+/* the background picker (settings/look-art.js): previews in a wrapping grid, the shown one outlined */
+.set-looks { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; max-width: 640px; }
+.set-look { width: 152px; aspect-ratio: 380 / 178; padding: 0; overflow: hidden; border-radius: var(--radius-sm, 6px); border: 2px solid transparent; background: var(--surface-2); color: var(--color-text-2); cursor: pointer; }
+.set-look img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.set-look.on { border-color: var(--color-accent); }
+.set-look:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }

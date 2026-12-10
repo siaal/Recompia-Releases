@@ -189,11 +189,7 @@ int hook_photo_stick_y(::Ctx* c, uint64_t, void*);
 // ---- Joy-Con 2 mouse mode (pkp_mouse_mode.cpp) ----
 // Joy-Con 2 mouse mode gate (see "Joy-Con 2 mouse mode" in pkp_mouse_mode.cpp)
 constexpr uint64_t kMmStyle = 0x2fa6f8;       // mid: the check right after it asked the pad style (w0, 1 = two Joy-Cons; x19 = character)
-constexpr uint64_t kMmOption = 0x2fa8a0;      // mid: the check's last step (w0 = the save's mouse option bit; x19 = character)
-constexpr uint64_t kMmStart = 0x2fa8ec;       // mid: mouse mode turning on, at the option test (w8 = the option byte; x19 = character)
 int hook_mm_style(::Ctx* c, uint64_t, void*);
-int hook_mm_option(::Ctx* c, uint64_t, void*);
-int hook_mm_start(::Ctx* c, uint64_t, void*);
 constexpr uint64_t kMmSprite = 0xebf93c;      // mid: the pointer sprite's frame, after it converted the mouse x, y (s9, s8) to floats
 int hook_mm_sprite(::Ctx* c, uint64_t, void*);
 

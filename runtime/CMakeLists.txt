@@ -232,6 +232,8 @@ if(NXRT_WINDOWS)
 endif()
 add_subdirectory(third_party/pokopia-coop)   # [net] protocol = native: the parent project's Link Play (MIT, C11)
 target_link_libraries(nxrt PRIVATE pokopia_coop)
+add_subdirectory(third_party/coop-flight)   # the co-op flight recorder (MIT, C++17): src/net/coop_flight.cpp (nxrt/coop_flight.h)
+target_link_libraries(nxrt PUBLIC nxrt_coop_flight)
 include(cmake/guest_segment.cmake)   # macOS: reserve the guest address space in the executable's Mach-O header
 add_subdirectory(third_party/miniz)   # zlib streams (MIT): the game save repair, games/pkp/core/pkp_save_uuid.cpp
 if(NXRT_LINUX)

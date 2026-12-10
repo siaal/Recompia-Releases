@@ -45,6 +45,7 @@ struct Escort {
     Owner owner;          // the story step that owns it (none: a save mark with no owner, a legacy mark)
     lease::Live live = lease::Live::Unknown;   // a member: the authority's check of the owner when it sent the record
     lease::Id claim = 0;  // the authority: its claim (kind escort)
+    double yes_since = 0.0;   // the authority: since when its owner's quest has been at 3 without a break (0: not at 3)
 };
 
 // A member's ask of the authority, re-sent until the record answers it (census A-214): a story follow, the story's release, its

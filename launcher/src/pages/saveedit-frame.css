@@ -86,11 +86,17 @@ input[type="checkbox"] { accent-color: var(--color-accent); border-radius: 4px; 
 fieldset { border: 1px solid var(--line); border-radius: var(--radius-sm); }
 
 /* lists and tables: sunken panels */
-.table-scroll, .resident-list, .item-choices, .part-list {
+.table-scroll, .resident-list, .item-choices, .part-list, .photo-gallery {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
 }
+.photo-gallery { padding: var(--space-2); }
+.photo-gallery button { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 6px; border-radius: var(--radius-xs); box-shadow: none; }
+.photo-gallery button.selected { background: var(--tint-accent); border-color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); color: var(--color-text); }
+.photo-preview { border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface-sunken); overflow: hidden; }
+.photo-style-preview { background: var(--surface-2); }
+.photo-filter-preview { background: transparent; border-color: transparent; }
 .inventory th { background: var(--color-solid); border-bottom: 1px solid var(--line); color: var(--color-text-2); font-weight: var(--weight-medium); }
 .inventory td { border-bottom: 1px solid var(--line); }
 .inventory tr:hover, .item-choice:hover, .resident-row:hover, .part-row:hover { background: var(--surface-1); }

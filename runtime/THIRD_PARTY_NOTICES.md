@@ -322,6 +322,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## coop-anything flight recorder (MIT)
+
+`third_party/coop-flight/` is the co-op flight recorder of coop-anything (`tools/flight/cpp/`: `cofr.h`, `cofr.cpp`, `observer.h`, and the
+repository's `LICENSE`), copied unchanged except for `Recorder::setSchema` (a game supplies its schema after the recorder exists) and the
+schema copy taken under the lock in `dumpImpl`; both are noted at the top of `cofr.h` and `cofr.cpp`. Its tests, example and CMakeLists are
+not included. `src/net/coop_flight.cpp` (`nxrt/coop_flight.h`) drives it. The licence text is `tools/release/licenses/LICENSE.coop-flight.MIT.txt`.
+
 ## musl (MIT)
 
 `src/os/os_posix_futex_sync.cpp` adapts musl's `pthread_rwlock` (`src/thread/pthread_rwlock_*.c`: the lock word, the waiter count, the spin before sleeping and the unlock's wake rule) for the POSIX shim's SRWLOCK on Linux and Android. musl's `COPYRIGHT`, the MIT part, reproduced verbatim:

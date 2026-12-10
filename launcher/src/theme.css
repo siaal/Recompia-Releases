@@ -201,15 +201,14 @@
 }
 
 /* The fixed looks of the games that take no player colours (games.js `look`; themes.js puts the look on data-theme whatever the player
-   chose, so nothing of a theme pack or of Sunrise reaches them). Their art is a 1920 x 620 hero banner (SteamGridDB community, credited
-   in Settings > About): under `cover` a window shows only part of its width, so the position keeps the figure in view, right of the Home
-   hero, from the smallest window (900 x 440) to an ultrawide one. */
+   chose, so nothing of a theme pack or of Sunrise reaches them). Their art is a SteamGridDB hero banner the launcher never carries:
+   themes.js paintLook downloads it (games.js LOOKS: its address, artist and position) and adds its picture, and its accent when the
+   look names none, in a rule of its own. Until then, or offline with nothing kept, a look shows no picture, not Recompia's. */
 
-/* Zonith: the hero picture (the figure at about 38% across, its face at about 30% down) and its teal and parchment colours */
+/* Zonith: its teal and parchment colours (games.js LOOKS ownColours) */
 :root[data-theme="zonith"] {
-  --art-url: url("./art/zonith-hero-sharp.webp");
-  --art-soft-url: url("./art/zonith-hero-soft.webp");
-  --art-position: 12% 30%;
+  --art-url: none;
+  --art-soft-url: none;
   --color-bg: #06121f;
   --color-menu: #0d2230;
   --color-solid: #0b1e2a;
@@ -234,9 +233,8 @@
   --shadow-text: 0 2px 40px rgba(3, 12, 20, 0.6), 0 1px 3px rgba(3, 12, 20, 0.35);
 }
 
-/* Crest: the hero picture (the figure in the middle); the default colours until the game's row in games.js names this look */
+/* Crest: the launcher's own colours, with the accent its picture gives (themes.js paintLook) */
 :root[data-theme="crest"] {
-  --art-url: url("./art/crest-hero-sharp.webp");
-  --art-soft-url: url("./art/crest-hero-soft.webp");
-  --art-position: 50% 35%;
+  --art-url: none;
+  --art-soft-url: none;
 }

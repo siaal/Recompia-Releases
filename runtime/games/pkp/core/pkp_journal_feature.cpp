@@ -22,6 +22,7 @@ using journal::WatchSite;
 constexpr const Watcher* kWatchers[] = {
     &journal::kEventsWatcher, &journal::kTalkWatcher,  &journal::kRolesWatcher,    &journal::kQuestsWatcher,
     &journal::kItemsWatcher,  &journal::kTravelWatcher, &journal::kServicesWatcher, &journal::kInteractWatcher,
+    &journal::kPlayerWatcher, &journal::kRoomsWatcher,
 };
 
 struct Armed {

@@ -55,4 +55,8 @@ int pad_block(int p, const MtPad* mask);
 // call_original's thread-local "skip this site once": true (and the flag cleared) when the entry stop at site is to be skipped now.
 bool take_skip(uint64_t site);
 
+// Loads a newer ABI-compatible shared Modtopia library described by `<modtopia_dir>/runtime.json`, keeping the built-in static core
+// if absent, incompatible, older, or incomplete.
+bool load_dynamic(const std::string& modtopia_dir);
+
 }  // namespace nxrt::mods::detail

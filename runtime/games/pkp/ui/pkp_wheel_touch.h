@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer, native touch: a tap on a slot of the game's wheel screens (pkp_wheel_touch.cpp). The emote wheel (D-down) and the move
+// Game layer: a tap or pointer movement on a slot of the game's wheel screens (pkp_wheel_touch.cpp). The emote wheel (D-down) and the move
 // wheel (L held) are screen class 0xd8 with their slots in layout::kLayMoveWheel; they have no cursor the walk could read (ui/pkp_menu_walk.h
 // found no selector of their size). The pad picks a slot by direction: the left stick (or the d-pad) toward it highlights it, the
 // highlight stays when the stick is let go, and A confirms (the emote plays, the wheel closes). A tap does the same: the left stick
@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ui/pkp_menu_picture.h"
+#include "play_types.h"
 
 namespace nxrt::games::pkp::wheel_touch {
 
@@ -25,5 +26,9 @@ bool start(uint64_t pane);
 // held buttons it adds (1 << Act); nothing changed while none runs. It ends when the top screen is no longer the one it started on.
 void output(uint64_t now_ns, float* lx, float* ly, uint64_t* held);
 void stop();   // main thread: the sequence under way presses nothing more
+// Main thread: hovering selects a wheel button with a brief stick direction; clicking that button confirms it.
+void mouse_frame(const std::vector<menu_picture::Pane>& panes, float x, float y, bool pointer_shown, bool click,
+                 float* lx, float* ly, play::Act* press);
+void mouse_stop();
 
 }  // namespace nxrt::games::pkp::wheel_touch

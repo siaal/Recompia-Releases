@@ -399,8 +399,8 @@ void tick(::Ctx* c, bool in_game) {
     take(c, in_game);
 }
 
-bool story_talk(uint16_t id, uint16_t* scene, uint16_t* content) {
-    if (id == kProfessor || session::area_stage() == layout::kStageCloudIsland) return false;
+bool story_talk(uint16_t id, uint16_t* scene, uint16_t* content, bool here_area) {
+    if ((id == kProfessor && !here_area) || session::area_stage() == layout::kStageCloudIsland) return false;
     const uint64_t at = record_of(save_root(), id);
     if (!at) return false;
     const Talk t = read_talk(at);
@@ -409,8 +409,8 @@ bool story_talk(uint16_t id, uint16_t* scene, uint16_t* content) {
     return true;
 }
 
-bool set_story_talk(::Ctx* c, uint16_t id, uint16_t scene, uint16_t content) {
-    if (!c || scene > kSceneMax || id == kProfessor || session::area_stage() == layout::kStageCloudIsland) return false;
+bool set_story_talk(::Ctx* c, uint16_t id, uint16_t scene, uint16_t content, bool here_area) {
+    if (!c || scene > kSceneMax || (id == kProfessor && !here_area) || session::area_stage() == layout::kStageCloudIsland) return false;
     const uint64_t at = record_of(save_root(), id);
     if (!at) return false;
     guest::call(c, base() + kSetter, id, scene, content);

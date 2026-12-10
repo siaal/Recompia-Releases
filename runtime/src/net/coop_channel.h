@@ -69,6 +69,7 @@ private:
     void run();
     bool open_port();
     void session_down(const char* why);
+    void flight_shutdown(const char* why);   // once per session that had members (nxrt/coop_flight.h)
     void on_frame(uint32_t src, const uint8_t* p, size_t n, int64_t now);
     // The member's connection is over: a leave if it had joined, and its id is refused from now on (tell: send it a goodbye).
     void drop_peer(int node, const char* why, bool tell, int64_t now);
@@ -103,8 +104,25 @@ private:
     };
     std::map<int, Gone> gone_;    // by node
     int64_t last_bcast_ms_ = 0;
+    bool had_members_ = false;    // a member joined in this session: its end writes the flight recorder's shutdown dump
     size_t rr_ = 0;               // which peer pumps first (fair share of the per-tick budget)
     std::vector<uint8_t> tx_;
+#if NXRT_TESTTOOLS
+    // Test impairment of outgoing datagrams ([test] coop_drop / coop_dup = 1 in n, coop_delay_ms = up to n ms, coop_seed); pump thread only.
+    struct Delayed {
+        int64_t due_ms;
+        uint32_t dst;
+        std::vector<uint8_t> bytes;
+    };
+    bool chaos_init_ = false;
+    int64_t chaos_sum_ms_ = 0;
+    int64_t chaos_drop_ = 0, chaos_dup_ = 0, chaos_delay_ms_ = 0;
+    std::mt19937 chaos_rng_;
+    std::deque<Delayed> chaos_q_;
+    uint64_t chaos_dropped_ = 0, chaos_duped_ = 0, chaos_delayed_ = 0;
+    void chaos_send(uint32_t dst, const uint8_t* data, size_t n, int64_t now);
+    void chaos_flush(int64_t now);
+#endif
     std::mt19937 rng_{std::random_device{}()};   // connection ids
     // shared with the API (mu_)
     mutable std::mutex mu_;

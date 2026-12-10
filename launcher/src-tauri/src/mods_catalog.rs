@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::download;
-use crate::modtopia_ffi::{self as ffi, CORE_VERSION, GAME_VERSION};
+use crate::modtopia_ffi::{self as ffi, GAME_VERSION};
 
 pub const LIST_URL: &str = "https://raw.githubusercontent.com/Dittobyte/modtopia/main/hub/resolved.json";
 /// The hub's site: its mods page and the way to submit a mod.
@@ -81,9 +81,15 @@ pub struct Entry {
     pub game: Vec<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub needs: String,
-    /// "gameplay" or "visual"
+    /// "gameplay" or "visual" (legacy field from older resolved.json)
     #[serde(default, deserialize_with = "lenient")]
     pub affects: String,
+    /// Link Play requirement: "all", "host", or "client"
+    #[serde(default, deserialize_with = "lenient")]
+    pub scope: String,
+    /// category tags from hub/tags.json
+    #[serde(default, deserialize_with = "lenient")]
+    pub tags: Vec<String>,
     /// the platforms its package has code for (empty: a data-only mod, every platform)
     #[serde(default, deserialize_with = "lenient")]
     pub platforms: Vec<String>,
@@ -172,7 +178,7 @@ pub fn parse(body: &[u8]) -> Result<Catalog, String> {
 pub fn fits(e: &Entry) -> bool {
     e.status == OK
         && e.game.iter().any(|g| g == GAME_VERSION)
-        && ffi::version_satisfies(CORE_VERSION, &e.needs) == Some(true)
+        && ffi::version_satisfies(&ffi::core_version(), &e.needs) == Some(true)
         && (e.platforms.is_empty() || e.platforms.iter().any(|p| p == ffi::platform_tag()))
 }
 
@@ -262,6 +268,8 @@ pub struct CardView {
     pub authors: Vec<String>,
     pub license: String,
     pub gameplay: bool,
+    pub scope: String,
+    pub tags: Vec<String>,
     /// the internet hosts it talks to
     pub network: Vec<String>,
     /// the hub's warning codes, as the hub gave them (the page words the ones it knows)
@@ -290,6 +298,8 @@ pub struct CatalogView {
     pub game: String,
     /// the hub's site (its mods page and the way to submit one)
     pub hub: String,
+    /// canonical tag IDs in display order (from Modtopia core's shared taxonomy)
+    pub tags: Vec<String>,
     pub mods: Vec<CardView>,
 }
 
@@ -306,6 +316,20 @@ pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> Catal
                 return soon_card(e);
             }
             let have = installed.iter().find(|(id, _)| *id == e.id).map(|(_, v)| v.clone()).unwrap_or_default();
+            let scope = match e.scope.as_str() {
+                "all" | "host" | "client" => e.scope.clone(),
+                _ => match e.affects.as_str() {
+                    "visual" | "local" => "client".to_string(),
+                    _ => "all".to_string(),
+                },
+            };
+            let mut tags = clip_all(&e.tags);
+            if tags.is_empty() {
+                let aff = clip(&e.affects, SHORT_LIMIT);
+                if !aff.is_empty() {
+                    tags.push(aff);
+                }
+            }
             CardView {
                 key: e.key.clone(),
                 id: e.id.clone(),
@@ -315,7 +339,9 @@ pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> Catal
                 description: clip(&e.description, TEXT_LIMIT),
                 authors: clip_all(&e.authors),
                 license: clip(&e.license, SHORT_LIMIT),
-                gameplay: e.affects != "visual",
+                gameplay: scope == "all",
+                scope,
+                tags,
                 network: clip_all(&e.network),
                 warnings: clip_all(&e.warnings),
                 size: e.download.as_ref().map_or(0, |d| d.size),
@@ -328,7 +354,7 @@ pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> Catal
             }
         })
         .collect();
-    CatalogView { offline, game: GAME_VERSION.to_string(), hub: HUB_SITE.to_string(), mods }
+    CatalogView { offline, game: GAME_VERSION.to_string(), hub: HUB_SITE.to_string(), tags: ffi::known_tags(), mods }
 }
 
 /// The card of a mod listed with no release yet: its package fields are the hub's placeholders, so it is named after its repo (and
@@ -351,6 +377,8 @@ fn soon_card(e: &Entry) -> CardView {
         authors: Vec::new(),
         license: String::new(),
         gameplay: false,
+        scope: String::new(),
+        tags: Vec::new(),
         network: Vec::new(),
         warnings: Vec::new(),
         size: 0,
@@ -531,5 +559,33 @@ pub(crate) mod tests {
         for bad in ["", "a", "a/", "/b", "a/b/c", "a/..", "a/.", "a b/c", "a/b?", "a_b/c", "a/b%2F"] {
             assert!(!repo_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn scope_and_tags_keep_new_fields_and_fall_back_to_legacy_affects() {
+        let c = list(&[
+            entry("a/host", "h", "1.0.0", r#""scope": "host", "tags": ["time", "weather"],"#),
+            entry("a/cli", "c", "1.0.0", r#""scope": "client", "tags": ["camera"],"#),
+            entry("a/legacy_vis", "v", "1.0.0", ""),
+            entry("a/legacy_gp", "g", "1.0.0", r#""affects": "gameplay","#).replace(r#""affects": "visual", "status": "ok""#, r#""status": "ok""#),
+        ]);
+        let v = view(&c, false, &[]);
+        assert!(!v.tags.is_empty() && v.tags.iter().any(|t| t == "time") && v.tags.iter().any(|t| t == "camera"));
+        let by_id = |id: &str| v.mods.iter().find(|m| m.id == id).unwrap();
+        let h = by_id("h");
+        assert_eq!(h.scope, "host");
+        assert!(!h.gameplay);
+        assert_eq!(h.tags, ["time", "weather"]);
+        let cli = by_id("c");
+        assert_eq!(cli.scope, "client");
+        assert!(!cli.gameplay);
+        assert_eq!(cli.tags, ["camera"]);
+        let lv = by_id("v");
+        assert_eq!(lv.scope, "client");
+        assert_eq!(lv.tags, ["visual"]);
+        let lg = by_id("g");
+        assert_eq!(lg.scope, "all");
+        assert!(lg.gameplay);
+        assert_eq!(lg.tags, ["gameplay"]);
     }
 }

@@ -19,7 +19,7 @@ export function render(el, ctx) {
   const iconBtn = (act, name, label) => `<button class="btn big on-art icon-only" data-act="${act}" hidden aria-label="${esc(label)}" title="${esc(label)}">${icon(name)}</button>`;
   el.innerHTML = `<div class="page crest-home hero-page">
     <section class="hero">
-      <h1 class="hero-title">${brandImg('logo', 'class="hero-logo crest-logo" alt="Crest"', 'crest')}</h1>
+      <h1 class="hero-title">${brandImg('logo', 'class="hero-logo" alt="Crest"', 'crest')}</h1>
       <div class="hero-actions">
         <button class="btn primary play" id="primary" data-hero-play></button>
         <button class="btn big on-art" id="package" data-act="package" hidden>${icon('file-archive')}${esc(t('Choose .nup file'))}</button>

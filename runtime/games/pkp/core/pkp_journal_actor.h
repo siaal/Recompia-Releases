@@ -6,10 +6,12 @@
 //   character()  the talk target's identity as 0x285434 and co-op's lock key read it (resident vt+0x1d8 / +0x410, other vt+0x1f0 /
 //                +0x420), plus its species and its talk key byte
 //   table_row()  the data-table manager's row lookup (table vt+0x38 = 0xae9d9c, rows vt+0x30 = 0xa343b4, both leaves)
+//   balloons()   a character's talk balloons, its talk component found as 0x618490 finds it
 #pragma once
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace nxrt::games::pkp::journal::actor {
 
@@ -44,5 +46,24 @@ struct Character {
 Character character(uint16_t id);
 // "actor=0x2031 resident data id 352 idx 2 key=0x01600002 species 375 talk-key 3" (raw values; "?" where unread).
 std::string describe(const Character& ch);
+
+// A character's talk balloons (the bubbles), as 0x618490 finds its talk component: vt+0x1d8 true -> vt+0x408 + 0x29c0, else vt+0x1f0
+// true -> vt+0x418 + 0x2800 (modding-docs coop-v2/CONFIRM-TALK-RE.md 2).
+struct Balloon {
+    uint16_t event = 0, scene = 0;
+    int32_t kind = 0;
+    uint8_t list = 0, shown = 0;   // list 0..2 (+0x28 / +0x98 / +0x108)
+};
+struct Balloons {
+    bool read = false;             // false: no talk component found (a getter not a leaf, or no actor)
+    uint64_t comp = 0;
+    std::vector<Balloon> shown;    // the three lists' entries
+    std::vector<std::string> rep;  // the replication list +0x178 (0x18-byte entries) as raw bytes
+    bool has_event(uint16_t e) const;
+    bool has_scene(uint16_t s) const;
+};
+Balloons balloons(const Character& ch);
+// "list0 ev 454 sc 0 kind 0 shown 1, ...; rep 1 [..]" or "talk component unread".
+std::string balloons_text(const Balloons& b);
 
 }  // namespace nxrt::games::pkp::journal::actor

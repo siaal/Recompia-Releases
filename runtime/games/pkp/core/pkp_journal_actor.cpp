@@ -25,6 +25,13 @@ constexpr uint64_t kDataId = 0x39f0, kIdx = 0x39f2, kTalkKey = 0x398e, kOtherDat
 constexpr uint32_t kDataIds = 0x3ff, kOtherKey = 0x80000000u;
 constexpr uint64_t kCharaTable = 0x270, kCharaDefaultGot = 0x3483b40, kSpecies = 0x12;
 constexpr uint64_t kRowsGetter = 0xae9d9c, kRowGetter = 0xa343b4;   // the two table getters this reads (anything else: unread)
+// The talk component (0x618490): resident vt+0x408 + 0x29c0, other vt+0x418 + 0x2800. Three balloon lists (u32 count, up to 4
+// entries of 0x14 B: u16 event, u16 scene, i32 kind +8, u8 shown +0x10), the replication list +0x178 (u32 count, 0x18-B entries).
+constexpr uint64_t kVtTalkResident = 0x408, kVtTalkOther = 0x418, kTalkCompResident = 0x29c0, kTalkCompOther = 0x2800;
+constexpr uint64_t kTalkLists[3] = {0x28, 0x98, 0x108};
+constexpr uint64_t kTalkEntrySize = 0x14, kTalkRep = 0x178;
+constexpr uint32_t kTalkListMax = 4, kTalkRepMax = 4;
+constexpr size_t kTalkRepSize = 0x18;
 
 }  // namespace
 
@@ -153,6 +160,56 @@ std::string describe(const Character& ch) {
     if (ch.data_id) s += fmt(" data id %u idx %u key=0x%08x", ch.data_id, ch.idx, ch.key);
     s += ch.species >= 0 ? fmt(" species %d", ch.species) : std::string(" species ?");
     if (ch.resident) s += ch.talk_key >= 0 ? fmt(" talk-key %d", ch.talk_key) : std::string(" talk-key ?");
+    return s;
+}
+
+bool Balloons::has_event(uint16_t e) const {
+    for (const Balloon& b : shown)
+        if (b.event == e) return true;
+    return false;
+}
+bool Balloons::has_scene(uint16_t s) const {
+    for (const Balloon& b : shown)
+        if (b.scene == s) return true;
+    return false;
+}
+
+Balloons balloons(const Character& ch) {
+    Balloons out;
+    if (!ch.read || !ch.actor) return out;
+    std::optional<uint64_t> part;
+    uint64_t off = 0;
+    if (ch.resident) part = leaf(ch.actor, kVtTalkResident), off = kTalkCompResident;
+    else if (ch.other) part = leaf(ch.actor, kVtTalkOther), off = kTalkCompOther;
+    if (!part || !*part) return out;
+    out.comp = *part + off;
+    if (!guest::ok(out.comp, kTalkRep + 4 + kTalkRepMax * kTalkRepSize)) return out;
+    out.read = true;
+    for (uint8_t l = 0; l < 3; ++l) {
+        const uint64_t list = out.comp + kTalkLists[l];
+        const uint32_t n = guest::rd<uint32_t>(list);
+        for (uint32_t i = 0; i < n && i < kTalkListMax; ++i) {
+            const uint64_t e = list + 4 + i * kTalkEntrySize;
+            out.shown.push_back({guest::rd<uint16_t>(e), guest::rd<uint16_t>(e + 2), guest::rd<int32_t>(e + 8), l, guest::rd<uint8_t>(e + 0x10)});
+        }
+    }
+    const uint32_t n = guest::rd<uint32_t>(out.comp + kTalkRep);
+    for (uint32_t i = 0; i < n && i < kTalkRepMax; ++i) {
+        uint8_t raw[kTalkRepSize];
+        guest::read(out.comp + kTalkRep + 4 + i * kTalkRepSize, raw, sizeof raw);
+        out.rep.push_back(hex_bytes(raw, sizeof raw));
+    }
+    return out;
+}
+
+std::string balloons_text(const Balloons& b) {
+    if (!b.read) return "talk component unread";
+    std::string s;
+    for (const Balloon& e : b.shown)
+        s += fmt("%slist%u ev %u sc %u kind %d shown %u", s.empty() ? "" : " | ", e.list, e.event, e.scene, e.kind, e.shown);
+    if (s.empty()) s = "none";
+    s += fmt("; replication list %zu", b.rep.size());
+    for (const std::string& r : b.rep) s += " [" + r + "]";
     return s;
 }
 

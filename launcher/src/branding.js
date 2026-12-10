@@ -14,7 +14,7 @@ const RECOMPIA_ART = { logo: logoUrl, mark: markUrl, 'mark-testing': markTesting
 
 /** Each game's pictures. Co-op has its own wordmark (with the Co-op badge in it) and Recompia's marks. Zonith has its own of each, from
  *  Zonith's assets/Zonith-Logo.png and assets/Zonith-Icon.png (its Testing mark is its mark: the channel is Recompia's). Crest has its
- *  own winged C, the logo and the mark. */
+ *  own: its README's wordmark (docs/assets/logo.png) and the winged C mark. */
 const GAME_ART = {
   recompia: RECOMPIA_ART,
   coop: { ...RECOMPIA_ART, logo: logoCoopUrl },

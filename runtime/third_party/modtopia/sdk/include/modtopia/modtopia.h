@@ -31,7 +31,7 @@ extern "C" {
 #endif
 
 #define MT_API_VERSION_MAJOR 0
-#define MT_API_VERSION_MINOR 7
+#define MT_API_VERSION_MINOR 12
 #define MT_API_VERSION ((uint32_t)(MT_API_VERSION_MAJOR << 16 | MT_API_VERSION_MINOR))
 
 #if defined(_WIN32)
@@ -82,7 +82,8 @@ typedef int (*MtHookFn)(MtHookCtx *ctx, void *user);
 enum { MT_REG_X0 = 0, MT_REG_X30 = 30, MT_REG_SP = 31, MT_REG_PC = 32, MT_REG_NZCV = 33, MT_REG_FPCR = 34, MT_REG_FPSR = 35 };
 
 /* ---------------------------------------------------------------- events (SPEC §7)
- * Core events (names): "FrameStart", "SaveLoaded", "SaveWritten", "AreaEntered". Mods may post their own, named "<mod id>:<name>".
+ * Core events (names): "FrameStart", "SaveLoaded", "SaveWritten", "AreaEntered", and from API 0.9 "PointerClick" (cancellable), from API 0.11
+ * "LinkPlayStarted" and "LinkPlayEnded" (no data: a Link Play session opened or closed). Mods may post their own, named "<mod id>:<name>".
  * Priorities run highest first; a cancellable event stops at the first handler that returns MT_CANCEL. */
 enum { MT_PRIORITY_HIGHEST = 200, MT_PRIORITY_HIGH = 150, MT_PRIORITY_NORMAL = 100, MT_PRIORITY_LOW = 50, MT_PRIORITY_LOWEST = 0 };
 enum { MT_EVENT_CONTINUE = 0, MT_CANCEL = 1 };
@@ -99,12 +100,17 @@ typedef int (*MtEventFn)(MtMod *mod, const MtEvent *ev, void *user);
 typedef struct MtFrameData { uint64_t frame; } MtFrameData;                               /* FrameStart */
 typedef struct MtAreaData { int32_t area; int32_t previous; const char *name; } MtAreaData; /* AreaEntered: the game's area (stage) id; name or NULL */
 typedef struct MtSaveData { uint32_t count; } MtSaveData;                                  /* SaveLoaded / SaveWritten: how many so far this run */
-
 /* The selected local account's save namespace. account_id is opaque, in guest byte order; not a player name or network identity. */
 typedef struct MtSaveIdentity {
     uint64_t title_id;
     uint8_t account_id[16];
 } MtSaveIdentity;
+/* PointerClick (API 0.9): the player pressed or let go of a pointer button (a mouse; a touch counts as the left button) over the game's
+   picture. x and y are in the game's own 2D space, 1920 by 1080 whatever the window's size (the space Ui::WorldToScreen answers in), y down.
+   A handler that returns MT_CANCEL takes the click: the game and the mods after it do not see it. On a host without a pointer the event
+   never comes */
+enum { MT_POINTER_LEFT = 0, MT_POINTER_RIGHT = 1, MT_POINTER_MIDDLE = 2 };
+typedef struct MtPointerData { float x, y; uint32_t button; uint32_t down; } MtPointerData;   /* button: MT_POINTER_*; down: 1 pressed, 0 let go */
 
 /* ---------------------------------------------------------------- guest calls
  * x0..x7 and v0..v7 in; on return x0..x7 and v0..v7 hold what the game function left (x0/x1 and v0..v3 are its results). Only on a game
@@ -130,6 +136,19 @@ typedef struct MtPad {
     uint32_t buttons;
     int16_t lx, ly, rx, ry;
 } MtPad;
+
+/* ---------------------------------------------------------------- the pointer, and questions to the player (API 0.11)
+ * Where the pointer is now, in the game's 2D space of 1920 by 1080 (as PointerClick's): buttons as bits (1 << MT_POINTER_LEFT, ...),
+ * wheel the notches turned since this mod last asked (up is positive), inside 1 while the pointer is over the game's picture */
+typedef struct MtPointer {
+    float x, y;
+    uint32_t buttons;
+    float wheel;
+    int32_t inside;
+} MtPointer;
+/* The player's answer to ask_text or ask_confirm, on the game's thread: ok 1 with the text (a confirm: "") when they agreed, ok 0 and ""
+   when they closed the question. text is valid during the call */
+typedef void (*MtAnswerFn)(MtMod *mod, int ok, const char *text, void *user);
 
 /* ---------------------------------------------------------------- config (SPEC §11)
  * The settings are declared in mod.toml ([[settings]]); the player's values live in config/<id>.toml. A callback hears every change the
@@ -235,7 +254,62 @@ struct MtHost {
        mod_dir */
     int (*notify_image)(MtMod *mod, const char *text, double seconds, const char *png_path);
 
-    /* ---- API 0.7 */
+    /* ---- API 0.9 */
+    /* n bytes of game memory for this mod's own use, as a guest address: 16-byte aligned, zeroed, the mod's until the game ends (there is
+       no free: ask once for what you need and keep it). It is for what a game function wants a guest address for: a text to show, a
+       structure to fill, a place for a result (call_guest passes registers only). Read and write it with mem_read / mem_write. 0 when
+       the host has none to give, when a mod asks for more than 1 MiB in all, or while the game's memory is not there yet (at mod_init on
+       some hosts: ask again at the first FrameStart) */
+    uint64_t (*guest_alloc)(MtMod *mod, size_t n);
+    /* Asks the host to end the game, as closing its window does. ask 1: the host puts its own question to the player first (and they may
+       say no); ask 0: at once. The game does not save because of this call. MT_OK when the request was taken; the game ends later, not
+       inside the call */
+    int (*request_quit)(MtMod *mod, int ask);
+
+    /* ---- API 0.10 */
+    /* The mod changes one of its own settings: value as config/<id>.toml would hold it ("true" / "false", a number, a choice's name, a
+       text). It is clamped and saved as the player's own change would be, and the mod's on_config_changed callback is not called for it.
+       MT_ERR_UNKNOWN: no such setting, or not one of the choices; MT_ERR_STATE: an action, which has no value */
+    int (*config_set)(MtMod *mod, const char *key, const char *value);
+    /* New choices for one of the mod's choice settings, for a list only the running game knows (the items in the bag, the save's towns):
+       n names (1 to 256), each a text of 1 to 127 bytes and no two the same, copied. The setting keeps its value when that name is still
+       there, and takes the first otherwise. The list lasts until the game ends: at the next start the mod.toml's choices are there again,
+       and a saved name that is not one of them gives the default. MT_ERR_UNKNOWN: no such choice setting; MT_ERR: a bad list */
+    int (*config_set_choices)(MtMod *mod, const char *key, const char *const *names, int n);
+    /* Drawing over the game's picture, for a mod's own markers and read-outs. Places and sizes are in the game's 2D space of 1920 by 1080
+       (as PointerClick's), colours 0xRRGGBBAA. What a mod draws is shown once, with the next picture the game presents, over the game's
+       own 2D and under the host's menus: draw again each frame (from FrameStart, or from a hook). Only on a game thread. At most 2048
+       shapes a mod a frame (MT_ERR_STATE beyond). MT_ERR_VERSION where the host does not draw for mods */
+    int (*draw_line)(MtMod *mod, float x0, float y0, float x1, float y1, float width, uint32_t rgba);
+    int (*draw_rect)(MtMod *mod, float x, float y, float w, float h, uint32_t rgba);                   /* filled */
+    /* One line of text (UTF-8, up to 255 bytes) in the host's own font, its top left at x, y, a line size high */
+    int (*draw_text)(MtMod *mod, float x, float y, float size, uint32_t rgba, const char *text);
+
+    /* ---- API 0.11 */
+    /* What this mod offers other mods: a pointer (a table of functions, a structure; the two mods agree on what it is) under the name
+       "<this mod's id>:<name>". It must stay valid until the game ends. MT_ERR_STATE: the mod already provides that name */
+    int (*provide)(MtMod *mod, const char *name, const void *api);
+    /* What another mod provides, by its full name "<that mod's id>:<name>", or NULL when there is none: that mod is not there, is off,
+       or has not provided it yet. Mods start in load order, so name the other mod in [[dependencies]] to start after it (required =
+       false when your mod also works without it), or ask again at the first FrameStart */
+    const void *(*find)(MtMod *mod, const char *name);
+    /* fn(mod, user) runs once on the game's thread, at the start of the next frame, before FrameStart. Any thread may call this: it is how
+       a settings callback (the menu's thread), or a thread of the mod's own, hands work to the game's thread, where call_guest is allowed.
+       At most 256 of a mod's calls wait at a time (MT_ERR_STATE beyond) */
+    int (*defer)(MtMod *mod, void (*fn)(MtMod *mod, void *user), void *user);
+    /* A clock that only goes forward, in nanoseconds from some start: for measuring time between two calls. Any thread */
+    uint64_t (*time_ns)(void);
+    /* Where the pointer is and which of its buttons are down. MT_ERR_VERSION on a host without a pointer */
+    int (*pointer_read)(MtMod *mod, MtPointer *out);
+    /* Asks the player for a line of text, in the host's own box (a keyboard on screen where there is no other): title says what for,
+       initial is what the box starts with (or NULL), max_bytes the longest answer in bytes of UTF-8 (1 to 1024). It returns at once; done
+       runs at the start of a later frame. The box names the mod that asks. One question of a mod at a time (MT_ERR_STATE while one is
+       open). The game goes on meanwhile unless the host stops it. MT_ERR_VERSION where the host cannot ask */
+    int (*ask_text)(MtMod *mod, const char *title, const char *initial, int max_bytes, MtAnswerFn done, void *user);
+    /* Asks the player a yes or no question the same way, before a mod does what cannot be undone */
+    int (*ask_confirm)(MtMod *mod, const char *question, MtAnswerFn done, void *user);
+
+    /* ---- API 0.12 */
     /* Selected local title/account, scoped to save_dir(); not proof a save exists or is loaded. A deleted/recreated save can have the
        same identity: mods must track their own binding and wait for SaveLoaded before using gameplay data. Call on a game thread.
        MT_OK fills out; MT_ERR_STATE means no selected account, MT_ERR_VERSION no host support. Failure clears out; NULL out: MT_ERR. */

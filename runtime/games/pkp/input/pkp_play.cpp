@@ -206,8 +206,6 @@ void install(const FeatureInstall& in) {
     s.hooks->add_mid(base + kPhotoStickX, &hook_photo_stick_x);
     s.hooks->add_mid(base + kPhotoStickY, &hook_photo_stick_y);
     s.hooks->add_mid(base + kMmStyle, &hook_mm_style);
-    s.hooks->add_mid(base + kMmOption, &hook_mm_option);
-    s.hooks->add_mid(base + kMmStart, &hook_mm_start);
     s.hooks->add_mid(base + kMmSprite, &hook_mm_sprite);
     s.installed = true;
     settings_changed(set);

@@ -21,6 +21,7 @@ import { createSteamActions } from './settings/steam.js';
 import { createRepairActions } from './settings/repair-actions.js';
 import { createUpdateActions } from './settings/updates.js';
 import { createThemeActions } from './settings/themes.js';
+import { createLookArtActions } from './settings/look-art.js';
 import { chooseTheme } from '../themes.js';
 import { createGameActions } from './settings/game.js';
 import { createGameplayActions } from './settings/gameplay.js';
@@ -64,7 +65,7 @@ export async function render(el, ctx) {
   const controls = createControls(h, dlssModule);
   const steam = createSteamActions(h);
   const modules = [controls, dlssModule, createProfileActions(h, steam), createSaveActions(h), steam,
-    createRepairActions(h), createUpdateActions(h), createGameActions(h), createGameplayActions(h), createOnlineActions(h), createThemeActions(h)];
+    createRepairActions(h), createUpdateActions(h), createGameActions(h), createGameplayActions(h), createOnlineActions(h), createThemeActions(h), createLookArtActions(h)];
   const ACTIONS = Object.assign({}, ...modules.map((m) => m.actions));
 
   el.addEventListener('change', (e) => {

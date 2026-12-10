@@ -9,6 +9,8 @@
 
 #include "coop_channel_wire.h"
 #include "nxrt/coop_channel.h"
+#include "nxrt/coop_flight.h"
+#include "nxrt/config.h"
 #include "nxrt/log.h"
 #include "vnet.h"
 
@@ -164,6 +166,9 @@ void CoopChannel::run() {
             on_frame(src, rx.data(), static_cast<size_t>(r), now_ms());
         }
         if (port_) busy = tick(now_ms());
+#if NXRT_TESTTOOLS
+        if (port_) chaos_flush(now_ms());
+#endif
     }
     if (port_) {
         const int64_t now = now_ms();
@@ -171,6 +176,7 @@ void CoopChannel::run() {
         // to 0, as the subnet-wide one: a closing BYE is a leave, never "it dropped us" (on_frame)
         for (auto& [node, pe] : peers_) send_frame(ip_of(node), kBye, 0, nullptr, 0, now);
         NXLOG_I("net", "coop channel: closed");
+        flight_shutdown("the channel closed");
         port_.reset();
     }
 }
@@ -206,8 +212,15 @@ bool CoopChannel::open_port() {
     return true;
 }
 
+void CoopChannel::flight_shutdown(const char* why) {
+    if (!had_members_) return;
+    had_members_ = false;
+    coop_flight::dump(cofr::kDumpShutdown, why);
+}
+
 void CoopChannel::session_down(const char* why) {
     NXLOG_I("net", "coop channel: out of the session (%s): %zu member(s) leave", why, peers_.size());
+    flight_shutdown(why);
     std::vector<int> nodes;
     for (auto& [node, pe] : peers_)
         if (pe.joined) nodes.push_back(node);
@@ -344,6 +357,7 @@ void CoopChannel::on_frame(uint32_t src, const uint8_t* p, size_t n, int64_t now
     }
     if (!pe.joined) {
         pe.joined = true;
+        had_members_ = true;
         send_hello(node, pe, now);   // the other side may still be waiting for our answer
         NXLOG_I("net", "coop channel: node %d joined%s (its connection %08x, ours %08x)", node,
                 node == node_of(host_ip_) ? " (the authority)" : "", pe.conn, my_conn_);
@@ -373,11 +387,64 @@ void CoopChannel::on_frame(uint32_t src, const uint8_t* p, size_t n, int64_t now
 }
 
 void CoopChannel::send_frame(uint32_t dst, uint8_t kind, uint32_t peer_conn, const uint8_t* body, size_t n, int64_t now) {
+#if !NXRT_TESTTOOLS
     (void)now;
+#endif
     put_header(tx_.data(), {static_cast<Kind>(kind), my_conn_, peer_conn});
     if (n) std::copy_n(body, n, tx_.data() + kHeader);
+#if NXRT_TESTTOOLS
+    chaos_send(dst, tx_.data(), kHeader + n, now);
+#else
     port_->send(dst, tx_.data(), kHeader + n);
+#endif
 }
+
+#if NXRT_TESTTOOLS
+void CoopChannel::chaos_send(uint32_t dst, const uint8_t* data, size_t n, int64_t now) {
+    if (!chaos_init_) {
+        chaos_init_ = true;
+        chaos_drop_ = config_get_int("test", "coop_drop", 0);
+        chaos_dup_ = config_get_int("test", "coop_dup", 0);
+        chaos_delay_ms_ = config_get_int("test", "coop_delay_ms", 0);
+        const int64_t seed = config_get_int("test", "coop_seed", 1);
+        chaos_rng_.seed(static_cast<uint32_t>(seed));
+        chaos_sum_ms_ = now;
+        NXLOG_W("net", "coop channel: TEST IMPAIRMENT %s: drop 1/%lld, dup 1/%lld, delay up to %lld ms, seed %lld",
+                (chaos_drop_ > 0 || chaos_dup_ > 0 || chaos_delay_ms_ > 0) ? "ON" : "off", static_cast<long long>(chaos_drop_),
+                    static_cast<long long>(chaos_dup_), static_cast<long long>(chaos_delay_ms_), static_cast<long long>(seed));
+    }
+    if (chaos_drop_ > 0 && chaos_rng_() % static_cast<uint64_t>(chaos_drop_) == 0) {
+        if (++chaos_dropped_ % 100 == 1) NXLOG_I("net", "coop channel: test impairment dropped %llu datagrams so far", static_cast<unsigned long long>(chaos_dropped_));
+        return;
+    }
+    const int copies = (chaos_dup_ > 0 && chaos_rng_() % static_cast<uint64_t>(chaos_dup_) == 0) ? (++chaos_duped_, 2) : 1;
+    for (int i = 0; i < copies; ++i) {
+        if (chaos_delay_ms_ > 0) {
+            ++chaos_delayed_;
+            const int64_t d = static_cast<int64_t>(chaos_rng_() % static_cast<uint64_t>(chaos_delay_ms_ + 1));
+            chaos_q_.push_back({now + d, dst, std::vector<uint8_t>(data, data + n)});
+        } else {
+            port_->send(dst, data, n);
+        }
+    }
+}
+
+void CoopChannel::chaos_flush(int64_t now) {
+    if (chaos_init_ && now - chaos_sum_ms_ >= 60000) {
+        chaos_sum_ms_ = now;
+        NXLOG_I("net", "coop channel: test impairment, totals: dropped %llu, duplicated %llu, delayed %llu (%zu queued now)", static_cast<unsigned long long>(chaos_dropped_),
+                static_cast<unsigned long long>(chaos_duped_), static_cast<unsigned long long>(chaos_delayed_), chaos_q_.size());
+    }
+    for (auto it = chaos_q_.begin(); it != chaos_q_.end();) {
+        if (it->due_ms <= now) {
+            port_->send(it->dst, it->bytes.data(), it->bytes.size());
+            it = chaos_q_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+#endif
 
 void CoopChannel::send_hello(int node, Peer& pe, int64_t now) {
     send_frame(ip_of(node), kHello, pe.conn, nullptr, 0, now);
@@ -410,6 +477,7 @@ bool CoopChannel::tick(int64_t now) {
                 "coop channel: node %d: the stream no longer matches (to it: seq %u, una %u, %zu in flight, %u acks below una; from "
                 "it: next %u, %zu kept early, %u frames beyond the window): dropped to meet again",
                 node, s.next_seq(), s.una(), s.in_flight(), s.acks_below(), s.rx_next(), s.early(), s.beyond_window());
+        coop_flight::dump(cofr::kDumpDesync, ("stream to node " + std::to_string(node) + " no longer matches").c_str());
         drop_peer(node, "dropped: its stream no longer matches ours", true, now);
         lost_member = true;
     }
@@ -429,6 +497,7 @@ bool CoopChannel::tick(int64_t now) {
         char why[96];
         snprintf(why, sizeof why, "timed out: no ack progress for %d s (%zu bytes in flight)",
                  static_cast<int>(CoopStream::kTxStallMs / 1000), bytes);
+        coop_flight::dump(cofr::kDumpDesync, ("node " + std::to_string(node) + " stalled: " + why).c_str());
         drop_peer(node, why, true, now);
         lost_member = true;
     }

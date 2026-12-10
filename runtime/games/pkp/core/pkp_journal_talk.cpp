@@ -33,7 +33,9 @@
 //   0x4ccb88 / 0x4cdef8 (mid, `cmp w21, #0` before `cset w0, ne`)  w21 the set's result
 // The sets read under a press (same slot, sp below 0x3180e0's entry sp, before 0x3181cc) go into its record as one list; the
 // selector's probes outside a press run the same sets every frame and are not logged here.
-// The character (actor, data id, idx, co-op's key, species, talk key) is read at the press by memory (pkp_journal_actor.h); a set's
+// The character (actor, data id, idx, co-op's key, species, talk key) and its talk balloons (whether the state-9 build confirm, talk
+// scene 0xe20, is among them: a member whose talk to a built house's worker falls to chit-chat) are read at the press by memory
+// (pkp_journal_actor.h); a set's
 // triples and key byte come from the game's own registers at the record site.
 // Identical presses (same character, path, sets and results) within kRepeatGap are counted; the count goes on the next line.
 // Talk conditions (A-unhooked sites of the retired story co-op, read by the talk selector's probes every frame, so deduped on
@@ -65,6 +67,7 @@ constexpr uint64_t kReqAtRecord = 8;            // 0x3181cc: req = sp + this
 constexpr uint64_t kRunnerSlot = 0x2000, kRunnerEvent = 0x10, kRunnerSubject = 0x1a86;
 constexpr uint16_t kStubKindA = 10, kStubKindB = 11;   // the visitor stub's kinds (0x4c07e4)
 constexpr uint8_t kSlots = 2;
+constexpr uint16_t kConfirmScene = 0xe20;       // the state-9 build confirm's talk scene (host AI 0x356d9c adds it, kind 0x78)
 constexpr double kChainTimeout = 120.0;         // a started talk whose chain end was not seen by then is written as such
 constexpr double kRepeatGap = 30.0;             // a deduped condition or press writes its repeat count at most this often
 
@@ -121,6 +124,8 @@ struct Press {
     double at = 0.0;
     uint64_t sp = 0;            // 0x3180e0's entry sp: sets read below it belong to this press
     actor::Character ch;
+    std::string balloons;       // the character's talk balloons at the press (actor::balloons_text)
+    bool confirm = false;       // one of them is talk scene 0xe20, a state-9 building's confirm (BUILDING-RE 6)
     std::vector<Eval> evals;
     uint32_t evals_more = 0;    // past kMaxEvals
     struct Stage2 {
@@ -208,7 +213,7 @@ void write(Press& p, Last& last, uint8_t slot, const char* why, const std::strin
     int passed = 0, host_fail = 0;
     std::string sig = fmt("%x %x %x %u %u %u %u %u %u %x %x %u %u %s %u %x|", p.actor, p.ch.key, p.flags, p.bits, p.game_busy,
                           p.handler, p.ishost & 1, p.w25 & 1, p.kind, p.target, p.req8, p.sel & 1, slot, why, p.end_event,
-                          p.end_subject);
+                          p.end_subject) + p.balloons + "|";
     for (const Eval& e : p.evals) {
         sets.push_back(eval_text(e));
         sig += sets.back() + ";";
@@ -243,6 +248,7 @@ void write(Press& p, Last& last, uint8_t slot, const char* why, const std::strin
     if (p.handler)
         rec.in("handler: IsHost w0=%u w25=%u -> game path %s", p.ishost & 1, p.w25 & 1,
                (p.ishost | p.w25) & 1 ? "host" : "visitor stub 0x4c07e4");
+    rec.in("balloons: %s; confirm scene 0xe20 %s", p.balloons.c_str(), p.confirm ? "present" : "absent");
     if (!p.evals.empty()) rec.in("sets: %zu read, %d passed (\"%s\" above)", p.evals.size(), passed, list_name.c_str());
     if (!p.stage2.empty()) rec.in("stage 2: %zu conditions read (\"%s\" above)", p.stage2.size(), list_name.c_str());
     if (reached)
@@ -296,6 +302,9 @@ void on_talk_start(::Ctx* c) {   // entry 0x3180e0
     p.bits = session_byte();
     p.game_busy = game_busy(slot, actor);
     p.ch = actor::character(actor);
+    const actor::Balloons b = actor::balloons(p.ch);
+    p.balloons = actor::balloons_text(b);
+    p.confirm = b.has_scene(kConfirmScene);
     p.at = qpc::seconds();
 }
 

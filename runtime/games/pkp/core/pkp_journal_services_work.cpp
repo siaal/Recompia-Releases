@@ -9,12 +9,16 @@
 //                              record in the selected base is refining or finished, else the offer
 //   0x4984a0(&handle, rec)     script callback 76, the start: a visitor only stores item / count in the creature's delta and sends
 //                              it; the host and offline start the job (0x34dc64)
-//   0x34dc64(comp, count, item, &user, flag)  the job: recipe / timer / count unless on a visitor, always the user id
+//   0x34dc64(comp, count, item, &user, flag)  the job: recipe / timer / count unless on a visitor, always the user id; called by the
+//                              host's talk-end apply 0x2197a0 at 0x21c514 with the user 0x2cfc88 made from the sender index (x29 - 0x24)
+//   0x3180e0(obj, slot, &id)   the talk start (the talk watcher's site too): a creature with a job or a take balloon gets one line
+// Polled: a finished job still in the selected base kUntakenWarn after it was first seen finished gets a warning.
 // The event record's item list (u32 count at +0x1c60, 8-byte entries from +0x1c64, the last one is the item in hand) and its slot byte
 // (+0x2000) are the script callbacks' own reads (0x48ff68, 0x4984b8).
 #include "core/pkp_journal_services_internal.h"
 
 #include "core/pkp_journal_actor.h"
+#include "nxrt/qpc.h"
 
 namespace nxrt::games::pkp::journal::services {
 
@@ -30,6 +34,10 @@ constexpr uint64_t kRecStartCount = 0x1658, kRecStartRow = 0x1650;              
 constexpr uint64_t kCloudCopy = 0xab3db8;                                                // save root +: Cloud Island's records
 constexpr uint32_t kJobMax = layout::kCharaCount;                                        // 0x41a records
 constexpr uint64_t kCompChara = 0xc, kCompHandle = 8;                                    // job component: u32 chara, u16 actor handle
+constexpr uint32_t kCharaFromDataId = 4;                                                 // a resident's chara = data id + 4
+constexpr uint16_t kTakeEvent = 0x1c6, kPartTakeEvent = 0x29e;                           // balloons: the take (454), the partial take
+constexpr uint64_t kApplyJobReturn = 0x21c518;                                           // 0x2197a0's call of 0x34dc64 (after 0x2cfc88 at 0x21c4fc)
+constexpr uint64_t kApplySender = 0x24;                                                  // 0x2197a0: x29 - : u8 the sender's Link Play index
 
 // The records of the base the readers select now, and its name.
 struct Base {
@@ -92,6 +100,44 @@ std::string story_talk_of(uint16_t actor_id) {
                         guest::rd<uint16_t>(at + 0x1c), static_cast<unsigned long long>(set));
 }
 
+// One job record's fields, "recipe=1177 count=10 made=9 taken=0 end=1 timer=0.0 user=own".
+std::string record_text(uint64_t rec) {
+    return journal::fmt("recipe=%u count=%u made=%u taken=%u end=%u timer=%.1f user=%s", guest::rd<uint16_t>(rec + layout::kCraftWorkRecipe),
+                        guest::rd<uint8_t>(rec + layout::kCraftWorkCount), guest::rd<uint8_t>(rec + layout::kCraftWorkMade),
+                        guest::rd<uint8_t>(rec + layout::kCraftWorkTaken), guest::rd<uint8_t>(rec + layout::kCraftWorkEnd),
+                        static_cast<double>(guest::rd<float>(rec + layout::kCraftWorkTimer)), user_text(rec + layout::kCraftWorkUser).c_str());
+}
+
+// A resident's job record in the base the readers select now: its chara is its data id + 4 (as the talk records index it; Frillish
+// data 580 / 581 are chara 584 / 585). rec 0 when the character is not a resident or the base is not readable.
+struct Job {
+    uint32_t chara = 0;
+    uint64_t rec = 0;
+    bool active = false;   // a recipe in 1..0x5db
+    bool mine = false;     // its user id is this process's own (R+0x13d3a89)
+};
+Job job_of(const actor::Character& ch) {
+    Job j;
+    if (!ch.read || !ch.resident || ch.data_id - 1u >= kJobMax) return j;
+    j.chara = ch.data_id + kCharaFromDataId;
+    const Base b = selected_base();
+    if (j.chara >= kJobMax || !b.at || !guest::ok(b.at + j.chara * layout::kCraftWorkSize, layout::kCraftWorkSize)) return j;
+    j.rec = b.at + j.chara * layout::kCraftWorkSize;
+    j.active = guest::rd<uint16_t>(j.rec + layout::kCraftWorkRecipe) - 1u < layout::kRecipeMax;
+    j.mine = user_text(j.rec + layout::kCraftWorkUser) == "own";
+    return j;
+}
+
+// ---- finished jobs nobody takes (polled) ----
+constexpr double kUntakenEvery = 10.0;        // the scan's spacing
+constexpr double kUntakenWarn = 30.0 * 60.0;  // a finished job still there this long gets a warning, then again every as long
+struct Untaken {
+    const char* base = nullptr;                // the base the times belong to (a switch starts over)
+    double scan = -1e9;
+    std::unordered_map<uint32_t, double> since, warned;   // chara -> first seen finished, last warning
+};
+Untaken g_untaken;
+
 }  // namespace
 
 void on_talk_end(::Ctx* c) {
@@ -143,6 +189,41 @@ void on_service_offer(::Ctx* c) {
            own.jobs, own.refining, own.finished, host.jobs, host.refining, host.finished);
     rc.note("line 0x1c5 when this creature's record in the chosen base is refining or finished; %s",
             story_talk_of(guest::rd<uint16_t>(handle)).c_str());
+    const Job j = job_of(actor::character(guest::rd<uint16_t>(handle)));
+    if (j.rec)
+        rc.note("this creature (chara %u) in %s: %s; the talker is this process (own): %s", j.chara, chosen.name, record_text(j.rec).c_str(),
+                !j.active ? "no job" : j.mine ? "the job is the talker's" : "the job is another player's: 0x1c5 and no take for the talker");
+    else
+        rc.note("this creature's job record: unread (not a resident, or the base is not mapped)");
+}
+
+// A talk press (0x3180e0) on a creature with a job or a take balloon: its record and the selector's 0x1c6 path recomputed. The take
+// (event 0x1c6, kind 454) is offered only when the record's user (+0x23, 0x332474) is this process's own id (0x4c5f74..0x4c5ff4; a
+// mismatch at 0x4c5fec sets talk +0x28 and the talk falls through), so a finished job stamped with another player's id is never
+// taken here (VISITOR-SERVICES-RE 17).
+void on_work_press(::Ctx* c) {
+    uint16_t id = 0;
+    if (!guest::read(c->x[2], id)) return;
+    const actor::Character ch = actor::character(id);
+    if (!ch.resident) return;
+    const actor::Balloons b = actor::balloons(ch);
+    const bool take = b.has_event(kTakeEvent), part = b.has_event(kPartTakeEvent);
+    const Job j = job_of(ch);
+    if (!take && !part && !j.active) return;
+    journal::Rec r(journal::Area::Service, "work-talk");
+    r.in("%s slot=%u sess=%s", actor::describe(ch).c_str(), static_cast<unsigned>(c->x[1] & 0xff), session_text(session()).c_str());
+    r.in("balloons: %s; take 0x1c6 %s, partial take 0x29e %s", actor::balloons_text(b).c_str(), take ? "present" : "absent", part ? "present" : "absent");
+    if (j.rec) r.out("chara %u in %s: %s", j.chara, selected_base().name, record_text(j.rec).c_str());
+    else r.out("job record unread");
+    if (take) {
+        r.expect("the take talk 0x1c6");
+        if (j.mine) r.out("0x4c5fec user compare (recomputed): match -> the take is offered");
+        else r.refused("0x4c5fec user compare (recomputed): record user %s is not this process's id -> talk+0x28 set, no take",
+                       j.rec ? user_text(j.rec + layout::kCraftWorkUser).c_str() : "?");
+    } else if (j.active && guest::rd<uint8_t>(j.rec + layout::kCraftWorkEnd)) {
+        r.note("the job is finished but this creature has no 0x1c6 balloon here (lost on this process: the kind 0xd receive 0x2ad820 is "
+               "not hooked)");
+    }
 }
 
 void on_service_start(::Ctx* c) {
@@ -179,6 +260,50 @@ void on_job_start(::Ctx* c) {
               guest::rd<float>(rec + layout::kCraftWorkTimer), user_text(rec + layout::kCraftWorkUser).c_str());
     }
     if (is_visitor(session())) r.note("visitor: the recipe and timer stay unwritten, only the user id and counters");
+    // The host's apply of a member's talk-end entry: x29 is still 0x2197a0's frame, whose sender index the stamp 0x2cfc88 resolved.
+    if (c->x[30] == base() + kApplyJobReturn) {
+        uint8_t sender = 0xff;
+        guest::read(c->x[29] - kApplySender, sender);
+        const std::string stamped = user_text(user);
+        const std::string want = journal::fmt("m%u", sender);
+        r.expect("the sender's id (%s)", want.c_str());
+        r.out("host applies index %u's job request: stamped user %s", sender, stamped.c_str());
+        r.ok(stamped == want);
+    }
 }
+
+void work_frame(::Ctx*, bool in_game) {
+    Untaken& u = g_untaken;
+    const double now = qpc::seconds();
+    if (!in_game || now - u.scan < kUntakenEvery) return;
+    u.scan = now;
+    const Base b = selected_base();
+    if (!b.at || !guest::ok(b.at, kJobMax * layout::kCraftWorkSize)) return;
+    if (u.base != b.name) {
+        u.since.clear();
+        u.warned.clear();
+        u.base = b.name;
+    }
+    for (uint32_t i = 0; i < kJobMax; ++i) {
+        const uint64_t rec = b.at + i * layout::kCraftWorkSize;
+        const bool finished = guest::rd<uint16_t>(rec + layout::kCraftWorkRecipe) - 1u < layout::kRecipeMax && guest::rd<uint8_t>(rec + layout::kCraftWorkEnd);
+        if (!finished) {
+            u.since.erase(i);
+            u.warned.erase(i);
+            continue;
+        }
+        const double since = u.since.try_emplace(i, now).first->second;
+        const auto w = u.warned.find(i);
+        if (now - since < kUntakenWarn || (w != u.warned.end() && now - w->second < kUntakenWarn)) continue;
+        u.warned[i] = now;
+        journal::Rec(journal::Area::Service, "job-untaken")
+            .in("chara %u in %s sess=%s", i, b.name, session_text(session()).c_str())
+            .out("%s", record_text(rec).c_str())
+            .note("finished and not taken for %.0f min (seen since then by this scan)", (now - since) / 60.0)
+            .warn();
+    }
+}
+
+void work_reset() { g_untaken = Untaken{}; }
 
 }  // namespace nxrt::games::pkp::journal::services

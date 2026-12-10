@@ -22,8 +22,8 @@ down the left, with its own Home, page tabs along the top and Play button:
 
 What each game offers is one row in `src/games.js`: its pages, whether it has game settings, and its look. Recompia and its Co-op take
 the player's colours (the Colours button, the theme picker and theme packs); a game with a `look` of its own (Zonith) always shows its
-fixed art and colours (`theme.css` `:root[data-theme="<look>"]`), with no Colours button. Zonith's picture is a hero picture from the
-SteamGridDB community (`src/art/zonith-hero-*.webp`).
+fixed art and colours (`theme.css` `:root[data-theme="<look>"]`), with no Colours button. The launcher carries no game art: a look's
+picture is a SteamGridDB hero (`games.js` `LOOKS`), downloaded once and kept by `griddb.rs`, its artist credited in Settings > About.
 
 **Controller**: the d-pad or left stick moves, A selects, B goes back, LB/RB switch pages, LT/RT switch games, Start presses the shown
 Home's Play, the right stick scrolls. A bar along the bottom shows these while a pad is in use. On Linux, where WebKitGTK has no
@@ -200,8 +200,8 @@ It clones PokoHex at the commit in `pokohex/PIN` and applies `pokohex/launcher.p
   `window.pokohexHost`, and edits the bag records the host lists (`host.bags()`, a co-op save's) on the Items tab, one player at a time;
 - **a build without the game's data** (`-p:PokoHexGameData=false`): no names, tables or pictures from the game are built in; the
   editor loads them from a folder instead;
-- **pokohex-extract**, which writes that folder from the player's own game files: the name lists in nine languages, five small
-  tables and about 2,200 pictures cut from the game's own textures (`PokoHex.Parsing/Data/pictures.tsv` says where each one is: a
+- **pokohex-extract**, which writes that folder from the player's own game files: the name lists in nine languages, nine small
+  tables and about 2,240 pictures cut from the game's own textures (`PokoHex.Parsing/Data/pictures.tsv` says where each one is: a
   sprite table, a texture and a sprite name, no pixels).
 
 So the launcher ships no game data. The first time the page opens, `save_edit_prepare` (`src-tauri/src/saveedit_data.rs`) runs

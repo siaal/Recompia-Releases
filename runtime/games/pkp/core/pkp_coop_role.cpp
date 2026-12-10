@@ -89,8 +89,8 @@ constexpr size_t kKeepCount = sizeof kKeeps / sizeof kKeeps[0] - 1;
 
 // The copies a row can wait for: the open-areas record 9, the authority's shop rows in this copy of the shop, the effect-command
 // record 1 (the stage data R+0x972ba0: its story-scene and forced-specialty tables), each in this save; the group record's town
-// flags (R+0x4a27cc).
-enum class Ready : uint8_t { OpenAreas, ShopRows, EffectCommands, TownFlags };
+// flags (R+0x4a27cc) and home areas (R+0x6d7775 + stage * 0x34 bit 2, #1201).
+enum class Ready : uint8_t { OpenAreas, ShopRows, EffectCommands, TownFlags, HomeAreas };
 struct Wait {
     uint64_t site;
     Ready what;
@@ -188,6 +188,7 @@ bool ready(const Row& r) {
         case Ready::ShopRows: return shoprows::applied();
         case Ready::EffectCommands: return records::applied(1);
         case Ready::TownFlags: return group::have(group::Domain::TownFlags);
+        case Ready::HomeAreas: return group::have(group::Domain::HomeAreas);
         }
         return false;
     }
@@ -195,8 +196,16 @@ bool ready(const Row& r) {
 }
 
 const char* copy_name(const Row& r) {
-    for (size_t k = 0; k < kWaitCount; ++k)
-        if (kWaits[k].site == r.site) return kWaits[k].what == Ready::OpenAreas ? "the open areas record (9)" : "the shop rows";
+    for (size_t k = 0; k < kWaitCount; ++k) {
+        if (kWaits[k].site != r.site) continue;
+        switch (kWaits[k].what) {
+        case Ready::OpenAreas: return "the open areas record (9)";
+        case Ready::ShopRows: return "the shop rows";
+        case Ready::EffectCommands: return "the effect-command record (1)";
+        case Ready::TownFlags: return "the group record's town flags";
+        case Ready::HomeAreas: return "the group record's home areas";
+        }
+    }
     return "its copy";
 }
 

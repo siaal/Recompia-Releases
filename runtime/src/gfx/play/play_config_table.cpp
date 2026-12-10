@@ -237,7 +237,7 @@ const SettingDef kTable[] = {
     {ROW("mouse", "invert_y", Bool), FLAG(mouse.invert_y), .doc = "1: moving the mouse up looks down."},
     {ROW("mouse", "invert_x", Bool), FLAG(mouse.invert_x), .doc = "1: moving the mouse right looks left."},
     {ROW("mouse", "menu_cursor", Bool), FLAG(mouse.menu_cursor),
-     .doc = "In menus the mouse is a pointer: a visible cursor, left click activates, right click goes back, the wheel scrolls."},
+     .doc = "In menus the mouse is a pointer: hovering directly selects and highlights mapped entries, including distant inventory slots; left click activates entries and mapped on-screen prompts, right click goes back, the wheel scrolls. On move and emote wheels, hover highlights a slot and left click confirms it."},
     {ROW("mouse", nullptr, Bool), .key_fn = key_wheel_cycles, FLAG(mouse.wheel_cycles),
      .doc = "Kept in the file; no action reads it since the cycle actions went. A game may rename the key."},
 

@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "Co-op disattivata: premi Configura di nuovo nel launcher, 
 T(CoopOffVersion, "Co-op disattivata: questa versione del gioco non corrisponde a questa build di Recompia")
 T(CoopDoorsLinkMenu, "In co-op la sessione è gestita dal launcher: Link Play non può cambiarla")
 T(CoopDoorsSendHome, "In co-op non puoi mandare a casa un compagno: ognuno esce con Salva ed esci")
+T(CoopDoorsCloud, "Le isole nuvola non sono disponibili in co-op: giocale fuori dalla sessione")
 T(CoopTeammate, "Il tuo compagno")
 T(CoopTalkBusy, "{0} sta già parlando con questo personaggio.")
 T(CoopEscortStory, "Questo personaggio ti accompagna per la storia.")

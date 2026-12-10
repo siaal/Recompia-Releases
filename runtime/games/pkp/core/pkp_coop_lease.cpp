@@ -3,9 +3,12 @@
 #include "core/pkp_coop_lease.h"
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
+#include "core/pkp_coop_flight.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_refuse.h"
 #include "nxrt/log.h"
@@ -24,8 +27,10 @@ constexpr double kLate = 4.0;            // a beat later than two beats after th
 constexpr double kSummaryEvery = 30.0;   // the summary, only while a claim is older than kSummaryAge
 constexpr double kSummaryAge = 30.0;
 constexpr uint32_t kLogEvery = 10;       // a renewal line on the first look and every 10th
+constexpr size_t kGensMax = 4096;        // generation counters kept (then all are forgotten: a counter only has to differ from the last)
 
 constexpr refuse::Reason kBeatUnheld{"lease.beat_unheld", journal::Area::Sync, 30.0};
+constexpr refuse::Reason kStaleGen{"claim.stale_gen", journal::Area::Sync, 10.0};
 
 struct Claim {
     Id id = 0;
@@ -34,6 +39,8 @@ struct Claim {
     int owner = -1;
     double taken = 0, due = 0, last_beat = 0;   // the lease clock
     uint32_t looks = 0, unknowns = 0, renewals = 0;
+    uint32_t word = 0;                          // the owner's last beat's word
+    uint32_t gen = 0;                           // this claim's generation (State::gens at its take)
 };
 struct Window {
     double since = 0;
@@ -53,6 +60,7 @@ struct State {
     double ticked = -kTickEvery, summarised = 0;
     std::unordered_map<int, Window> windows;   // owners whose beats say they are in their own trip window
     std::vector<Deferred> deferred;
+    std::map<std::pair<uint8_t, uint64_t>, uint32_t> gens;   // (kind, key) -> the generation of its latest claim
 };
 State& st() {
     static State s;
@@ -93,6 +101,7 @@ void give_up(Id id, const std::string& why) {
     const double now = clock_now();
     NXLOG_W(kTag, "Co-op lease: %s 0x%llx given up: %s after %.1f s held by n%d (%s, %u look(s))", c.kind->name, hex(c.key),
             why.c_str(), now - c.taken, c.owner, beat_text(c, now).c_str(), c.looks);
+    flight::claim(static_cast<uint8_t>(c.kind->id), c.key, c.owner, 3, 0);
     if (!c.kind->give_up) return;
     if (!c.kind->trip_safe && entry::in_trip()) {
         s.deferred.push_back(Deferred{c.kind, c.key, c.owner, why});
@@ -200,16 +209,23 @@ Id take(const Kind& k, uint64_t key, int owner) {
     State& s = st();
     const double now = clock_now();
     if (Claim* old = by_key(static_cast<uint8_t>(k.id), key)) {
-        NXLOG_I(kTag, "Co-op lease: %s 0x%llx %s n%d (was n%d's for %.1f s)", k.name, hex(key),
-                old->owner == owner ? "taken again by" : "replaced: now", owner, old->owner, now - old->taken);
+        NXLOG_I(kTag, "Co-op lease: %s 0x%llx %s n%d (was n%d's for %.1f s, gen %u)", k.name, hex(key),
+                old->owner == owner ? "taken again by" : "replaced: now", owner, old->owner, now - old->taken, old->gen);
         s.claims.erase(s.claims.begin() + (old - s.claims.data()));
     }
     if (s.claims.size() >= kMax) give_up(s.claims.front().id, journal::fmt("the table is full (%zu)", kMax));
+    if (s.gens.size() >= kGensMax) {
+        NXLOG_W(kTag, "Co-op lease: %zu generation counters kept: all forgotten", s.gens.size());
+        s.gens.clear();
+    }
+    uint32_t& g = s.gens[{static_cast<uint8_t>(k.id), key}];
+    if (!++g) g = 1;
     const Id id = s.next++;
     if (!s.next) s.next = 1;
-    s.claims.push_back(Claim{id, &k, key, owner, now, now + k.ttl, now});
-    NXLOG_I(kTag, "Co-op lease: %s 0x%llx taken by n%d (ttl %.0f s, %s)", k.name, hex(key), owner, k.ttl,
-            k.beaten ? "beaten" : "local");
+    s.claims.push_back(Claim{id, &k, key, owner, now, now + k.ttl, now, 0, 0, 0, 0, g});
+    flight::claim(static_cast<uint8_t>(k.id), key, owner, 0, k.ttl);
+    NXLOG_I(kTag, "Co-op lease: %s 0x%llx taken by n%d (ttl %.0f s, %s, gen %u)", k.name, hex(key), owner, k.ttl,
+            k.beaten ? "beaten" : "local", g);
     return id;
 }
 
@@ -228,6 +244,7 @@ bool end(Id id, const char* why) {
     if (!c) return false;
     NXLOG_I(kTag, "Co-op lease: %s 0x%llx ended: %s after %.1f s (n%d)", c->kind->name, hex(c->key), why, clock_now() - c->taken,
             c->owner);
+    flight::claim(static_cast<uint8_t>(c->kind->id), c->key, c->owner, 2, 0);
     s.claims.erase(s.claims.begin() + (c - s.claims.data()));
     return true;
 }
@@ -241,6 +258,36 @@ bool held(const Kind& k, uint64_t key, int* owner) {
     const Claim* c = by_key(static_cast<uint8_t>(k.id), key);
     if (c && owner) *owner = c->owner;
     return c != nullptr;
+}
+
+uint32_t word(Id id) {
+    const Claim* c = by_id(id);
+    return c ? c->word : 0;
+}
+
+uint32_t gen(Id id) {
+    const Claim* c = by_id(id);
+    return c ? c->gen : 0;
+}
+
+uint32_t gen_of(const Kind& k, uint64_t key) {
+    const auto it = st().gens.find({static_cast<uint8_t>(k.id), key});
+    return it == st().gens.end() ? 0 : it->second;
+}
+
+bool gen_ok(int node, const Kind& k, uint64_t key, uint32_t gen, const char* what) {
+    const Claim* c = by_key(static_cast<uint8_t>(k.id), key);
+    if (!gen || !c || c->owner != node || gen == c->gen) return true;
+    flight::claim(static_cast<uint8_t>(k.id), key, node, 4, 0);
+    refuse::say(kStaleGen, node, "%s 0x%llx: %s from n%d for claim gen %u, the claim now is gen %u (taken by n%d %.1f s ago): not applied",
+                k.name, hex(key), what, node, gen, c->gen, c->owner, clock_now() - c->taken);
+    return false;
+}
+
+bool give_up_claim(Id id, const char* why) {
+    if (!by_id(id)) return false;
+    give_up(id, why);
+    return true;
 }
 
 uint32_t unknowns(Id id) {
@@ -297,7 +344,7 @@ size_t give_up_owned(int node, const char* why) {
 
 void on_member(int node, bool joined) {
     st().windows.erase(node);
-    if (!joined) give_up_owned(node, "owner left");
+    if (!joined) give_up_owned(node, kOwnerLeft);
 }
 
 void on_session_change(bool joined) {
@@ -323,18 +370,20 @@ bool in_window(int node) {
 
 namespace detail {
 
-void beaten(int node, uint8_t kind, uint64_t key) {
+void beaten(int node, uint8_t kind, uint64_t key, uint32_t word, uint32_t gen) {
     Claim* c = by_key(kind, key);
     if (!c || c->owner != node) {
         if (c) refuse::say(kBeatUnheld, node, "kind %u key 0x%llx: held by n%d", kind, hex(key), c->owner);
         else refuse::say(kBeatUnheld, node, "kind %u key 0x%llx: no such claim (ended or given up)", kind, hex(key));
         return;
     }
+    if (!gen_ok(node, *c->kind, key, gen, "a beat (not counted)")) return;
     const double now = clock_now();
     if (c->kind->beaten && now - c->last_beat > kLate)
         NXLOG_W(kTag, "Co-op lease: %s 0x%llx beaten late: %.1f s since the last beat (n%d)", c->kind->name, hex(key),
                 now - c->last_beat, node);
     c->last_beat = now;
+    c->word = word;
 }
 
 void in_window(int node, bool in) {

@@ -1,5 +1,5 @@
 // Tests for the pure part of the Mods page (src/mods-model.js). Run: node launcher/scripts/test-mods-model.mjs
-import { allowQuestion, badges, byLine, canMove, cardAction, cardSummary, detailsView, hostsLine, installQuestion, isSlider, keptLine, lockAction, modsTabs, nativeLine, nextVote, openingTab, ratingState, runsCode, settingValue, sizeText, unlockQuestion, updatedLine, warningLines } from '../src/mods-model.js';
+import { allowQuestion, availableTags, badges, byLine, canMove, cardAction, cardSummary, detailsView, filterCardsByTag, hostsLine, installQuestion, isSlider, keptLine, lockAction, modScope, modsTabs, nativeLine, nextVote, openingTab, ratingState, runsCode, scopeBadge, settingValue, sizeText, tagLabel, unlockQuestion, updatedLine, warningLines } from '../src/mods-model.js';
 import { FIELDS, NATIVE_MODS, gameplayKeys, schemaKey } from '../src/settings-schema.js';
 
 let bad = 0;
@@ -9,6 +9,11 @@ const mod = { id: 'm', name: 'Mod', version: '1.0.0', authors: 'A, B', license: 
 const texts = (m) => badges(m).map((b) => b.text);
 check(texts(mod).join() === 'Not allowed yet,Changes gameplay,Goes online', 'badges of a gameplay mod with new code that goes online');
 check(texts({ ...mod, gameplay: false, network: '', needs_yes: false }).join() === 'Looks only', 'a plain look-only mod');
+check(texts({ ...mod, scope: 'host', tags: ['time'], network: '', needs_yes: false }).join() === 'Host only', 'a host-only mod');
+check(texts({ ...mod, scope: 'client', tags: ['audio'], network: '', needs_yes: false }).join() === 'Client only', 'a client-only non-visual mod');
+check(modScope({ scope: 'host', gameplay: false }) === 'host' && modScope({ gameplay: true }) === 'all' && modScope({ gameplay: false }) === 'client', 'modScope resolves scope and legacy fallback');
+check(scopeBadge({ scope: 'client', tags: ['camera'] }).text === 'Client only', 'camera tag is client-only');
+check(tagLabel('time') === 'Time' && tagLabel('future_tag') === 'future_tag', 'tag labels translate known and preserve unknown');
 check(texts({ ...mod, state: 'error' })[0] === 'Problem', 'a broken mod says so first');
 check(texts({ ...mod, needs_yes: false, locked: true })[0] === 'Locked', 'a locked mod says so');
 
@@ -68,6 +73,20 @@ check(d.facts[0] === 'Download size: 76 KB' && /Link Play/.test(d.facts[1]) && d
 check(d.links.map((l) => l.label).join() === 'Mod page,Source', 'details: links');
 const soon = detailsView({ ...card, soon: true, available: false, id: '', version: '', name: 'c', size: 0, gameplay: true, page: '', source: '' });
 check(soon.title === 'c' && soon.by === 'a/c' && soon.facts.length === 0 && soon.links.length === 0 && soon.warnings.length === 1, 'details of a mod with no release: its repo and the notice only');
+
+const hostCard = { ...card, scope: 'host', gameplay: false, tags: ['time', 'weather'], size: 0 };
+const hd = detailsView(hostCard);
+check(hd.facts.some((f) => /only the host/.test(f)) && hd.facts.includes('Tags: Time, Weather'), 'host card details show host-only fact and tag labels');
+const hq = installQuestion(hostCard);
+check(hq.lines.some((l) => /only the host/.test(l)), 'host install question explains host-only Link Play');
+const cardsList = [
+  { ...card, id: 'a', tags: ['weather', 'future_z'] },
+  { ...card, id: 'b', tags: ['time', 'weather'] },
+  { ...card, id: 's', soon: true, tags: ['audio'] },
+];
+check(availableTags(cardsList, ['time', 'weather', 'audio']).join() === 'time,weather,future_z', 'availableTags orders known first and excludes soon');
+check(filterCardsByTag(cardsList, 'time').map((x) => x.id).join() === 'b', 'filterCardsByTag');
+check(filterCardsByTag(cardsList, '').length === 3, 'filterCardsByTag empty shows all');
 
 // locks (mods_lock.rs marks the list)
 check(lockAction({ lockable: true, locked: true }) === 'unlock' && lockAction({ lockable: true, locked: false }) === 'lock', 'a lockable row offers unlock or lock');

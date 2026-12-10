@@ -29,6 +29,12 @@ constexpr uint8_t kKindDreamTrip = 2;            // Drifloon's Dream Island trip
 constexpr uint64_t kPoll = 0x4d25b4;
 constexpr uint64_t kParticipants = 4;
 constexpr uint8_t kStateEnd = 4;
+constexpr uint8_t kStateVote = 2;
+constexpr double kVoteMax = 30.0;                // a participant of a kind 3..5 poll that has not answered this long after state 2 is logged (drop: log only for now)
+// A player's replicated status block (TRAVEL-RE: chara + 0x5218; +0x15 kind, +0x16 requester, +0x19 vote): read only while +0x15 and
+// +0x16 show this poll, and a vote byte of 0 is taken as "no answer" (the byte's values are not RE'd: the line logs it).
+constexpr uint64_t kVoteBlock = 0x5218, kVoteKind = 0x15, kVoteRequester = 0x16, kVoteByte = 0x19;
+constexpr uint32_t kPollBytes = 8;
 constexpr uint64_t kStateLeave = 0x11;           // GM + : u8, bit 0 the leave window
 constexpr uint64_t kStateReady = 0x12;           // GM + : u8, 0x5815bc needs it non-zero (meaning open)
 constexpr uint64_t kStartPollFail = 0x444fc0;    // the return address of StartPoll's 0x46a788 (its 0x539408 opened nothing)
@@ -78,6 +84,10 @@ struct State {
     bool started = false;   // this session's own-name line was written
     double prompt_since = 0;   // a vote prompt queued and not started since then (0: none)
     bool prompt_logged = false;
+    uint8_t poll[kPollBytes] = {};   // the game poll's record as last logged (kind, state, requester, target, participants)
+    bool poll_seen = false;
+    double vote_since = 0;      // the host: a poll of kind 3..5 has been in its voting state since then (0: none)
+    bool vote_swept = false;    // its silent participants were dropped
 };
 State& st() {
     static State s;
@@ -268,6 +278,25 @@ void drop_absent(uint64_t gm) {
         if (!(here & (1u << i))) drop_participant(gm, i, "has no character here (it left)");
 }
 
+// The host: kVoteMax after a game poll of kind 3..5 reached its voting state, every participant that has not answered is out of it
+// (a present but idle player held the game's own tally, and every later poll was refused as "a poll is open").
+void drop_silent(::Ctx* c, uint64_t gm) {
+    const uint8_t kind = guest::rd<uint8_t>(gm + kPoll), requester = guest::rd<uint8_t>(gm + kPoll + 2);
+    for (uint8_t i = 0; i < kMaxMembers; ++i) {
+        if (!guest::rd<uint8_t>(gm + kPoll + kParticipants + i)) continue;
+        const uint64_t ch = character_of(c, i);
+        if (!ch || !guest::ok(ch + kVoteBlock, kVoteByte + 1)) continue;   // no character: drop_absent's
+        const uint64_t block = ch + kVoteBlock;
+        const uint8_t shows = guest::rd<uint8_t>(block + kVoteKind), asked = guest::rd<uint8_t>(block + kVoteRequester);
+        const uint8_t vote = guest::rd<uint8_t>(block + kVoteByte);
+        NXLOG_I(kTag, "Co-op polls: poll kind %u after %.0f s of voting: player %u status block shows kind %u requester %u, vote byte %u",
+                kind, kVoteMax, i, shows, asked, vote);
+        if (shows != kind || asked != requester || vote) continue;
+        // log only until the vote byte's values are settled from tester logs (a wrong guess would drop real voters)
+        NXLOG_W(kTag, "Co-op polls: player %u did not vote in %.0f s (poll kind %u): would drop (log only)", i, kVoteMax, kind);
+    }
+}
+
 bool in_session() { return (session_bits() & layout::kSessionOnline) && link::in_session(); }
 
 // ---- the vote prompt left in the queue (#1149) ----
@@ -360,6 +389,16 @@ void drop_stale_prompts(uint8_t kind) {
     }
 }
 
+const char* kind_name(uint8_t kind) {
+    switch (kind) {
+        case 2: return "Dream Island trip";
+        case 3: return "island";
+        case 4: return "hide-and-seek";
+        case 5: return "jump rope";
+        default: return "other";
+    }
+}
+
 // A prompt queued and not started kPromptLate seconds after it was first seen: one line (and one when it starts or leaves), so a
 // tester log shows what it waited on.
 constexpr double kPromptLate = 2.0;
@@ -368,6 +407,17 @@ constexpr double kPromptLate = 2.0;
 
 int on_poll_start(::Ctx* c) {
     const uint8_t kind = static_cast<uint8_t>(c->x[1]);
+    if (kind != kKindArea && link::in_session()) {
+        // Every start of a game poll of kinds 2..5 (StartPoll's opener, on the asking player's process): whether a script asked at all.
+        const uint64_t gm = game_state();
+        const uint64_t target = c->x[2];
+        NXLOG_I(kTag, "Co-op polls: the game starts a poll of kind %u (%s) on this process (%s, own index %u, online %d), target %d, "
+                      "stage %u; the game's poll now kind %u state %u requester %u",
+                kind, kind_name(kind), is_host() ? "host" : "member", own_slot(net_manager()), in_session() ? 1 : 0,
+                guest::ok(target, 1) ? guest::rd<uint8_t>(target) : -1, gm ? guest::rd<uint8_t>(gm + layout::kStateStage) : 0,
+                gm ? guest::rd<uint8_t>(gm + kPoll) : 0, gm ? guest::rd<uint8_t>(gm + kPoll + 1) : 0,
+                gm ? guest::rd<uint8_t>(gm + kPoll + 2) : 0);
+    }
     if (kind != kKindDreamTrip || !in_session() || !link_trip_refused_here()) return 0;
     const uint64_t gm = game_state();
     NXLOG_I(kTag, "Co-op polls: the Dream Island poll (kind %u) on stage %u is not opened: no trip from a story area in a session, so "
@@ -453,14 +503,39 @@ void tick(::Ctx* c) {
             s.records[i] = read_record(r, i);
         }
     }
+    // The game's poll record, every change (the host's 0x580a98 opens it for a member's request; each process's copy): a poll of
+    // kinds 2..5 that a member asked for and the host opened, or never opened, shows here on both sides.
+    uint8_t poll[kPollBytes];
+    for (uint32_t i = 0; i < kPollBytes; ++i) poll[i] = guest::rd<uint8_t>(gm + kPoll + i);
+    if (!s.poll_seen || std::memcmp(poll, s.poll, kPollBytes)) {
+        if (s.poll_seen || poll_open(gm))
+            NXLOG_I(kTag, "Co-op polls: the game's poll record (%s) is kind %u (%s) state %u requester %u target %u participants %u%u%u%u "
+                          "(was kind %u state %u requester %u)",
+                    is_host() ? "host" : "member", poll[0], kind_name(poll[0]), poll[1], poll[2], poll[3], poll[4], poll[5], poll[6],
+                    poll[7], s.poll[0], s.poll[1], s.poll[2]);
+        std::memcpy(s.poll, poll, kPollBytes);
+        s.poll_seen = true;
+    }
     if (poll_open(gm) && guest::rd<uint8_t>(gm + kPoll + 1) >= 1) drop_absent(gm);   // the host: a participant that left holds no poll open
+
+    const double now = qpc::seconds();
+    const uint8_t kind = guest::rd<uint8_t>(gm + kPoll);
+    if (is_host() && kind >= 3 && kind <= 5 && guest::rd<uint8_t>(gm + kPoll + 1) == kStateVote) {
+        if (!s.vote_since) s.vote_since = now;
+        if (!s.vote_swept && now - s.vote_since >= kVoteMax) {
+            s.vote_swept = true;
+            drop_silent(c, gm);
+        }
+    } else {
+        s.vote_since = 0;
+        s.vote_swept = false;
+    }
 
     // A vote prompt waiting in the queue (not started): one line after kPromptLate s, one when it starts or leaves.
     std::string waiting;
     for (int slot = 0; slot < 2 && waiting.empty(); ++slot)
         for (const Prompt& p : queued_prompts(slot))
             if (!p.started && !(p.run_event == layout::kVotePromptEvent && (p.run_now < 9 || p.run_next < 9))) waiting = prompt_text(p);
-    const double now = qpc::seconds();
     if (waiting.empty()) {
         if (s.prompt_logged)
             NXLOG_I(kTag, "Co-op polls: the vote prompt (event %u) started or left the queue after %.1f s", layout::kVotePromptEvent,

@@ -41,6 +41,7 @@
 #include "core/pkp_coop_lease_ask.h"
 #include "core/pkp_coop_saveset.h"
 #include "core/pkp_guest.h"
+#include "core/pkp_journal.h"
 #include "core/pkp_layout.h"
 #include "core/pkp_site_check.h"
 #include "core/pkp_site_rows.h"
@@ -554,6 +555,27 @@ int on_load_fixup(::Ctx*) {
     st().load_pending.store(false, std::memory_order_release);
     for (size_t i = 0; i < kFamilyCount; ++i)
         if (st().fam[i].loading.load(std::memory_order_acquire)) restore_aside(kFamilies[i].id, "after the area load");
+    return 0;
+}
+
+// #1200: the loader's arrival step for an online area move (GM+0x2c == 4) starts event 0x1084 ("You can use moves ...", Palette Town
+// with Spectator Mode off) or 0x1085, whose one command shows the Spectator Mode line 0x1cd. Co-op has no Spectator Mode (every member
+// acts as player 1), so in a session no event starts: 0x2400e0 rejects id 0.
+int on_arrival_event(::Ctx* c) {
+    const uint32_t ev = static_cast<uint32_t>(c->x[1]);
+    if (ev != 0x1084 && ev != 0x1085) return 0;
+    const uint64_t gm = guest::rd<uint64_t>(base() + layout::kGameState);
+    const uint32_t kind = guest::ok(gm, 0x30) ? guest::rd<uint32_t>(gm + 0x2c) : 0;
+    const uint8_t bits = session_bits();
+    const bool up = link::in_session();
+    journal::Rec rec(journal::Area::Event, "arrival event");
+    rec.in("event=0x%x stage=%u role=0x%02x load_kind=%u", ev, session::area_stage(), bits, kind);
+    if (!up) {
+        rec.out("passed").expect("no co-op session: the game starts it");
+        return 0;
+    }
+    c->x[1] = 0;
+    rec.out("dropped").expect("every member acts as player 1; co-op has no Spectator Mode");
     return 0;
 }
 

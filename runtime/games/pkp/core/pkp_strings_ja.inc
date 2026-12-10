@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "協力プレイはオフです：ランチャーで「も�
 T(CoopOffVersion, "協力プレイはオフです：このゲームのバージョンはこの Recompia のビルドに合っていません")
 T(CoopDoorsLinkMenu, "協力プレイではランチャーがセッションを管理します：Link Play では変更できません")
 T(CoopDoorsSendHome, "協力プレイでは仲間を帰らせることはできません：各プレイヤーは「セーブして終了」で抜けます")
+T(CoopDoorsCloud, "協力プレイ中は雲の島を利用できません:セッションの外で遊んでください")
 T(CoopTeammate, "仲間")
 T(CoopTalkBusy, "このキャラクターは今、{0}と話しています。")
 T(CoopEscortStory, "このキャラクターはストーリーのために同行しています。")

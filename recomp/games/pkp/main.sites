@@ -344,6 +344,9 @@ entryhook 0x71000b2874
 entryhook 0x7100241324
 entryhook 0x7100245200
 entryhook 0x71005a8a34
+#   Seamless co-op, the arrival event (pkp_coop_stage.cpp, #1200): the stage loader's `mov w3, #-1` at 0x710024319c, just before
+#   `bl 0x71002400e0` starts the event w1 = 0x1084 / 0x1085 (online area move); w1 = 0 there starts none
+midhook 0x710024319c
 #   Seamless co-op, member bags (pkp_coop_bag.cpp): in the join sync's bag piece 0x71005727c0, the host's (writer's) `ldr x0, [x19, #8]`
 #   right before it writes the found flag [x29 + 0x1c]; cleared there, the joiner keeps its own bag
 midhook 0x71005728b4
@@ -420,10 +423,6 @@ midhook 0x7100652940
 entryhook 0x710012b544
 #   Seamless co-op, a gate a content refused (pkp_coop_travel.cpp): the refusal scenes above, then the group's poll; also hooks the
 #   gate press 0x71007b0420 (declared with journal travel below) and the chain end 0x710047bd00 (declared above)
-#   Seamless co-op, tips: the two tip displays; the Spectator Mode tips 0x1cb..0x1cd of bank 2324 are false in co-op
-#   (pkp_coop_tutorials.cpp); the journal logs each drop's caller (once per 30 s per caller and id)
-entryhook 0x7100a8cc30
-entryhook 0x7100a8a8b0
 #   Seamless co-op, the role answers (pkp_coop_role.cpp): one midhook per row of runtime/games/pkp/core/pkp_coop_role_table.inc, at the
 #   instruction after a `bl` to IsVisitor 0x71000376c4 or IsHost 0x71000a40bc (the getters themselves are not hooked: a thousand and more
 #   call sites each, many every frame), or at the `tbz / tbnz` of an inline read of the session bits (GM+0x90); ascending. Rows
@@ -473,6 +472,10 @@ midhook 0x71004c03e4
 midhook 0x7100630fcc
 midhook 0x710063e450
 midhook 0x71007596cc
+#   the room entry 0x71007b25a0 / exit 0x71007b3ca0 and the room sequences 0x710095a608 / 0x710095b258 (#1220: a member enters and
+#   leaves a house / the Center locally, no AccessRoom round trip)
+midhook 0x71007b2694
+midhook 0x71007b3db0
 midhook 0x71007fca2c
 midhook 0x71007fd1ac
 midhook 0x71007fd6b0
@@ -489,8 +492,15 @@ midhook 0x710081de30
 midhook 0x710081f270
 midhook 0x710081f290
 midhook 0x7100951380
+midhook 0x710095a718
+midhook 0x710095aa40
+midhook 0x710095b030
+midhook 0x710095b420
 midhook 0x710098906c
 midhook 0x7100ab5ad8
+midhook 0x7100ab90ac
+midhook 0x7100ab959c
+midhook 0x7100ab98a8
 midhook 0x7100e85e0c
 midhook 0x7100e86520
 midhook 0x7100fa9e00
@@ -498,6 +508,10 @@ midhook 0x7100faa3d0
 midhook 0x7100faa3e4
 midhook 0x7100faa3f8
 midhook 0x7100fab940
+midhook 0x7100fbbb94
+midhook 0x7100fc6cc8
+midhook 0x7100fc754c
+midhook 0x7100fc75cc
 #   ---- end of the role answers ----
 #   Seamless co-op, the party answers (pkp_coop_party_answers.cpp): one line per row of pkp_coop_party_table.inc, ascending. An
 #   entry hook per fact row (a condition handler that checks one player for what the party has), a midhook per off row (the
@@ -536,6 +550,22 @@ midhook 0x71007cc890
 midhook 0x71007ccba8
 midhook 0x7100fbacfc
 #   ---- end of the party answers ----
+#   Seamless co-op, the party identity (pkp_coop_party_self.cpp): one line per row of pkp_coop_party_self_table.inc, ascending. A
+#   midhook on each compare of a world stamp with this player's user id (the request list's own-creature test 0x71002ce468, the
+#   creature AI's reaction compares 0x710031e7a0 / 0x710031ea14 / 0x710031f210 / 0x710031f240, the job user compares 0x71004c5fe4 /
+#   0x71004c8aac, the ring list builder 0x71004ea630, the request owner gate 0x7100613d94: x9 the request row), and an entry hook
+#   on the own-creature test with a passed id 0x7100332c80 (x0 the creature's component, x1 &the id, x30 the caller)
+midhook 0x71002ce468
+midhook 0x710031e7a0
+midhook 0x710031ea14
+midhook 0x710031f210
+midhook 0x710031f240
+entryhook 0x7100332c80
+midhook 0x71004c5fe4
+midhook 0x71004c8aac
+midhook 0x71004ea630
+midhook 0x7100613d94
+#   ---- end of the party identity ----
 #   Seamless co-op, creature jobs (pkp_coop_jobs.cpp): in the item-making tick 0x71003b38f0, the `tbz w0, #0` after the actor's
 #   IsMine (vt+0x478) that returns when another member holds the creature (x19 = the job component)
 midhook 0x71003b39a8
@@ -800,6 +830,15 @@ midhook 0x71007b09b0
 midhook 0x71007b06fc
 # ---- end of journal travel ----
 
+# ---- journal rooms (pkp_journal_rooms.cpp, #1220) ----
+# room entry, room exit, the host's AccessRoom_Request handler, a member's AccessRoom_Response apply, the room answer setter
+entryhook 0x71007b25a0
+entryhook 0x71007b3ca0
+entryhook 0x710054dde4
+entryhook 0x710054e0ac
+entryhook 0x710095d120
+# ---- end of journal rooms ----
+
 # ---- journal services (pkp_journal_services*.cpp) ----
 # Sites co-op already declares (0x2159c0, 0x61858c, 0x621be8, 0x619410, 0xe889f8, 0xe87260, 0x1240dc, 0x13596c) are watched without a line here.
 # Link Play's request queue: the receive-side sequence check (q, msg, &sender), the send (q, rec), the host's apply of a talk-end record (q, sender, rec)
@@ -1004,6 +1043,10 @@ midhook 0x7100477264
 midhook 0x71004774e8
 midhook 0x710021b970
 midhook 0x710021b97c
+#   Seamless co-op, the keeper characters' containers in one world store (pkp_coop_containers.cpp): in the container pick
+#   0x71002876a4 the `and w9, w20, #0xff` after both owner reads, before the type split (w20 = type, w22 = owner index, w8 = record
+#   +0x178); both paths join here
+midhook 0x7100287940
 #   Seamless co-op, a member's building kit start (pkp_coop_buildstart.cpp): entry 0x71008603dc (vt+0x4e0 of class 0x327cf68, the
 #   apply of request kind 0x1a), entry 0x710086bc20 (the requirement check vt+0x7d8), in 0x7100862ee0 the `blr` to SetBuildState at
 #   0x710086322c, and in the authority's apply 0x7100221d00 the return from vt+0x4e0 0x71002227b0, the `cbz x0` after the object
@@ -1016,6 +1059,9 @@ midhook 0x7100222778
 midhook 0x7100221d84
 midhook 0x710022292c
 midhook 0x71002229a8
+#   Seamless co-op, a member's world actions (pkp_coop_worldaction.cpp): script command 0x4e 0x710043e7d8 (x0 = the script context),
+#   the build confirm; on a member it does not run and the authority runs the building's completer 0x7100863d48
+entryhook 0x710043e7d8
 #   Seamless co-op, the Link Play health lines (pkp_coop_linkhealth.cpp): entries counted, nothing changed. The ChangeBlock builder
 #   0x7100202760 (a member's block send), the host's apply handlers ChangeBlock 0x7100549d8c, AddParts 0x710054a62c, RemoveParts
 #   0x710054a97c, ReplaceParts 0x710054b1c0, the pick up of placed parts 0x71005545b0 and SyncPartsActivate 0x710054ecc4, BlockReplication's
@@ -1033,6 +1079,14 @@ entryhook 0x71003f4344
 entryhook 0x71002c2480
 entryhook 0x710054bacc
 entryhook 0x710054d7e4
+#   Seamless co-op, the history census lines (pkp_coop_census.cpp): entries logged, nothing changed. Building vt+0x4b8 0x71008739f8
+#   (state 0xa) and 0x710085ec8c (state 0xc), the authority's state apply vt+0x428 0x7100862ee0, m_cropHistory's writer
+#   0x71001f21b8 and the honey gift claim 0x71009a8fc8
+entryhook 0x71008739f8
+entryhook 0x710085ec8c
+entryhook 0x7100862ee0
+entryhook 0x71001f21b8
+entryhook 0x71009a8fc8
 #   Seamless co-op, the give log (pkp_coop_gives.cpp): the entry of the funnel of an item entering a player's bag 0x71002e49c0
 #   (player, stack, ...) and of its three wrappers 0x71002e4970 (quiet), 0x71002e4ea4 (message and notice), 0x71002e4ed8 (notice); log only
 entryhook 0x71002e49c0
@@ -1050,3 +1104,10 @@ entryhook 0x710093e2f0
 entryhook 0x71007ab170
 entryhook 0x7100803698
 entryhook 0x710074f7a0
+#   Creature cap (pkp_pokemon_cap.cpp, #1203): a motion pack's bind 0x710072cd40 (from 0x71008d11c0, the pack's first user)
+#   leaves the pack unbound when an engine allocation returns null; each midhook sits on the `cbz x0` right after one: the motion
+#   buffer 0x7101fdd220 and its handle 0x7101ff94f4, then the same two per sub-motion slot (x24 = slot, x19 = the motion entry)
+midhook 0x710072cda4
+midhook 0x710072cdb0
+midhook 0x710072d040
+midhook 0x710072d04c

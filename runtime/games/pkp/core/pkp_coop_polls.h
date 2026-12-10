@@ -7,7 +7,9 @@
 //     lists, per member index 0..3 and for this player, and which of 0x580a98's steps refused (6 a present slot with no character,
 //     11 the requester not a participant, 12 the busy test 0x5815bc), with 0x5815bc's own verdict on the participants 0x580a98 would mark;
 //   - the member record table at every join and at every change of a record (user id, name, language word, valid byte);
-//   - each poll's end 0x5820bc (requester, kind, yes and participant bits).
+//   - each poll's end 0x5820bc (requester, kind, yes and participant bits);
+//   - each poll's start 0x539408 of kinds 2..5 on the asking process, and every change of the game's poll record GM+0x4d25b4 on every
+//     process (Zorua's hide-and-seek, kind 4, #1191: whether a member's start reached the host's 0x580a98 at all).
 // It also keeps the one bend of these polls co-op needs: on the host, a participant with no player character here (it left, or its
 // character is gone) is taken out of an open poll of any kind (its mark cleared): the host's tally 0x5824a0 waits on 0x582900, which
 // needs a character for each participant, so a leaver held the poll open for good and every later poll was refused as "a poll is open".

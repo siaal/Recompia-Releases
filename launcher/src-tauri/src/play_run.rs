@@ -159,6 +159,13 @@ impl Run {
             .map_err(start_error)?;
         let log = first.map_or(FIRST_LOG, |w| w.log.as_str());
         let mut cmd = game_command(&exe, &dir, clock, without_mods, first, log);
+        let player_session = match crate::player_session::Session::start(&dir, &mut cmd, first.is_none()) {
+            Ok(session) => session,
+            Err(e) => {
+                report(Status { state: GameState::Running, message: format!("In-game player selection is unavailable: {e}"), ..Default::default() });
+                None
+            }
+        };
         // Keep the Cloud Islands gateway up from before the game starts until all game processes have ended.
         let cloud_account = crate::cloud_account::Watch::start(&dir, cloud_islands, &mut cmd);
         let started = SystemTime::now();
@@ -171,6 +178,7 @@ impl Run {
         };
         let (mut others, window_notes) = start_windows(&|window| {
             let mut cmd = game_command(&exe, &dir, clock, without_mods, Some(window), &window.log);
+            cmd.env_remove(crate::player_session::ENV);
             cloud_account.point_also(&dir, cloud_islands, &mut cmd);
             cmd
         });
@@ -223,7 +231,15 @@ impl Run {
             (None, Some(c)) => format!("pkp.exe exited with code {} (0x{:08X}).", c, c as u32),
             (None, None) => "pkp.exe was ended by the system.".to_string(),
         };
-        Ok(Status { state: GameState::Exited, code, crashed, files, message: message + &window_notes + &prep + &shaders })
+        let player_note = match player_session.as_ref().map(|session| session.finish(&dir, !crashed)) {
+            Some(Ok(Some(note))) => format!(" {note}"),
+            Some(Err(e)) => {
+                eprintln!("player session: {e}");
+                format!(" Could not select the next player: {e}")
+            }
+            _ => String::new(),
+        };
+        Ok(Status { state: GameState::Exited, code, crashed, files, message: message + &window_notes + &prep + &shaders + &player_note })
     }
 }
 

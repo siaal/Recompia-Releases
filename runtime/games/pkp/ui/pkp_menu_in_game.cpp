@@ -35,12 +35,20 @@ bool menu_in_game(bool in_game) {
         static uint32_t n = 0;
         if (++n % 600 == 0) NXLOG_I(kTag, "menu: poll in_game %d installed %d enabled %d in_game_menus %d up %d layouts %zu", in_game ? 1 : 0, s.installed ? 1 : 0, s.enabled ? 1 : 0, s.ig_enabled ? 1 : 0, s.ig_up ? 1 : 0, s.layouts.size());
     }
-    if (!in_game || !s.installed || !s.enabled || !s.ig_enabled) {
+    const bool wheel = screens::top(s.base, 0).cls == layout::kClsWheel;
+    if (!in_game || !s.installed || !s.enabled || (!s.ig_enabled && !wheel)) {
         if (s.ig_up && log_ok(true)) NXLOG_I(kTag, "menu: in-game menu closed (layout %u/%u, the game left play)", s.ig_lay_id, s.ig_lay_sub);
         s.ig_up = false;
         s.ig_hits = s.ig_miss = s.ig_tick = 0;
         s.ig_left = true;
         return false;
+    }
+    if (wheel) {
+        s.ig_left = false;
+        s.ig_up = true;
+        s.ig_hits = kOpenHits;
+        s.ig_miss = s.ig_tick = 0;
+        return true;
     }
     // Back in play: no poll for one "lately" window, so the layouts of a screen drawn just before (still within it) do not open a menu
     // that has gone.

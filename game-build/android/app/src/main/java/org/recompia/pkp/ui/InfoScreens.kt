@@ -43,11 +43,32 @@ import org.recompia.pkp.R
 import java.io.File
 import java.io.RandomAccessFile
 
-/** Every log of the runtime and of the app's jobs, newest first. */
+/** A co-op flight recording: binary, so only saved as a copy (never shown or shared as text). */
+private val File.isFlight get() = extension.equals("cofr", ignoreCase = true)
+
+/** The flight recordings that go with a bug report, newest first: written in the last day, at most 4, 32 MB together, and a file past
+ *  that ends the list (the same pick as the launcher's log bundle, logbundle_flight.rs). They sit in `flight/` next to pkp.log. */
+private fun flightFiles(): List<File> {
+    val now = System.currentTimeMillis()
+    var total = 0L
+    val out = mutableListOf<File>()
+    val recent = File(Paths.logsDir, "flight").listFiles().orEmpty()
+        .filter { it.isFile && it.isFlight && now - it.lastModified() <= 24 * 3600 * 1000L }
+        .sortedByDescending { it.lastModified() }
+    for (f in recent.take(4)) {
+        total += f.length()
+        if (total > (32L shl 20)) break
+        out += f
+    }
+    return out
+}
+
+/** Every log of the runtime and of the app's jobs, newest first, then the flight recordings. */
 private fun logFiles(ctx: android.content.Context): List<File> =
     listOf(Paths.logsDir, File(ctx.filesDir, "logs"), Paths.dataRoot)
         .flatMap { d -> d.listFiles()?.filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt") && it.name.contains("crash")) }.orEmpty() }
         .sortedByDescending { it.lastModified() }
+        .take(12) + flightFiles()
 
 /** The last [max] bytes of a file, whole lines. */
 private fun tail(f: File, max: Long = 96 * 1024): String = runCatching {
@@ -66,31 +87,33 @@ fun LogsScreen(onBack: () -> Unit) {
     val files by produceState(emptyList<File>()) { value = withContext(Dispatchers.IO) { logFiles(ctx) } }
     var chosen by remember { mutableStateOf<File?>(null) }
     val file = chosen ?: files.firstOrNull()
-    val text by produceState("", file) { value = file?.let { withContext(Dispatchers.IO) { tail(it) } } ?: "" }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
-        val f = file ?: return@rememberLauncherForActivityResult
-        uri?.let { u -> Thread { runCatching { ctx.contentResolver.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o) } } } }.start() }
+    val text by produceState("", file) { value = file?.let { if (it.isFlight) "" else withContext(Dispatchers.IO) { tail(it) } } ?: "" }
+    val copyTo: (File?, Uri?) -> Unit = { f, u ->
+        if (f != null && u != null) Thread { runCatching { ctx.contentResolver.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o) } } } }.start()
     }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? -> copyTo(file, uri) }
+    val saveBinary = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? -> copyTo(file, uri) }
     Page(stringResource(R.string.ui_logs), onBack, side = {
         if (files.isEmpty()) Text(stringResource(R.string.ui_logs_none), style = MaterialTheme.typography.bodyLarge, color = Rc.text2)
-        files.take(12).forEach { f ->
+        files.forEach { f ->
             NavRow(Icons.Rounded.Description, f.name, { chosen = f }, detail = ago(f.lastModified()) + "  " + ctx.size(f.length()),
                 trailing = if (f == file) "•" else null)
         }
     }) {
         if (file != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RcButton(stringResource(R.string.ui_share), {
+                if (!file.isFlight) RcButton(stringResource(R.string.ui_share), {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, file.name)
                         .putExtra(Intent.EXTRA_TEXT, text.takeLast(60_000))
                     ctx.startActivity(Intent.createChooser(send, ctx.getString(R.string.ui_share)))
                 }, Modifier.initialFocus(), icon = Icons.Rounded.Share, kind = Kind.PRIMARY)
-                RcButton(stringResource(R.string.ui_save_copy), { save.launch(file.name) }, icon = Icons.Rounded.Download)
+                RcButton(stringResource(R.string.ui_save_copy), { (if (file.isFlight) saveBinary else save).launch(file.name) },
+                    if (file.isFlight) Modifier.initialFocus() else Modifier, icon = Icons.Rounded.Download)
             }
             Mono(file.path)
             Text(
-                text.ifEmpty { stringResource(R.string.ui_logs_empty) },
+                text.ifEmpty { stringResource(if (file.isFlight) R.string.ui_logs_flight else R.string.ui_logs_empty) },
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = Rc.text2,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 2000.dp).clip(RoundedCornerShape(Rc.radiusSm)).background(Rc.sunken)
                     .horizontalScroll(rememberScrollState()).padding(12.dp),

@@ -143,6 +143,9 @@ void on_talk_end(::Ctx* c);        // entry 0x480b60
 void on_service_offer(::Ctx* c);   // entry 0x48fdac
 void on_service_start(::Ctx* c);   // entry 0x4984a0
 void on_job_start(::Ctx* c);       // entry 0x34dc64
+void on_work_press(::Ctx* c);      // entry 0x3180e0
+void work_frame(::Ctx* c, bool in_game);
+void work_reset();
 
 // pkp_journal_services_requests.cpp: general and unique requests.
 void on_general_state(::Ctx* c);   // midhooks 0x629004 and 0x6290ac

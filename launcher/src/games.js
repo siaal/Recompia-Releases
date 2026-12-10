@@ -28,8 +28,11 @@
 // may also name `games: [...]` to be shown in those games only (shownIn). Zonith has no game settings: they live in its own in-game
 // menu and totk.ini.
 //
-// LOOKS: what the launcher knows of each fixed look besides its CSS: its name and the credit of its art (Settings > About). A look
-// that no game uses yet is kept ready here and in theme.css.
+// LOOKS: what the launcher knows of each fixed look besides its CSS: its name, and its art: up to four distinct SteamGridDB heroes, the
+// first the default (the launcher carries no game art, only these links; griddb.rs downloads one once and keeps it), each with its
+// artist (credited in Settings > About) and where the figure sits. Settings > Background offers them to every player, no key needed.
+// griddbGame: the game's SteamGridDB id, for the background picker (Settings). ownColours: the look's theme.css block names its colours; without it the accent is taken from the picture (themes-model.js pictureAccent).
+// A look that no game uses yet is kept ready here and in theme.css.
 // Pure: no DOM and no Tauri, so node scripts/test-games.mjs runs it.
 import { t } from './i18n.js';
 
@@ -42,10 +45,32 @@ export const PRODUCTS = [
 /** Pages every game offers: the launcher's own. */
 export const LAUNCHER_PAGES = ['settings'];
 
+/** A SteamGridDB hero by its CDN name (a .png, its preview a .jpg): a link the launcher fetches on the player's PC, never a file it ships. */
+const hero = (id, artist, position) => ({ url: `https://cdn2.steamgriddb.com/hero/${id}.png`, thumb: `https://cdn2.steamgriddb.com/hero_thumb/${id}.jpg`, artist, position });
+
 export const LOOKS = {
-  zonith: { name: 'Zonith', credit: t('Hero art: SteamGridDB community') },
-  crest: { name: 'Crest', credit: t('Hero art: SteamGridDB community') },
+  zonith: {
+    name: 'Zonith', ownColours: true, griddbGame: 5303117,
+    arts: [
+      // SteamGridDB heroes 97946 (the figure at about 38% across, its face at about 30% down), 107241, 111594, 130208
+      hero('419133b57ea628b183f73a28c5ad7a8c', 'Aquillo', '12% 30%'),
+      hero('6d6c5b7c73b3a57198402741c1e92df5', 'bignutty', '70% 40%'),
+      hero('892a01fa3246d61bc3cd6d16f01b9d22', 'ABH20', '50% 30%'),
+      hero('accd7ab206391c34b874fcb07760f5b7', 'ABH20', '50% 30%'),
+    ],
+  },
+  crest: {
+    name: 'Crest', griddbGame: 5501959,
+    arts: [
+      // SteamGridDB heroes 170097 (the blue-haired lead's face at about 30% across stays in view) and 194244 (the emblem)
+      hero('2ae92c49c7bf7541caa804e8c47b28a8', 'Graywolf The 45th', '50% 35%'),
+      hero('c383308bc76d43cd3b3209ad751ecb7b', 'Moosecarpone', '50% 50%'),
+    ],
+  },
 };
+
+/** The credit line of a look's art (look-art.js chosenArt) in Settings > About. */
+export const lookCredit = (art) => t('Hero art: {artist} on SteamGridDB', { artist: art.artist || '?' });
 
 export const GAMES = [
   {

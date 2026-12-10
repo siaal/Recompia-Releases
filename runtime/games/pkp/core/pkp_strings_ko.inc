@@ -8,6 +8,7 @@ T(CoopOffSetUpAgain, "협동이 꺼져 있습니다: 런처에서 다시 설정�
 T(CoopOffVersion, "협동이 꺼져 있습니다: 이 게임 버전은 이 Recompia 빌드와 맞지 않습니다")
 T(CoopDoorsLinkMenu, "협동에서는 런처가 세션을 관리합니다: Link Play로 바꿀 수 없습니다")
 T(CoopDoorsSendHome, "협동에서는 동료를 집으로 보낼 수 없습니다: 각자 저장하고 종료로 나갑니다")
+T(CoopDoorsCloud, "협동 플레이 중에는 구름섬을 이용할 수 없습니다: 세션 밖에서 플레이하세요")
 T(CoopTeammate, "동료")
 T(CoopTalkBusy, "이 캐릭터는 지금 {0} 님과 대화 중입니다.")
 T(CoopEscortStory, "이 캐릭터는 스토리를 위해 함께하고 있습니다.")

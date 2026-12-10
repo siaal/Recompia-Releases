@@ -40,6 +40,7 @@ constexpr int kLingerFrames = 10;
 // process whose game thread hangs while its channel stays up (the only way a set goes stale on a reliable channel: before, its
 // characters stayed held for every other player, and a lost scene waited contents' 180 s kForceAfter for them).
 constexpr double kBeat = 2.0, kHoldTtl = 8.0;
+constexpr double kStuckMax = 300.0;   // the same runner events and states this long: the set stops being sent (the others' ttl drops it)
 constexpr refuse::Reason kCut{"scenes.holds_cut", journal::Area::Event, 30.0};
 
 struct Held {
@@ -55,6 +56,9 @@ struct State {
     std::unordered_map<uint8_t, std::vector<Held>> others;   // node -> the characters its scenes hold
     std::unordered_map<uint8_t, double> heard;               // node -> when its set last came
     double sent_at = 0;
+    uint64_t seen = 0;       // the runners' (event, state) last looked at, for the stuck cap
+    double seen_at = 0;      // when it last changed
+    bool stuck = false;      // the set is no longer beaten
     double ticked = 0;   // the last tick that looked at the others' sets
 };
 State& st() {
@@ -103,13 +107,35 @@ void tick(::Ctx* c) {
         s.sign = 0;
         s.mine.clear();
         s.ending.clear();
+        s.stuck = false;
         return;
     }
     const double at = qpc::seconds();
     expire(at);
-    if (!s.mine.empty() && at - s.sent_at >= kBeat) send(s.mine);   // the beat
     const uint64_t got = base() + kRunners;
     const uint64_t er = guest::ok(got, 8) ? guest::rd<uint64_t>(got) : 0;
+    if (er && guest::ok(er + kSlots * kRunnerSize - 8, 8)) {
+        uint64_t full = 0;
+        for (uint32_t slot = 0; slot < kSlots; ++slot) {
+            const uint64_t run = er + slot * kRunnerSize;
+            full = full * 0x9e3779b97f4a7c15ull + (static_cast<uint64_t>(guest::rd<uint32_t>(run + kRunNow)) << 16 | guest::rd<uint16_t>(run + kRunEvent));
+        }
+        if (full != s.seen) {
+            s.seen = full;
+            s.seen_at = at;
+            if (s.stuck) {
+                s.stuck = false;
+                NXLOG_I(kTag, "Co-op scenes: runners moved again after the stuck cut (slot 0 event %u state %u): scene holds (%zu characters) are sent again",
+                        guest::rd<uint16_t>(er + kRunEvent), guest::rd<uint32_t>(er + kRunNow), s.mine.size());
+                if (!s.mine.empty()) send(s.mine);
+            }
+        } else if (!s.stuck && !s.mine.empty() && at - s.seen_at >= kStuckMax) {
+            s.stuck = true;
+            NXLOG_W(kTag, "Co-op scenes: scene hold of %zu characters stuck %.0f s with the same runner events and states (slot 0 event %u state %u): no longer sent",
+                    s.mine.size(), at - s.seen_at, guest::rd<uint16_t>(er + kRunEvent), guest::rd<uint32_t>(er + kRunNow));
+        }
+    }
+    if (!s.mine.empty() && !s.stuck && at - s.sent_at >= kBeat) send(s.mine);   // the beat
     if (!er || !guest::ok(er + kSlots * kRunnerSize - 8, 8)) return;
     uint64_t sign = 0;
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
@@ -163,6 +189,8 @@ void tick(::Ctx* c) {
         }
     }
     if (keys == s.mine) return;
+    NXLOG_I(kTag, "Co-op scenes: hold set %zu -> %zu characters (runner 0 event %u state %u); stuck cap %.0f s starts", s.mine.size(), keys.size(),
+            guest::rd<uint16_t>(er + kRunEvent), guest::rd<uint32_t>(er + kRunNow), kStuckMax);
     s.mine = keys;
     send(keys);
 }

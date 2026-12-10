@@ -21,8 +21,8 @@
 //   - the Shop's lock only once its intro, scene 77, has played (before it the lesson is still starting);
 //   - the locked tile's pane sent its notice and kAfterNotice seconds later the lock is still set (the content that ends it is
 //     not armed here): cleared;
-//   - on a member, the locked tile's gate stays shut for kShut seconds: cleared (the player could not leave the menu; the host's
-//     lesson is the game's own);
+//   - the locked tile's gate stays shut for kShut seconds on a member, kShutHost on the authority: cleared (the player could not
+//     leave the menu);
 //   - a clear waits as 0x43f2a4 does: while 0xa88630, bit 0 or 0xa87f88 holds.
 // Content 64's own clear runs first whenever it is armed; its scene 114 still follows the notice.
 //
@@ -56,6 +56,7 @@ constexpr uint64_t kPlayedFlags = 0x4a2cec;   // save root + : the played-scene 
 constexpr uint32_t kShopIntro = 77;           // scene 77 (event 98): the Shop's intro, content 50 record 8
 constexpr double kAfterNotice = 5.0;
 constexpr double kShut = 12.0;   // the ability reaches a member within seconds (abilities ask again every 5 s)
+constexpr double kShutHost = 60.0;   // the authority's own lock: its gate may be shut for the story's sake, so it waits longer
 constexpr double kEvery = 0.25;
 constexpr double kCancelAfter = 6.0;   // a pending PC press whose level still reads 0: the press is cancelled (unverified: chosen to leave the game's own fill time)
 
@@ -70,6 +71,7 @@ struct State {
     double noticed[2] = {};   // when the pane's notice for kLocks[i] came (0: not since the lock was last clear)
     double shut[2] = {};      // since when its tile's gate is shut (0: open)
     double at = 0.0;
+    double waitlog = 0.0;
     uint64_t pc = 0;          // a member: the PC object last pressed (0: none)
     double waiting = 0.0;     // since when its press waits at level 0 (0: not)
 };
@@ -150,15 +152,28 @@ void tick(::Ctx* c, bool in_game) {
         }
         if (l.intro && !played(l.intro)) continue;   // the lesson's start: its lock is the game's until the intro has played
         const bool open = guest::call(c, base() + kTileGate, 0, l.tile) & 1;
-        if (open) s.shut[i] = 0.0;
-        else if (!s.shut[i]) s.shut[i] = now;
-        const bool stuck = !open && now - s.shut[i] >= kShut && !link::is_authority();
+        if (open) {
+            if (s.shut[i]) NXLOG_I(kTag, "Co-op PC menu: lock bit %u: tile %u's gate is open again after %.1f s", l.bit, l.tile, now - s.shut[i]);
+            s.shut[i] = 0.0;
+        } else if (!s.shut[i]) {
+            s.shut[i] = now;
+            NXLOG_I(kTag, "Co-op PC menu: lock bit %u set and tile %u's gate is shut (%s): the lock is cleared here after %.0f s", l.bit, l.tile,
+                    link::is_authority() ? "host" : "member", link::is_authority() ? kShutHost : kShut);
+        }
+        const bool stuck = !open && now - s.shut[i] >= (link::is_authority() ? kShutHost : kShut);
         const bool unanswered = s.noticed[i] && now - s.noticed[i] >= kAfterNotice;
         if (!stuck && !unanswered) continue;
-        if ((guest::call(c, base() + kWaitA, 0) & 1) || (bits & 1) || (guest::call(c, base() + kWaitB, 0) & 1)) continue;
+        if ((guest::call(c, base() + kWaitA, 0) & 1) || (bits & 1) || (guest::call(c, base() + kWaitB, 0) & 1)) {
+            if (now - s.waitlog >= 10.0) {   // the clear waits as 0x43f2a4 does
+                s.waitlog = now;
+                NXLOG_I(kTag, "Co-op PC menu: lock bit %u is due to clear (%s) but waits: the menu is busy (bits 0x%x)", l.bit, stuck ? "gate shut" : "no end", bits);
+            }
+            continue;
+        }
         guest::call(c, base() + kClearLock, owner, l.bit);
-        NXLOG_I(kTag, "Co-op PC menu: lock bit %u (all tiles but tile %u) cleared here: %s", l.bit, l.tile,
-                stuck ? "the tile's gate stayed shut" : "the lesson's end did not clear it");
+        NXLOG_I(kTag, "Co-op PC menu: lock bit %u (all tiles but tile %u) cleared here on the %s: %s (gate shut %.1f s, notice %.1f s ago)", l.bit,
+                l.tile, link::is_authority() ? "host" : "member", stuck ? "the tile's gate stayed shut" : "the lesson's end did not clear it",
+                s.shut[i] ? now - s.shut[i] : 0.0, s.noticed[i] ? now - s.noticed[i] : 0.0);
         s.noticed[i] = s.shut[i] = 0.0;
     }
 }

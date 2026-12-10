@@ -1,5 +1,5 @@
 // Tests for the player's themes (src/themes-model.js). Run: node scripts/test-themes-model.mjs   (exit 1 on a failure)
-import { TOKENS, brandOf, syncAction, contrast, deriveTokens, nextTheme, onAccent, packThemes, parseColor, safeUrl, themeCss, toCss } from '../src/themes-model.js';
+import { TOKENS, brandOf, syncAction, contrast, deriveTokens, nextTheme, onAccent, packThemes, parseColor, pictureAccent, safeUrl, themeCss, toCss } from '../src/themes-model.js';
 
 let bad = 0;
 const check = (ok, what) => { if (!ok) { console.log(`FAIL ${what}`); bad++; } };
@@ -95,5 +95,20 @@ same(listed.map((x) => [x.key, x.name, x.kind]), [
   ['camp-pack/night', 'Camp Pack: Night', 'player'], ['solo/x', 'Solo: Other', 'player'],
 ], 'packThemes');
 
+// a picture's accent: near-black and see-through pixels left out, lifted to a lightness a button reads at
+const px = (...cs) => Uint8ClampedArray.from(cs.flat());
+check(pictureAccent(px([0, 0, 0, 255], [10, 20, 30, 255], [200, 40, 40, 0])) === null, 'accent: only near-black or clear pixels give none');
+const red = parseColor(pictureAccent(px([0, 0, 0, 255], [180, 30, 30, 255], [5, 5, 5, 255])));
+check(red && red.r > red.g * 1.5 && red.r > red.b * 1.5, 'accent: the black pixels do not grey a red picture');
+check(contrast(parseColor(pictureAccent(px([60, 50, 40, 255]))), parseColor('#0b0f22')) >= 4.5, 'accent: a dark picture still gives a button that reads on the dark glass');
+check(contrast(parseColor(pictureAccent(px([250, 250, 245, 255]))), parseColor('#0b0f22')) >= 4.5, 'accent: a white picture gives one too');
+
+// a fixed look's rule: its own selector, a cached SteamGridDB picture
+const hero = 'http://griddb-data.localhost/2ae92c49c7bf7541caa804e8c47b28a8.png';
+check(safeUrl(hero) === hero && safeUrl('griddb-data://localhost/2ae92c49c7bf7541caa804e8c47b28a8.webp'), 'safeUrl: a cached hero');
+check(!safeUrl('http://griddb-data.localhost/../x.png') && !safeUrl('http://griddb-data.localhost/2ae92c49c7bf7541caa804e8c47b28a8.png?x'), 'safeUrl: nothing else of griddb-data');
+const look = themeCss({ colors: { accent: '#d9ac3f' }, art: { sharp: hero }, position: '50% 35%' }, 'crest');
+check(look.startsWith(':root[data-theme="crest"] {') && look.includes(`--art-url: url("${hero}")`) && look.includes('--color-accent: #d9ac3f'), 'themeCss: a look gets its own rule');
+check(themeCss({}, 'crest"] , *{').startsWith(':root[data-theme="user"]'), 'themeCss: a strange look name falls back to user');
 console.log(bad ? `TEST FAILED (${bad})` : 'themes model tests passed');
 process.exit(bad ? 1 : 0);

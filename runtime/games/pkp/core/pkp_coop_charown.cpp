@@ -233,6 +233,8 @@ uint8_t own_index() {
 
 int node_of(uint8_t index) { return node_of_index(index); }
 
+int member_index(int node) { return index_of(node); }
+
 void learn_index(int node, uint8_t index, const char* from) {
     if (!link::is_authority() || node == link::self()) return;
     State& s = st();

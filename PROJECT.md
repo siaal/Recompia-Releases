@@ -71,6 +71,8 @@ What that means in practice:
 - AI agents do not start the game, and never move the real mouse or type real keys, unless the person running them says so.
   Verification is a clean build plus careful reading.
 - The runtime has no unit tests (removed on purpose). Do not add any. The launcher's Rust tests and JS checks are kept and must pass.
+  Exception: the co-op test kit (testtools builds only: the game-side bridge in `runtime/games/pkp/test/`, channel impairment,
+  `COOP_MUT_IF` twins, `tools/coop-test/`, `tools/coop-flight/` tests). It is run by a person, never by an agent.
 - Never run `cargo test` with `NXRT_FS_SAVE_DIR` set (it may point at real saves): clear it first.
 
 **Players' settings:**
@@ -80,7 +82,6 @@ What that means in practice:
 - Extras (gameplay mods) are opt-out and default ON, always (section 6).
 - An old `controls.ini` / `pkp.ini` must keep loading: a removed key is skipped silently (`retired_*`), a renamed one is migrated
   (`replaced_act`), never an error.
-- Multiplayer stays compatible on the wire with older builds.
 
 ## 3. What the project is
 
@@ -389,7 +390,9 @@ Stop and rethink (or stop and propose, section 1) if you are about to:
 - add an `#ifdef`, env var or A/B toggle to keep an old path alive "just in case" (delete the old path; git is the rollback);
 - leave code nothing calls, a setting nothing reads, or a doc that describes what no longer exists;
 - make one module install, tick or reset another;
-- add a runtime unit test, or start the game to check something.
+- add a runtime unit test, or start the game to check something;
+- add a co-op wait, hold, lease or retry without a deadline, an outcome forced when it passes, and a log line naming what it waited
+  for (who, which id, how long).
 
 Comment style: dense and factual, saying what the code relies on and why (bug number where one exists). No narration of the change.
 

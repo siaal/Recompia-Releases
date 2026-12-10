@@ -4,6 +4,7 @@
 //!   logs/pkp.log, logs/pkp.log.prev..4    the game's logs of the last five launches, newest first (the last 8 MiB of each)
 //!   logs/pkp_crash.txt, _freeze, _fatal   the game's crash, freeze and fatal reports
 //!   logs/setup.log                        the launcher's setup log
+//!   flight/*.cofr                         the newest co-op flight recordings (logbundle_flight.rs picks them), binary and as they are
 //!   settings/pkp.ini                      the game's settings, private values blanked (SECRET_KEYS, commented-out lines too)
 //!   coop-saves.json                       per co-op save: a hash of its group id, its name, the players as Player 1..4 with their slots,
 //!                                         the host choice, and whether it plays on the public relay, a custom relay, or without one
@@ -13,7 +14,9 @@
 //! the players' launcher values), coop.json. The logs, the ini, system.txt and the save names
 //! in coop-saves.json are also passed through `redact`, with what this PC knows to be private (`Private::of`): co-op room codes, account and player uids (and the account folder names made
 //! from them), profile ids (the start of their uid), group ids (as the same hash coop-saves.json shows), the home folder (as `~`), the OS user name and the players' names
-//! (whole words), plus anything shaped like a room code, a `PKCOOP1.` invite or an IPv4 or IPv6 address.
+//! (whole words), plus anything shaped like a room code, a `PKCOOP1.` invite or an IPv4 or IPv6 address. The flight recordings are not
+//! passed through it (binary): the game stores the messages that carry names, member keys or save bytes as type and size only
+//! (nxrt/coop_flight.h redact_types), so what is left is ids, hashes and state bytes.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,6 +25,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::coop::{self, Profile};
+use crate::logbundle_flight;
 use crate::zipout::ZipOut;
 use crate::{coop_save, profiles, saveimport};
 
@@ -344,6 +348,14 @@ pub fn build(game_dir: &Path, coop_root: &Path, system: &str, public_relay: &str
             count += 1;
         }
     }
+    // binary: added whole, redacted by the game when written (see the top of this file); one that cannot be read is skipped like a missing log
+    for path in logbundle_flight::pick(game_dir, std::time::SystemTime::now()) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if let Ok(bytes) = std::fs::read(&path) {
+            zip.add(&format!("{}/{}", logbundle_flight::DIR, name), &bytes)?;
+            count += 1;
+        }
+    }
     if let Some(text) = tail_of(&game_dir.join(crate::settings::PKP_INI)) {
         zip.add("settings/pkp.ini", redact(&redact_ini(&text), &private).as_bytes())?;
         count += 1;
@@ -458,6 +470,20 @@ mod tests {
         assert_eq!(card(&q.id)["relay"], "custom");
         assert_eq!(card(&p.id)["players"][0]["name"], "Player 1");
         let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn flight_recordings_go_in_as_they_are() {
+        let game = temp("flight");
+        fs::create_dir_all(game.join("flight")).unwrap();
+        let bytes: Vec<u8> = (0..=255u8).chain(*b"Misty 192.0.2.1").collect();
+        fs::write(game.join("flight").join("a.cofr"), &bytes).unwrap();
+        fs::write(game.join("flight").join("note.txt"), "x").unwrap();
+        let files = read_all(&build(&game, &game, "s", "192.0.2.10").unwrap());
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["flight/a.cofr", "system.txt"]);
+        assert_eq!(files[0].1, bytes);
+        let _ = fs::remove_dir_all(&game);
     }
 
     #[test]

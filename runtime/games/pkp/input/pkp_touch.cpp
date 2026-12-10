@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Touch input (pkp_touch.h). Each frame starts with the touch mode's update (input/pkp_touch_mode.h): a swap ends every gesture under
 // way, every finger still down (menu side too) presses nothing more until it lifts, a pending select is cancelled, a bag carry ends
-// with B and the output is zero that frame; in Off the fingers are taken and dropped and the game-frame tick does nothing. Until the
-// first game-frame tick after a swap has run (State::ticked) a finger that lands gets no side: the touch map's snapshot and picture
-// are from before the swap (in Off the tick skips touch_map::tick). Play mode hands
+// with B and the output is zero that frame; in Off the fingers are taken and dropped and the game-frame tick only services mouse-menu
+// selection. Until the first game-frame tick after a swap has run (State::ticked) a finger that lands gets no side: the touch map's
+// snapshot and picture are from before the swap. Play mode hands
 // over every finger on the picture once a frame (play_game.h GameHost::fingers: those down, and once each one lifted since the last
 // call). Each finger is logged under the tag "touch" when it lands ("finger down", with its
 // picture point) and when it lifts ("finger up"); a finger that landed and lifted between two frames is logged as both.
@@ -439,6 +439,8 @@ void game_frame(::Ctx* c) {
     const touch_mode::Mode mode = touch_mode::now();
     if (mode == touch_mode::Mode::Off) {
         touch_drag::tick(false);   // a swap to Off mid-drag: the count's translation goes back (once; nothing more to do after)
+        select::tick(c, g.base);
+        if (screens::menu_up(g.base)) touch_map::tick(c, g.base, aim::player_live());
         return;
     }
     const bool live = aim::player_live();

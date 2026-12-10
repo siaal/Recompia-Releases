@@ -33,6 +33,8 @@
 //      the point) is the reconcile's (pkp_coop_reconcile.cpp, shape W): the same check for every record that waits on a spent walk, no
 //      content id table.
 // The lost "scene ended" notice that comes before record 1 is the reconcile's too (shape E).
+//   4. Items left in a member's character container (a member-befriended keeper's, before this build) go into the world store's
+//      slice: pkp_coop_containers.cpp, in a session only.
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
@@ -202,6 +204,7 @@ void tick(::Ctx* c, bool in_game) {
     s.due = false;
     den_bought(c, root, here);
     walker_missing(c, root, here);
+    containers::repair(c, root);   // a member's container items into the world store (pkp_coop_containers.cpp)
 }
 
 // The session opened or closed: the next frame's settled area is a new edge, so the session-only repair (the den) runs too.

@@ -80,6 +80,13 @@ function noteHtml(r, e) {
 const languageSelect = () => select('language', [[AUTO, t('Automatic (system language)')], ...LANGUAGES.map((l) => [l.code, l.name])], savedLanguage(), { label: t('Language') });
 
 /** The Button icons preview: each Switch button with its icon; a dashed box where the game keeps its own icon. */
+/** The background picker: each SteamGridDB hero by its preview, the linked ones first; the shown one is pressed. */
+function lookArtControl(e) {
+  const { heroes, more, loading } = e.lookArt;
+  const tile = (arg, src, tip, on) => `<button type="button" class="set-look ${on ? 'on' : ''}" data-act="look-art-pick" data-arg="${arg}" title="${esc(tip)}" aria-label="${esc(tip)}" aria-pressed="${on}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}</button>`;
+  return `<div class="set-looks">${heroes.map((hh, i) => tile(i, hh.src, hh.artist, hh.url === e.lookArtUrl)).join('')}
+    ${more ? `<button type="button" class="btn quiet" data-act="look-art-more" ${loading ? 'disabled' : ''}>${esc(loading ? t('Loading') : t('Show more'))}</button>` : ''}</div>`;
+}
 /** The launcher's own looks and the player's themes, by their own names (themes.js). */
 const themeSelect = () => select('theme-pick', themeOptions(), currentTheme(), { label: t('Theme') });
 
@@ -99,6 +106,7 @@ function rowOf(st, r, values, e) {
   if (r.type === 'glyphs') return rowHtml(r, 'set-glyphrow', r.label, glyphsControl(r, values, e));
   if (r.type === 'language') return rowHtml(r, '', r.label, languageSelect());
   if (r.type === 'theme') return rowHtml(r, '', r.label, themeSelect());
+  if (r.type === 'lookart') return rowHtml(r, 'set-lookrow', r.label, lookArtControl(e));
   if (r.type === 'keycap') return rowHtml(r, '', r.label, `<kbd class="set-key">${esc(r.key)}</kbd>`);
   if (r.type === 'version') return rowHtml(r, 'set-version', r.label, pickerHtml());
   if (r.type === 'info') return rowHtml(r, 'set-info', r.label, infoControl(r, e));

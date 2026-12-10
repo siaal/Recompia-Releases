@@ -1,5 +1,5 @@
 diff --git a/PokoHex.Core/PokoHex.Core.csproj b/PokoHex.Core/PokoHex.Core.csproj
-index cfd451e..c8c8a00 100644
+index 33cfabd..b0bf221 100644
 --- a/PokoHex.Core/PokoHex.Core.csproj
 +++ b/PokoHex.Core/PokoHex.Core.csproj
 @@ -2,7 +2,8 @@
@@ -9,27 +9,27 @@ index cfd451e..c8c8a00 100644
 -  <ItemGroup>
 +  <!-- -p:PokoHexGameData=false builds without the game's names and tables; they are then loaded from a folder written by pokohex-extract. -->
 +  <ItemGroup Condition="'$(PokoHexGameData)' != 'false'">
-     <None Remove="Resources\text\en\text_skill_en.txt" />
-     <EmbeddedResource Include="Resources\text\en\text_skill_en.txt" />
-     <None Remove="Resources\text\en\text_reaction_en.txt" />
+     <None Remove="Resources\byte\catalogue_dex.bin" />
+     <EmbeddedResource Include="Resources\byte\catalogue_dex.bin" />
+     <None Remove="Resources\byte\catalogue_residents.bin" />
 diff --git a/PokoHex.Core/Save/SaveFolder.cs b/PokoHex.Core/Save/SaveFolder.cs
-index 882da1f..3cb7658 100644
+index c4df652..1b56b91 100644
 --- a/PokoHex.Core/Save/SaveFolder.cs
 +++ b/PokoHex.Core/Save/SaveFolder.cs
-@@ -11,8 +11,10 @@ public sealed class SaveFolder
-     public SaveFile Common { get; }
+@@ -12,8 +12,10 @@ public sealed class SaveFolder
      private readonly Dictionary<string, byte[]> Files;
      private readonly Dictionary<int, StageSave> Stages = [];
+     private PhotoOps? Photos;
 +    private readonly Dictionary<string, byte[]> BagOriginals = new(StringComparer.OrdinalIgnoreCase);
      public int[] StageIds { get; }
--    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited);
-+    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited) ||
+-    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited) || Photos?.Screenshots.IsEdited == true;
++    public bool IsEdited => Common.IsEdited || Stages.Values.Any(z => z.IsEdited) || Photos?.Screenshots.IsEdited == true ||
 +        BagOriginals.Any(z => !z.Value.AsSpan().SequenceEqual(Files[z.Key]));
  
      private SaveFolder(string folder, Dictionary<string, byte[]> files)
      {
-@@ -36,6 +38,21 @@ public sealed class SaveFolder
-         return stage;
+@@ -49,6 +51,21 @@ public sealed class SaveFolder
+         return Photos;
      }
  
 +    // A bag record a host keeps beside the save (a game launcher's co-op bags: "CBAG", u8 format 1, u64 sequence, then 130 slots of
@@ -316,10 +316,10 @@ index 0000000..5128cee
 +}
 diff --git a/PokoHex.Parsing/Data/pictures.tsv b/PokoHex.Parsing/Data/pictures.tsv
 new file mode 100644
-index 0000000..9a92eb1
+index 0000000..41c1082
 --- /dev/null
 +++ b/PokoHex.Parsing/Data/pictures.tsv
-@@ -0,0 +1,2170 @@
+@@ -0,0 +1,2244 @@
 +# Where PokoHex's pictures are in the game's asset store (game 2.0.1): set, file, sprite table id, texture id, sprite name.
 +# Numbers and the game's internal sprite names only; the pixels are read from the player's own romfs.
 +items	item_0006	E521F5D2	9EF1BD1D	item_0006_m
@@ -2490,6 +2490,80 @@ index 0000000..9a92eb1
 +paint	paint_16	987344AA	BC2C37F5	0000_prt_chip_color	292B31
 +paint	paint_17	987344AA	BC2C37F5	0000_prt_chip_color	8A8D95
 +paint	paint_18	987344AA	BC2C37F5	0000_prt_chip_color	F08FB4
++catalogue	catalogue_habitat	F552E8CF	24E5B69A	icon_menu_habitat_on
++photo	photo_camera	F552E8CF	24E5B69A	icon_menu_photo_on
++photo	photo_empty	93663AF2	0365923D	0231_prt_photo_disable
++photo	photo_unavailable	92C1F2F7	F08014C2	0355_prt_photo_disable
++photo	photo_filter_00	DF749566	BB0B46B1	icon_photo_filter_00
++photo	photo_filter_01	D30419A7	CBC11372	icon_photo_filter_01
++photo	photo_filter_02	C6939DE8	DC76E033	icon_photo_filter_02
++photo	photo_filter_03	94D1AEEC	1F4E1337	icon_photo_filter_06
++photo	photo_filter_04	BA232229	ED2CACF4	icon_photo_filter_03
++photo	photo_filter_05	ADB2A66A	FDE279B5	icon_photo_filter_04
++photo	photo_filter_06	A1422AAB	0E984676	icon_photo_filter_05
++photo	photo_filter_07	8861332D	3003DFF8	icon_photo_filter_07
++photo	photo_filter_08	7BF0B76E	40B9ACB9	icon_photo_filter_08
++photo	photo_frame_00	D810A8CD	A80F2598	icon_photo_frame_00
++photo	photo_frame_01	6C4F186C	34FC3CB7	icon_photo_frame_01
++photo	photo_frame_02	008D880B	C1E953D6	icon_photo_frame_02
++photo	photo_frame_03	94CBF7AA	4ED66AF5	icon_photo_frame_03
++photo	photo_frame_04	290A6749	DBC38214	icon_photo_frame_04
++photo	photo_frame_05	BD48D6E8	68B09933	icon_photo_frame_05
++photo	photo_frame_06	51874687	F59DB052	icon_photo_frame_06
++photo	photo_frame_07	E5C5B626	828AC771	icon_photo_frame_07
++photo	photo_frame_08	7A0425C5	0F77DE90	icon_photo_frame_08
++photo	photo_frame_09	0E429564	9C64F5AF	icon_photo_frame_09
++photo	photo_frame_10	9286494E	CDA32E99	icon_photo_frame_10
++photo	photo_frame_11	26C4B8ED	5A9045B8	icon_photo_frame_11
++photo	photo_frame_12	BB03288C	E77D5CD7	icon_photo_frame_12
++photo	photo_frame_13	4F41982B	746A73F6	icon_photo_frame_13
++photo	photo_frame_14	E38007CA	01578B15	icon_photo_frame_14
++photo	photo_frame_15	77BE7769	8E44A234	icon_photo_frame_15
++photo	photo_frame_16	0BFCE708	1B31B953	icon_photo_frame_16
++photo	photo_frame_17	A03B56A7	A81ED072	icon_photo_frame_17
++photo	photo_frame_18	3479C646	350BE791	icon_photo_frame_18
++photo	photo_frame_19	C8B835E5	C1F8FEB0	icon_photo_frame_19
++photo	photo_frame_20	4CFBE9CF	F337379A	icon_photo_frame_20
++photo	photo_frame_21	E13A596E	80244EB9	icon_photo_frame_21
++photo	photo_frame_22	7578C90D	0D1165D8	icon_photo_frame_22
++photo	photo_frame_23	09B738AC	99FE7CF7	icon_photo_frame_23
++photo	photo_frame_24	9DF5A84B	26EB9416	icon_photo_frame_24
++photo	photo_frame_25	323417EA	B3D8AB35	icon_photo_frame_25
++photo	photo_frame_26	CB1B8379	F5AA3644	icon_photo_frame_26
++photo	photo_frame_27	8C2C23F7	50AAC5C2	icon_photo_frame_27
++photo	photo_frame_29	FDECE535	2509D600	icon_photo_frame_29
++photo	photo_frame_30	EF5B0F1F	B71D84EA	icon_photo_frame_30
++photo	photo_frame_31	283B6FBE	214D0D09	icon_photo_frame_31
++photo	photo_frame_full_01	34BF3F04	29F76F4F	still_photoframe_01
++photo	photo_frame_full_02	C8FDAEA3	B6E4866E	still_photoframe_02
++photo	photo_frame_full_03	5D3C1E42	43D19D8D	still_photoframe_03
++photo	photo_frame_full_04	F17A8DE1	D0BEB4AC	still_photoframe_04
++photo	photo_frame_full_05	85B8FD80	5DABCBCB	still_photoframe_05
++photo	photo_frame_full_06	19F76D1F	EA98E2EA	still_photoframe_06
++photo	photo_frame_full_07	AE35DCBE	7785FA09	still_photoframe_07
++photo	photo_frame_full_08	42744C5D	04731128	still_photoframe_08
++photo	photo_frame_full_09	D6B2BBFC	91602847	still_photoframe_09
++photo	photo_frame_full_10	5AF66FE6	C29E6131	still_photoframe_10
++photo	photo_frame_full_11	EF34DF85	4F8B7850	still_photoframe_11
++photo	photo_frame_full_12	83734F24	DC788F6F	still_photoframe_12
++photo	photo_frame_full_13	17B1BEC3	6965A68E	still_photoframe_13
++photo	photo_frame_full_14	ABF02E62	F652BDAD	still_photoframe_14
++photo	photo_frame_full_15	402E9E01	833FD4CC	still_photoframe_15
++photo	photo_frame_full_16	D46D0DA0	102CEBEB	still_photoframe_16
++photo	photo_frame_full_17	68AB7D3F	9D1A030A	still_photoframe_17
++photo	photo_frame_full_18	FCE9ECDE	2A071A29	still_photoframe_18
++photo	photo_frame_full_19	91285C7D	B6F43148	still_photoframe_19
++photo	photo_frame_full_20	156C1067	E8326A32	still_photoframe_20
++photo	photo_frame_full_21	A9AA8006	751F8151	still_photoframe_21
++photo	photo_frame_full_22	3DE8EFA5	020C9870	still_photoframe_22
++photo	photo_frame_full_23	D2275F44	8EF9AF8F	still_photoframe_23
++photo	photo_frame_full_24	6665CEE3	1BE6C6AE	still_photoframe_24
++photo	photo_frame_full_25	FAA43E82	A8D3DDCD	still_photoframe_25
++photo	photo_frame_full_26	54A79211	25F550DC	still_photoframe_26
++photo	photo_frame_full_27	15B8328F	80F5E05A	still_photoframe_27
++photo	photo_frame_full_29	8778F3CD	5554F098	still_photoframe_29
++photo	photo_frame_full_30	78E71DB7	E7689F82	still_photoframe_30
++photo	photo_frame_full_31	B1C77E56	519827A1	still_photoframe_31
 diff --git a/PokoHex.Parsing/Data/villager_portraits.txt b/PokoHex.Parsing/Data/villager_portraits.txt
 new file mode 100644
 index 0000000..9a97394
@@ -3569,12 +3643,49 @@ index 1ad11b1..cb0de1c 100644
      {
          if (!Languages.TryGetValue(language, out var shift))
              throw new ArgumentException("This language is not supported.", nameof(language));
+diff --git a/PokoHex.Parsing/GameCatalogueDumper.cs b/PokoHex.Parsing/GameCatalogueDumper.cs
+index fa6dbdc..0e0f15c 100644
+--- a/PokoHex.Parsing/GameCatalogueDumper.cs
++++ b/PokoHex.Parsing/GameCatalogueDumper.cs
+@@ -30,6 +30,32 @@ public static class GameCatalogueDumper
+     public static byte[] GetRecipeMap(string path) => GetItemMap(path, 493, Catalogue.RecipeCount, 44, 18, 0);
+     public static byte[] GetCookingMap(string path) => GetItemMap(path, 490, Catalogue.CookingCount, 20, 0, 4);
+ 
++    public static byte[] GetResidentMap(string path)
++    {
++        var table = ReadTable(path, 469, 1024, 3, 48);
++        var dex = GetPokedexMap(path);
++        var rowToSlot = new ushort[1024];
++        rowToSlot.AsSpan().Fill(ushort.MaxValue);
++        for (int slot = 0; slot < Catalogue.PokedexCount; slot++)
++        {
++            var row = ReadUInt16LittleEndian(dex.AsSpan(slot * 2));
++            if (row != ushort.MaxValue)
++                rowToSlot[row] = (ushort)slot;
++        }
++        var result = new byte[Catalogue.PokedexCount * 2];
++        for (int i = 0; i < 1024; i++)
++        {
++            var dexRow = ReadUInt16LittleEndian(table.AsSpan(64 + i * 48 + 18));
++            if (dexRow >= 1024 || rowToSlot[dexRow] == ushort.MaxValue)
++                continue;
++            var slot = rowToSlot[dexRow];
++            if (ReadUInt16LittleEndian(result.AsSpan(slot * 2)) != 0)
++                throw new InvalidDataException("The Pokédex resident slot is duplicated.");
++            WriteUInt16LittleEndian(result.AsSpan(slot * 2), (ushort)(i + 4));
++        }
++        return result;
++    }
++
+     private static byte[] GetItemMap(string path, int index, int count, int stride, int offset, int padding)
+     {
+         var table = ReadTable(path, index, count, 0, stride, padding);
 diff --git a/PokoHex.Parsing/GameDataExporter.cs b/PokoHex.Parsing/GameDataExporter.cs
 new file mode 100644
-index 0000000..969d065
+index 0000000..6e0bff4
 --- /dev/null
 +++ b/PokoHex.Parsing/GameDataExporter.cs
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,102 @@
 +using System;
 +using System.Buffers.Binary;
 +using System.Globalization;
@@ -3594,7 +3705,7 @@ index 0000000..969d065
 +public static class GameDataExporter
 +{
 +    /// <summary>Raised when what the export writes changes, so a folder written by an older exporter is made again.</summary>
-+    public const int Version = 1;
++    public const int Version = 2;
 +
 +    public const string ManifestName = "manifest.json";
 +
@@ -3618,11 +3729,14 @@ index 0000000..969d065
 +        GameAbilityDumper.UpdateDumps(romfs, work);
 +        GameNameDumper.UpdateDumps(romfs, work);
 +        GameMapDumper.UpdateDumps(romfs, work);
++        GameCatalogueDumper.UpdateDumps(romfs, work);
++        GamePhotoDumper.UpdateDumps(romfs, work);
 +        var bytes = Path.Combine(work, "byte");
 +        File.WriteAllBytes(Path.Combine(bytes, "map_buildings.bin"), GameBuildingDumper.GetBuildingList(romfs));
 +        File.WriteAllBytes(Path.Combine(bytes, "item_paint.bin"), GamePaintDumper.GetPaintList(romfs));
 +        File.WriteAllBytes(Path.Combine(bytes, "item_menuicon.bin"), GamePictureDumper.GetItemMenuIcons());
 +        File.WriteAllBytes(Path.Combine(bytes, "villager_portrait.bin"), GetVillagerPortraits());
++        File.WriteAllBytes(Path.Combine(bytes, "catalogue_residents.bin"), GameCatalogueDumper.GetResidentMap(romfs));
 +        GamePictureDumper.UpdateDumps(romfs, work, progress);
 +
 +        var manifest = new Manifest(Version, List(work, "text"), List(work, "byte"), List(work, "images"));
@@ -4119,10 +4233,10 @@ index 0000000..c1c1136
 +    }
 +}
 diff --git a/PokoHex.Tests/DumpTests.cs b/PokoHex.Tests/DumpTests.cs
-index 52f62df..c5061ed 100644
+index 88498ad..98930e7 100644
 --- a/PokoHex.Tests/DumpTests.cs
 +++ b/PokoHex.Tests/DumpTests.cs
-@@ -96,6 +96,36 @@ public static class DumpTests
+@@ -188,6 +188,36 @@ public static class DumpTests
          Assert.Equal(GameMapDumper.GetPartList(path!), File.ReadAllBytes(Path.Combine(destination!, "byte", "map_parts.bin")));
      }
  
@@ -4139,7 +4253,7 @@ index 52f62df..c5061ed 100644
 +            var manifest = GameDataExporter.ReadManifest(destination);
 +            Assert.NotNull(manifest);
 +            Assert.Equal(GamePictureDumper.Count, manifest.Images.Length);
-+            Assert.Equal(GameLanguage.LanguageCount * 5, manifest.Text.Length);
++            Assert.Equal(GameLanguage.LanguageCount * 10, manifest.Text.Length);
 +            foreach (var file in manifest.Text)
 +            {
 +                var name = Path.GetFileNameWithoutExtension(file);
@@ -4369,8 +4483,30 @@ index 05d17a5..be6e956 100644
              return order.ThenBy(z => z);
          }
      }
+diff --git a/PokoHex.Web/Controls/PhotoOpEditor.razor b/PokoHex.Web/Controls/PhotoOpEditor.razor
+index 1ae4be4..965d954 100644
+--- a/PokoHex.Web/Controls/PhotoOpEditor.razor
++++ b/PokoHex.Web/Controls/PhotoOpEditor.razor
+@@ -1,7 +1,7 @@
+ @inject Microsoft.JSInterop.IJSRuntime JS
+ 
+ <div class="photo-views">
+-    <img src="images/photo/photo_camera.png" alt="" />
++    <img src="@SpriteUtil.GetPhoto("photo_camera")" alt="" />
+     <label for="photo-view">View:</label>
+     <select id="photo-view" @bind:get="View" @bind:set="CB_View_Changed">
+         <option value="0">Photo Ops</option><option value="1">Frames</option><option value="2">Filters</option>
+@@ -61,7 +61,7 @@ else
+                     }
+                     else
+                     {
+-                        <img src="images/photo/@(Captures.Length == 0 ? "photo_empty.png" : "photo_unavailable.png")" alt="" />
++                        <img src="@SpriteUtil.GetPhoto(Captures.Length == 0 ? "photo_empty" : "photo_unavailable")" alt="" />
+                         <span>@(Photos.GetPhotos(SelectedOp).Length == 0 ? "No photo" : "Preview unavailable")</span>
+                     }
+                 </div>
 diff --git a/PokoHex.Web/Main.razor b/PokoHex.Web/Main.razor
-index dd13490..9a1183e 100644
+index 5e6c98a..022dc99 100644
 --- a/PokoHex.Web/Main.razor
 +++ b/PokoHex.Web/Main.razor
 @@ -4,6 +4,11 @@
@@ -4411,12 +4547,12 @@ index dd13490..9a1183e 100644
 +                }<InventoryEditor @ref="Editor_Items" Inventory="CurrentInventory" Language="Language" Active="@(SelectedTab == "Items")" Error="ShowError" Changed="Controls_Changed" /></section>
                  <section hidden="@(SelectedTab != "Villagers")"><VillagerEditor @ref="Editor_Villagers" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Villagers")" Error="ShowError" Changed="Controls_Changed" /></section>
                  <section hidden="@(SelectedTab != "Flags")"><FlagEditor @ref="Editor_Flags" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Flags")" Error="ShowError" Changed="Controls_Changed" /></section>
-                 @if (MapOpened)
+                 <section hidden="@(SelectedTab != "Catalogue")"><CatalogueEditor SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Catalogue")" Error="ShowError" Changed="Controls_Changed" /></section>
 diff --git a/PokoHex.Web/Main.razor.cs b/PokoHex.Web/Main.razor.cs
-index 34161ee..a7e0294 100644
+index 21b2b98..e3768e9 100644
 --- a/PokoHex.Web/Main.razor.cs
 +++ b/PokoHex.Web/Main.razor.cs
-@@ -31,20 +31,30 @@ public partial class Main : IAsyncDisposable
+@@ -31,21 +31,31 @@ public partial class Main : IAsyncDisposable
      private string SelectedTab = "Player";
      private string PlayerSection = "Skills";
      private string Status = "Open or drop a save folder or ZIP to begin.";
@@ -4425,6 +4561,7 @@ index 34161ee..a7e0294 100644
      private int Language;
      private bool Busy;
      private bool MapOpened;
+     private bool PhotosOpened;
      private bool? BrowserDirty;
 +    private bool HostAvailable;
 +    private string HostName = "Game";
@@ -4438,19 +4575,19 @@ index 34161ee..a7e0294 100644
 +    private Item[] CurrentInventory => Bags.Length != 0 ? Bags[BagIndex] : SAV!.Common.Inventory;
      private RenderState? LastRender;
      private readonly record struct RenderState(SaveFolder? Save, string Name, string SaveName, string Tab, string PlayerSection,
--        string Status, string Error, int Language, bool Busy, bool MapOpened, bool Dirty);
-+        string Status, string Error, int Language, bool Busy, bool MapOpened, bool Dirty, bool Host, int Bag);
+-        string Status, string Error, int Language, bool Busy, bool MapOpened, bool PhotosOpened, bool Dirty);
++        string Status, string Error, int Language, bool Busy, bool MapOpened, bool PhotosOpened, bool Dirty, bool Host, int Bag);
      private bool HasChanges => SAV != null && (PlayerName != SAV.Common.PlayerName ||
          SAV.Common.LifeCoinsEditable && LifeCoins != SAV.Common.LifeCoins ||
          Editor_Items?.HasChanges == true || Editor_Villagers?.HasChanges == true || Editor_Map?.HasChanges == true ||
          Editor_Skills?.HasChanges == true || Editor_Reactions?.HasChanges == true || Editor_Flags?.HasChanges == true || SAV.IsEdited);
  
--    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, HasChanges);
-+    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, HasChanges, HostAvailable, BagIndex);
+-    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, PhotosOpened, HasChanges);
++    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, PhotosOpened, HasChanges, HostAvailable, BagIndex);
      protected override bool ShouldRender() => LastRender != GetRenderState();
  
      protected override async Task OnAfterRenderAsync(bool firstRender)
-@@ -53,6 +63,13 @@ public partial class Main : IAsyncDisposable
+@@ -54,6 +64,13 @@ public partial class Main : IAsyncDisposable
          {
              DropReference = DotNetObjectReference.Create(this);
              await JS.InvokeVoidAsync("pokohexDrop.initialize", EditorWindow, DropReference, SaveArchive.MaximumFiles);
@@ -4464,7 +4601,7 @@ index 34161ee..a7e0294 100644
          }
          var state = GetRenderState();
          LastRender = state;
-@@ -114,8 +131,11 @@ public partial class Main : IAsyncDisposable
+@@ -115,8 +132,11 @@ public partial class Main : IAsyncDisposable
          });
      }
  
@@ -4477,7 +4614,7 @@ index 34161ee..a7e0294 100644
          SAV = save;
          SaveName = name;
          PlayerName = save.Common.PlayerName;
-@@ -138,36 +158,88 @@ public partial class Main : IAsyncDisposable
+@@ -140,37 +160,89 @@ public partial class Main : IAsyncDisposable
              return;
          await RunBusy("Verifying and exporting save…", async () =>
          {
@@ -4508,6 +4645,7 @@ index 34161ee..a7e0294 100644
 -            SelectedTab = tab;
 -            PlayerSection = section;
 -            MapOpened = tab == "Map";
+-            PhotosOpened = tab == "Photo Ops";
 +            ReloadKeepingView(files);
              Status = "Exported and verified: PokoHex-edited.zip.";
          });
@@ -4574,6 +4712,7 @@ index 34161ee..a7e0294 100644
 +        SelectedTab = tab;
 +        PlayerSection = section;
 +        MapOpened = tab == "Map";
++        PhotosOpened = tab == "Photo Ops";
 +    }
 +
 +    private void SelectBag(int index)
@@ -4590,7 +4729,7 @@ index 34161ee..a7e0294 100644
      {
          try
 diff --git a/PokoHex.Web/PokoHex.Web.csproj b/PokoHex.Web/PokoHex.Web.csproj
-index 73ddde7..86fde4a 100644
+index b6aacd5..497c8b6 100644
 --- a/PokoHex.Web/PokoHex.Web.csproj
 +++ b/PokoHex.Web/PokoHex.Web.csproj
 @@ -9,7 +9,12 @@
@@ -4692,19 +4831,32 @@ index 0000000..eec2e30
 +    }
 +}
 diff --git a/PokoHex.Web/Util/SpriteUtil.cs b/PokoHex.Web/Util/SpriteUtil.cs
-index 8289cc4..4705478 100644
+index 5d9f0ab..5e8a4f6 100644
 --- a/PokoHex.Web/Util/SpriteUtil.cs
 +++ b/PokoHex.Web/Util/SpriteUtil.cs
-@@ -4,22 +4,26 @@ namespace PokoHex.Web;
+@@ -4,32 +4,37 @@ namespace PokoHex.Web;
  
  public static class SpriteUtil
  {
--    public static string? GetPaint(int color) => color is > 0 and <= ItemPaintInfo.ColorCount ? $"images/paint/paint_{color:D2}.png" : null;
--    public static string? GetSkill(int index) => Skill.IsPublic(index) ? $"images/skills/skill_{index:D4}.png" : null;
--    public static string? GetReaction(int index) => Reaction.IsPublic(index) ? $"images/reactions/reaction_{index:D4}.png" : null;
 +    /// <summary>Where the pictures are: images/ next to the page, or the images folder of the game data PokoHex loaded.</summary>
 +    public static string ImageRoot { get; set; } = "images/";
 +
+     public static string? GetCatalogue(CatalogueType type, int index) => type switch
+     {
+         CatalogueType.Pokedex => GetVillager(CatalogueInfo.GetResident(index)),
+-        CatalogueType.Habitats => "images/catalogue/catalogue_habitat.png",
++        CatalogueType.Habitats => $"{ImageRoot}catalogue/catalogue_habitat.png",
+         CatalogueType.Crafting or CatalogueType.Cooking => GetItem(CatalogueInfo.GetItem(type, index)),
+         _ => null,
+     };
+ 
++    public static string GetPhoto(string name) => $"{ImageRoot}photo/{name}.png";
+     public static string? GetPhotoStyle(int index, bool filters = false, bool preview = false) => PhotoStyleInfo.IsPublic(index, filters)
+-        ? $"images/photo/photo_{(filters ? "filter" : preview && index != 0 ? "frame_full" : "frame")}_{index:D2}.png" : null;
+-    public static string? GetPaint(int color) => color is > 0 and <= ItemPaintInfo.ColorCount ? $"images/paint/paint_{color:D2}.png" : null;
+-    public static string? GetSkill(int index) => Skill.IsPublic(index) ? $"images/skills/skill_{index:D4}.png" : null;
+-    public static string? GetReaction(int index) => Reaction.IsPublic(index) ? $"images/reactions/reaction_{index:D4}.png" : null;
++        ? $"{ImageRoot}photo/photo_{(filters ? "filter" : preview && index != 0 ? "frame_full" : "frame")}_{index:D2}.png" : null;
 +    public static string? GetPattern(int pattern) => pattern is > 0 and <= ItemPaintInfo.PatternCount ? $"{ImageRoot}patterns/pattern_{pattern}.png" : null;
 +    public static string? GetPaint(int color) => color is > 0 and <= ItemPaintInfo.ColorCount ? $"{ImageRoot}paint/paint_{color:D2}.png" : null;
 +    public static string? GetSkill(int index) => Skill.IsPublic(index) ? $"{ImageRoot}skills/skill_{index:D4}.png" : null;
@@ -4728,7 +4880,7 @@ index 8289cc4..4705478 100644
  
      public static string GetItemName(ushort id)
 diff --git a/PokoHex.Web/wwwroot/editor.js b/PokoHex.Web/wwwroot/editor.js
-index b2ef688..d82530d 100644
+index 2c78ffb..66ea30c 100644
 --- a/PokoHex.Web/wwwroot/editor.js
 +++ b/PokoHex.Web/wwwroot/editor.js
 @@ -25,6 +25,37 @@ window.pokohex = {

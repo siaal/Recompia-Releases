@@ -102,22 +102,25 @@ export function deriveTokens(colors = {}) {
 }
 
 const URL_SHAPE = /^(?:theme-data:\/\/localhost\/|http:\/\/theme-data\.localhost\/)[A-Za-z0-9._~%/+-]+(?:\?v=\d{1,20})?$/;
+// a SteamGridDB hero in the launcher's cache (griddb.rs): the file name is the CDN's own
+const GRIDDB_SHAPE = /^(?:griddb-data:\/\/localhost\/|http:\/\/griddb-data\.localhost\/)[0-9a-f]{32}\.(?:png|jpg|webp)$/;
 const DATA_SHAPE = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 const POSITION = /^\d{1,3}(?:\.\d{1,3})?% ?(?:\d{1,3}(?:\.\d{1,3})?%)?$/;
 
 /** The picture address, when it is one the protocol serves (themes.js builds it) or a generated data picture; else null. */
-export const safeUrl = (u) => (typeof u === 'string' && (URL_SHAPE.test(u) || DATA_SHAPE.test(u)) ? u : null);
+export const safeUrl = (u) => (typeof u === 'string' && (URL_SHAPE.test(u) || GRIDDB_SHAPE.test(u) || DATA_SHAPE.test(u)) ? u : null);
 
 /** The style rule of a theme. `art`: { sharp, soft } picture addresses (null: the launcher's own stays). `colors`: the theme's. Returns
- *  the rule text for `:root[data-theme="user"]`. */
-export function themeCss({ colors = {}, art = {}, position = null } = {}) {
+ *  the rule text for `:root[data-theme="<look>"]`: `user` for a pack's theme, a fixed look's id (games.js LOOKS) for its art. */
+export function themeCss({ colors = {}, art = {}, position = null } = {}, look = 'user') {
   const lines = [];
   const sharp = safeUrl(art.sharp);
   const soft = safeUrl(art.soft) ?? sharp;
   if (sharp) lines.push(`--art-url: url("${sharp}");`, `--art-soft-url: url("${soft}");`);
   if (sharp && position && POSITION.test(position)) lines.push(`--art-position: ${position};`);
   for (const [k, v] of Object.entries(deriveTokens(colors))) lines.push(`--${k}: ${v};`);
-  return `:root[data-theme="user"] {\n  ${lines.join('\n  ')}\n}`;
+  const scope = /^[a-z]{1,20}$/.test(look) ? look : 'user';
+  return `:root[data-theme="${scope}"] {\n  ${lines.join('\n  ')}\n}`;
 }
 
 /** What themes.js does at start with the saved theme `key`: 'keep' (it is painted from the copy this PC kept, and the pack is unchanged),
@@ -154,4 +157,33 @@ export function brandOf(theme, url, targets) {
   put('logo', theme.logo, targets.logo);
   put('mark', theme.mark, targets.mark);
   return out;
+}
+
+/** The accent a picture gives when its theme names none: the average colour of its pixels, the near-black ones left out (a dark border
+ *  or night sky would pull every picture to grey), lifted to a lightness a button reads at on the launcher's dark glass. `pixels`: RGBA
+ *  bytes (a canvas's getImageData). A `#rrggbb`, or null when nothing but near-black is left. */
+export function pictureAccent(pixels) {
+  let [r, g, b, n] = [0, 0, 0, 0];
+  for (let i = 0; i + 3 < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128 || Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) < 40) continue;
+    r += pixels[i]; g += pixels[i + 1]; b += pixels[i + 2]; n++;
+  }
+  if (!n) return null;
+  const [h, s, l] = toHsl(r / n, g / n, b / n);
+  return toCss({ ...fromHsl(h, Math.max(s, 0.45), clamp(l, 0.62, 0.74)), a: 1 });
+}
+
+function toHsl(r, g, b) {
+  const [R, G, B] = [r / 255, g / 255, b / 255];
+  const max = Math.max(R, G, B), min = Math.min(R, G, B), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = max === R ? ((G - B) / d) % 6 : max === G ? (B - R) / d + 2 : (R - G) / d + 4;
+  return [(h * 60 + 360) % 360, s, l];
+}
+
+function fromHsl(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
 }

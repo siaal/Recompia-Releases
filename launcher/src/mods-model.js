@@ -3,13 +3,71 @@
 // the list and the catalog come from Rust (mods.rs ModView, mods_catalog.rs CardView).
 import { t } from './i18n.js';
 
+/** Link Play scope: 'all', 'host', or 'client' (falling back to legacy `gameplay` boolean). */
+export const modScope = (m) => (m?.scope === 'all' || m?.scope === 'host' || m?.scope === 'client' ? m.scope : m?.gameplay ? 'all' : 'client');
+
+/** Scope badge for an installed row or Browse card: { text, kind }. */
+export function scopeBadge(m) {
+  const sc = modScope(m);
+  if (sc === 'all') return { text: t('Changes gameplay'), kind: 'warn' };
+  if (sc === 'host') return { text: t('Host only'), kind: '' };
+  const tags = Array.isArray(m?.tags) ? m.tags : [];
+  const looksOnly = !tags.length || tags.every((x) => x === 'visual' || x === 'texture' || x === 'model');
+  return { text: looksOnly ? t('Looks only') : t('Client only'), kind: '' };
+}
+
+const TAG_LABELS = {
+  gameplay: () => t('Gameplay'),
+  camera: () => t('Camera'),
+  visual: () => t('Visual'),
+  texture: () => t('Textures'),
+  model: () => t('Models'),
+  audio: () => t('Audio'),
+  ui: () => t('UI'),
+  hud: () => t('HUD'),
+  time: () => t('Time'),
+  weather: () => t('Weather'),
+  inventory: () => t('Inventory'),
+  economy: () => t('Economy'),
+  map: () => t('Maps'),
+  dialogue: () => t('Dialogue'),
+  data: () => t('Data'),
+  save: () => t('Saves'),
+  progress: () => t('Progress'),
+  net: () => t('Online'),
+  integration: () => t('Integrations'),
+};
+
+/** Display label for a category tag (known tags are translated; unknown future tags fall back to their id). */
+export const tagLabel = (tag) => (TAG_LABELS[tag] ? TAG_LABELS[tag]() : String(tag || ''));
+
+/** Unique tags present in non-soon cards, ordered by `knownTags` first then alphabetically. */
+export function availableTags(cards, knownTags = []) {
+  const present = new Set();
+  for (const c of cards || []) {
+    if (c.soon || !Array.isArray(c.tags)) continue;
+    for (const tag of c.tags) if (tag) present.add(tag);
+  }
+  const ordered = [];
+  for (const tag of knownTags || []) {
+    if (present.has(tag) && !ordered.includes(tag)) ordered.push(tag);
+  }
+  for (const tag of [...present].sort()) {
+    if (!ordered.includes(tag)) ordered.push(tag);
+  }
+  return ordered;
+}
+
+/** Browse cards matching `tag` (or all cards when `tag` is empty). */
+export const filterCardsByTag = (cards, tag) => (!tag ? cards || [] : (cards || []).filter((c) => !c.soon && Array.isArray(c.tags) && c.tags.includes(tag)));
+
 /** The small labels on an installed mod's row: [{ text, kind: '' | 'ok' | 'warn' | 'danger' }]. */
 export function badges(mod) {
   const out = [];
   if (mod.state === 'error') out.push({ text: t('Problem'), kind: 'danger' });
   if (mod.locked) out.push({ text: t('Locked'), kind: 'ok' });
   if (mod.needs_yes) out.push({ text: t('Not allowed yet'), kind: 'warn' });
-  out.push(mod.gameplay ? { text: t('Changes gameplay'), kind: 'warn' } : { text: t('Looks only'), kind: '' });
+  out.push(scopeBadge(mod));
   if (mod.network) out.push({ text: t('Goes online'), kind: '' });
   return out;
 }
@@ -88,7 +146,12 @@ export const sizeText = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFi
 export function detailsView(card) {
   const facts = [];
   if (card.size > 0) facts.push(t('Download size: {size}', { size: sizeText(card.size) }));
-  if (card.gameplay && !card.soon) facts.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
+  if (!card.soon) {
+    const sc = modScope(card);
+    if (sc === 'all') facts.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
+    else if (sc === 'host') facts.push(t('In Link Play, only the host needs this mod; guests follow the host.'));
+    if (Array.isArray(card.tags) && card.tags.length) facts.push(t('Tags: {tags}', { tags: card.tags.map(tagLabel).join(', ') }));
+  }
   const online = hostsLine(card);
   const links = [];
   if (card.page) links.push({ label: t('Mod page'), url: card.page });
@@ -106,7 +169,9 @@ export function detailsView(card) {
 /** The lines of the Mods page's two questions about what a mod does, in the order shown. */
 function whatItDoes(m, codeLine) {
   const lines = [byLine(m), codeLine];
-  if (m.gameplay) lines.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
+  const sc = modScope(m);
+  if (sc === 'all') lines.push(t('It changes gameplay: everyone in a Link Play session needs it too.'));
+  else if (sc === 'host') lines.push(t('In Link Play, only the host needs this mod; guests follow the host.'));
   const online = hostsLine(m);
   if (online) lines.push(online);
   return lines;

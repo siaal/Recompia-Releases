@@ -71,6 +71,7 @@
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_join.h"
 #include "core/pkp_coop_lease.h"
+#include "core/pkp_coop_mut.h"
 #include "core/pkp_coop_refuse.h"
 #include "core/pkp_coop_standing.h"
 #include "core/pkp_coop_vote.h"
@@ -133,6 +134,7 @@ constexpr double kPassedFor = 15.0;   // a passed vote lets its stage's move thr
 constexpr double kAskAgain = 10.0;    // the same stage is not asked about again this soon (a step that tries every frame)
 constexpr double kLoadWait = 20.0;    // a pass waits this long for every voter's trip window and a ready record, then is called off
 constexpr double kDepartWait = 20.0;  // a departure whose stage change did not begin by then was called off
+constexpr double kChangeMax = 180.0;  // a departure whose trip record stays below kRecordReady this long (stage change running) is ended
 constexpr double kPassageWait = 30.0; // the same while a gate's passage is walked (4 to 16 s of walking, then its exit files the move)
 constexpr double kMoveHoldMax = 60.0; // a held StageMove is made anyway after this (the game decides: its own drop path)
 constexpr double kScriptWarn = 60.0;  // a script held this long for a vote is logged again
@@ -247,6 +249,7 @@ struct State {
     uint8_t walk_stage = 0;     // the stage whose gate the host entered after a vote (or alone): its exit is the group's move
     bool departing = false;     // the group's followers were released for a move whose stage change has not finished
     bool changing = false;      // that stage change was seen running
+    double changing_since = 0.0;   // when it was first seen running
     bool pending_byte = false;  // rec+0x1c was set for this departure (by this file or by the script's cb 0x7c)
     uint32_t departing_id = 0;
     uint8_t departing_stage = 0;
@@ -397,7 +400,16 @@ void depart(::Ctx* c, State& s, uint32_t id, uint8_t stage) {
 void watch_departure(::Ctx* c, State& s, uint64_t gm) {
     if (!s.departing) return;
     if (record_phase(gm) < kRecordReady) {
+        const double now = qpc::seconds();
+        if (!s.changing) s.changing_since = now;
         s.changing = true;
+        if (now - s.changing_since < kChangeMax || COOP_MUT_IF("depart_cap")) return;
+        NXLOG_W(kTag, "Co-op travel: the group's move to stage %u: trip record phase %u stuck for %.0f s (now at stage %u); the "
+                      "departure is ended", s.departing_stage, record_phase(gm), now - s.changing_since, current_stage(gm));
+        if (s.pending_byte && is_host()) set_departing(c, gm, false);
+        if (link::is_authority() && s.departing_id) vote::departure_off(c, s.departing_id, vote::Why::NoStart, -1, s.departing_stage);
+        s.departing = false;
+        s.pending_byte = false;
         return;
     }
     const double waited = qpc::seconds() - s.departing_since;

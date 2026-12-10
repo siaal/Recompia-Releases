@@ -116,6 +116,7 @@ protected:
 TabModel& time_tab();     // pkp_options_time.cpp: the game clock, applied when the screen commits
 TabModel& events_tab();   // pkp_options_time.cpp: one button per event; pressing one moves the clock and the Time tab's rows at once
 TabModel& mods_tab();     // pkp_options_mods.cpp: the Modtopia mods, one at a time: switch, state and settings
+TabModel& players_tab();  // pkp_options_players.cpp: current player, next-start player and the Online model
 TabModel& online_tab();   // pkp_options_online.cpp: the launcher's online sharing switch (a [pkp] key the runtime does not read)
 TabModel& items_tab();    // pkp_options_items.cpp: a stack of the bag and its new count, written to the bag when the screen commits
 

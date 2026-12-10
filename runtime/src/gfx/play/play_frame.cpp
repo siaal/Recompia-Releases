@@ -287,7 +287,11 @@ int update_hook(::Ctx*, uint64_t, void*) {
             st.overlay->set_window_height_mm(mm);
             st.window_mm = mm;
         }
-        if (const Act a = gp && gp->menu_frame ? gp->menu_frame(menu_up, geo) : Act::None; a != Act::None) st.engine->pulse(a, now);
+        MenuInput menu_input;
+        if (gp && gp->menu_frame) gp->menu_frame(menu_up, geo, &menu_input);
+        if (menu_input.press != Act::None) st.engine->pulse(menu_input.press, now);
+        if (menu_input.stick_x != 0.f || menu_input.stick_y != 0.f)
+            st.engine->set_aux_sticks(menu_input.stick_x, menu_input.stick_y, 0, 0);
         if (st.overlay && st.pointer_draw) st.overlay->set_pointer(menu_up && ptr.enabled() && ptr.cursor_visible(menu_up), ptr.x(), ptr.y(), true);
         // In play with the Joy-Con 2 mouse on its surface the game draws its own cursor: the OS cursor is hidden (unless the overlay is up).
         const bool game_cursor = playing && !overlay_visible && hid::jc2_mouse_active();

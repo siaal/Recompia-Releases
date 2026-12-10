@@ -37,9 +37,25 @@
 //                                writes both copies (the level-up cue the kind-0x16 apply plays: pkp_coop_levels.cpp). That
 //                                replication keeps running and can reach a member before the record's next look does, so a
 //                                member's live take only raises a level (Field::rises); an area entry's apply writes the record's value
-// Not in the record yet (IMPL-3b-record.md "Left for 3c"): m_storyStageState R+0x4a2bcc (its bit 0 is half of a pair with the
-// stage's building object state, set through vt+0x2b0 by contents action 0x122a 0x12e1d0 and by 0x44a724), and the personal effect
-// bytes of kinds 02, 03, 1e, 1f and 30 (today's union parts recipes, unlocks and tutorials own three of them).
+//  11 stage states   R+0x4a2bcc  8 bytes per stage 0..31 (m_storyStageState), bit 0 of byte stage * 8 and bit 1 of byte 0x10 only:
+//                                contents action 0x122a (0x12e1d0) and event command 0x9f (0x44a724) set bit 0 for the stage's story
+//                                building in state 1 and clear it for state 2, together with the building's own state (vt+0x2b0);
+//                                quest effect 0x22 (0x122a8c, stage 2) sets bit 1 of byte 0x10. Both run on the authority alone (its
+//                                contents scheduler; effect class N), so a member's bit stayed what its own save held, and a member
+//                                that hosts next carried that bit into the group's world (history census row 1, E4). The building
+//                                itself is world state: a member sees the authority's building, so the authority's bit is the one
+//                                that matches it (the PC object's 0x114c1c reads the bit live; IMPL-3b-record.md "Left for 3c" held
+//                                this field back for a byte-only apply on the authority's own world, which this is not)
+//  12 home areas     R+0x6d7775  0x34 bytes per stage 0..31 (m_stageHistoryVer2), bit 2 of byte stage * 0x34 only, stages 1..31
+//                                but Cloud Island (each player's own island): a home registered in that stage. Its only setters
+//                                (the registered point gimmick 0x7df8b0 / 0x7e02e8) run for the current stage and never on a
+//                                visitor, and its registered point is one record per stage of the world (STGDAT R+0xa31698), so the
+//                                group world's homes are the authority's bits. The map / Return Home page reads them (0xabe940) on a
+//                                member too once its role rows "home" answer as the host (#1201; before, a member read the live
+//                                stage check 0xabe980, true for the current stage alone); those rows wait for this field's copy
+//                                (pkp_coop_role.cpp Ready::HomeAreas). Bit 4 of the same byte (visited) is pkp_coop_unlocks.cpp's
+// Not in the record: the personal effect bytes of kinds 02, 03, 1e, 1f and 30 (today's union parts recipes, unlocks and tutorials own
+// three of them).
 // Every one is "authority + sequence, never union" (PLAN.md 3.5): an area load can give any of them an older value back, and most have
 // a writer that clears or lowers them (the area levels' setter 0x5804ec, from the level-up flow 0xefdfd0, and 0x57f1ac only raise
 // them as read). Of the ordered ones, the story lines take a member's further line at its join (its asks, pkp_coop_events.cpp:
@@ -73,6 +89,7 @@
 // The digests' pull (pkp_coop_digest.cpp, pull_field): a member whose digest of a field's domain differs for good lets go of every
 // hold on that field and writes the copy over its save at the next safe moment (a live field at the next tick) with no rise rule
 // (the authority is the truth, an area level above the record's comes down too), with one line of what it wrote.
+#include "core/pkp_coop_epoch.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_schema.h"
 #include "core/pkp_coop_standing.h"
@@ -110,6 +127,34 @@ uint8_t line_bits(size_t j) {   // lines 1..0xfe, each entry's +8..+0xd
 }
 uint8_t save_flag_bits(size_t) { return layout::kSaveFlagStory; }
 uint8_t level_bits(size_t j) { return j == 0 || j == layout::kCloudStage ? 0 : 0xff; }
+uint8_t stage_state_bits(size_t j) {   // each stage's building bit, and quest effect 0x22's bit of stage 2's byte
+    if (j % layout::kStoryStageStride) return 0;
+    return j == layout::kStoryStageEffectByte ? layout::kStoryStageBuilt | layout::kStoryStageEffect22 : layout::kStoryStageBuilt;
+}
+uint8_t home_area_bits(size_t j) {   // each stage's home bit, stages 1..31 but Cloud Island
+    const size_t stage = j / layout::kStageHistoryStride;
+    if (j % layout::kStageHistoryStride || stage == 0 || stage == layout::kCloudStage) return 0;
+    return layout::kStageHistoryHome;
+}
+
+// The group bits that differ between two copies of a field, for its lines: " s<stage>+" / " s<stage>-" for a stage's bit,
+// " effect22+" / " effect22-" for quest effect 0x22's bit of the stage states.
+std::string stage_state_diff(const uint8_t* was, const uint8_t* now) {
+    std::string out;
+    for (size_t j = 0; j < layout::kStoryStageStateBytes; j += layout::kStoryStageStride) {
+        const uint8_t d = static_cast<uint8_t>((was[j] ^ now[j]) & stage_state_bits(j));
+        if (d & layout::kStoryStageBuilt) out += journal::fmt(" s%zu%c", j / layout::kStoryStageStride, (now[j] & layout::kStoryStageBuilt) ? '+' : '-');
+        if (d & layout::kStoryStageEffect22) out += journal::fmt(" effect22%c", (now[j] & layout::kStoryStageEffect22) ? '+' : '-');
+    }
+    return out;
+}
+std::string home_area_diff(const uint8_t* was, const uint8_t* now) {
+    std::string out;
+    for (size_t j = 0; j < layout::kStageHistoryStages * layout::kStageHistoryStride; j += layout::kStageHistoryStride)
+        if ((was[j] ^ now[j]) & home_area_bits(j))
+            out += journal::fmt(" s%zu%c", j / layout::kStageHistoryStride, (now[j] & layout::kStageHistoryHome) ? '+' : '-');
+    return out;
+}
 
 struct Field {
     Domain id;
@@ -124,19 +169,27 @@ struct Field {
     bool rises;                 // a member's live take never lowers a byte (the game's own replication may be ahead of the copy);
                                 // its mask bytes are 0 or 0xff, so a byte is one value
     Applied applied;            // a member: told what its readers' copy held before and after a write (nullptr: no fix-ups)
+    std::string (*diff)(const uint8_t* was, const uint8_t* now);   // the group bits that changed, named, for the field's own lines
+                                                                   // (its change, send, arrival and write; nullptr: none)
 };
 constexpr Field kFields[] = {
-    {Domain::TownFlags, "town flags", layout::kSaveTownFlags, 0, layout::kTownRecordBytes, nullptr, false, false, nullptr},
-    {Domain::TownTargets, "town targets", layout::kSaveTownTargets, 0, layout::kTownRecordBytes, nullptr, false, false, nullptr},
-    {Domain::StageFlags, "stage flags", layout::kSaveStageFlags, 0, layout::kStageFlagsBytes, nullptr, false, false, nullptr},
-    {Domain::MissionUi, "mission UI", layout::kSaveMissionUi, 0, layout::kMissionUiBytes, nullptr, false, false, nullptr},
-    {Domain::TrainerLevel, "trainer level", layout::kSaveTrainerLevel, 0, 1, nullptr, false, false, nullptr},
-    {Domain::StoryFlags, "story flags", layout::kSaveStoryFlags, 0, layout::kStoryFlagBytes, &story_flag_bits, true, false, nullptr},
-    {Domain::Abilities, "abilities", layout::kSaveAbilities, 0, layout::kAbilityBytes, &ability_bits, true, false, &abilities::on_applied},
-    {Domain::StoryLines, "story lines", layout::kSaveStoryLines, 0, layout::kStoryLinesBytes, &line_bits, false, false, nullptr},
-    {Domain::SaveFlag, "save flag", layout::kSaveFlags, 0, 1, &save_flag_bits, false, false, nullptr},
+    {Domain::TownFlags, "town flags", layout::kSaveTownFlags, 0, layout::kTownRecordBytes, nullptr, false, false, nullptr, nullptr},
+    {Domain::TownTargets, "town targets", layout::kSaveTownTargets, 0, layout::kTownRecordBytes, nullptr, false, false, nullptr, nullptr},
+    {Domain::StageFlags, "stage flags", layout::kSaveStageFlags, 0, layout::kStageFlagsBytes, nullptr, false, false, nullptr, nullptr},
+    {Domain::MissionUi, "mission UI", layout::kSaveMissionUi, 0, layout::kMissionUiBytes, nullptr, false, false, nullptr, nullptr},
+    {Domain::TrainerLevel, "trainer level", layout::kSaveTrainerLevel, 0, 1, nullptr, false, false, nullptr, nullptr},
+    {Domain::StoryFlags, "story flags", layout::kSaveStoryFlags, 0, layout::kStoryFlagBytes, &story_flag_bits, true, false, nullptr,
+     nullptr},
+    {Domain::Abilities, "abilities", layout::kSaveAbilities, 0, layout::kAbilityBytes, &ability_bits, true, false, &abilities::on_applied,
+     nullptr},
+    {Domain::StoryLines, "story lines", layout::kSaveStoryLines, 0, layout::kStoryLinesBytes, &line_bits, false, false, nullptr, nullptr},
+    {Domain::SaveFlag, "save flag", layout::kSaveFlags, 0, 1, &save_flag_bits, false, false, nullptr, nullptr},
     {Domain::AreaLevels, "area levels", layout::kSaveAreaLevel, layout::kSaveAreaLevelMirror, layout::kAreaStages, &level_bits, true,
-     true, &levels::on_applied},
+     true, &levels::on_applied, nullptr},
+    {Domain::StoryStage, "stage states", layout::kSaveStoryStageState, 0, layout::kStoryStageStateBytes, &stage_state_bits, false,
+     false, nullptr, &stage_state_diff},
+    {Domain::HomeAreas, "home areas", layout::kSaveStageHistory, 0, layout::kStageHistoryStages * layout::kStageHistoryStride,
+     &home_area_bits, false, false, nullptr, &home_area_diff},
 };
 constexpr size_t kCount = std::size(kFields);
 static_assert(kCount == kDomainCount, "a row per domain");
@@ -148,10 +201,14 @@ constexpr bool ids_in_order() {
 static_assert(ids_in_order(), "domain d is row d - 1");
 // The fields the generated table maps (pkp_coop_schema.h) have their place, size and visitor copy checked against it at build time
 // (census A-244 / A-255: no second hand copy of a save offset that can drift). The mission UI, the story lines and the save flag are
-// not rows of the table; the per-byte masks of the group's bits (the *_bits functions) are this part's own, the table has none for them.
+// not rows of the table, nor are the stage states (m_storyStageState is not in the field audit) and the home areas (the table maps
+// m_stageHistoryVer2 by its visited bit, a run of the unlock lists' domain, not a block); the per-byte masks of the group's bits (the
+// *_bits functions) are this part's own, the table has none for them.
 constexpr bool schema_ok() {
     for (const Field& f : kFields) {
-        if (f.id == Domain::MissionUi || f.id == Domain::StoryLines || f.id == Domain::SaveFlag) continue;
+        if (f.id == Domain::MissionUi || f.id == Domain::StoryLines || f.id == Domain::SaveFlag || f.id == Domain::StoryStage ||
+            f.id == Domain::HomeAreas)
+            continue;
         if (!schema::has_block(f.own, f.size, f.mirror)) return false;
     }
     return true;
@@ -203,11 +260,14 @@ struct State {
     const char* pull_why[kCount] = {};
     double logged_at[kCount] = {};
     unsigned unlogged[kCount] = {};
+    double diff_logged_at[kCount] = {};   // a field with a diff: its "written here" line, at most every kLogGap
+    unsigned diff_unlogged[kCount] = {};
     State() {
         for (size_t i = 0; i < kCount; ++i) {
             rec[i] = blank_copy(i);
             holds[i] = blank_hold(i);
             logged_at[i] = -1e9;
+            diff_logged_at[i] = -1e9;
         }
     }
 };
@@ -255,6 +315,8 @@ size_t apply_field(uint64_t root, size_t i, double now, bool tell, bool live) {
     const bool rise = live && f.rises;
     std::vector<uint8_t> before;
     if (tell && f.applied) before.assign(reinterpret_cast<const uint8_t*>(seen), reinterpret_cast<const uint8_t*>(seen) + f.size);
+    std::vector<uint8_t> was;   // a field with a diff: as this save held it, for its line
+    if (f.diff) was.assign(reinterpret_cast<const uint8_t*>(root + f.own), reinterpret_cast<const uint8_t*>(root + f.own) + f.size);
     size_t written = 0, seen_changed = 0;
     for (size_t j = 0; j < f.size; ++j) {
         const uint8_t m = mask_of(f, j);
@@ -283,6 +345,22 @@ size_t apply_field(uint64_t root, size_t i, double now, bool tell, bool live) {
         }
     }
     if (seen_changed && !before.empty()) f.applied(before.data(), reinterpret_cast<const uint8_t*>(seen), f.size, live);
+    if (written && !was.empty()) {
+        State& s = st();
+        ++s.diff_unlogged[i];
+        if (now - s.diff_logged_at[i] >= kLogGap) {
+            const std::string diff = f.diff(was.data(), reinterpret_cast<const uint8_t*>(root + f.own));
+            NXLOG_I(kTag, "Co-op group: %s here (%s) differed from the group's record (sequence %llu, %s) and were set to it:%s "
+                    "(%u writes since the last line)", f.name, s.authority ? "authority" : "member", static_cast<unsigned long long>(r.seq),
+                    live ? "live take" : "load or pull", diff.c_str(), s.diff_unlogged[i]);
+            journal::Rec(journal::Area::Sync, "group bits written")
+                .in("field=%s role=%s sequence=%llu %s", f.name, s.authority ? "host" : "member", static_cast<unsigned long long>(r.seq),
+                    live ? "live" : "load/pull")
+                .out("%zu bytes written:%s", written, diff.c_str());
+            s.diff_logged_at[i] = now;
+            s.diff_unlogged[i] = 0;
+        }
+    }
     return written;
 }
 
@@ -401,6 +479,7 @@ void look(uint64_t root) {
                 for (unsigned b = 0; b < 8; ++b)
                     if (((now[j] ^ c.bytes[j]) >> b & 1) && (ability_bits(j) >> b & 1))
                         ids += journal::fmt(" %c%zu", (now[j] >> b & 1) ? '+' : '-', j * 8 + b);
+        const std::string bits = f.diff && c.have ? f.diff(c.bytes.data(), now.data()) : std::string();
         c.bytes = now;
         c.have = true;
         c.seq = ++s.seq;
@@ -410,6 +489,11 @@ void look(uint64_t root) {
             rec.note("ability ids:%s", ids.c_str());
             NXLOG_I(kTag, "Co-op group: the abilities changed here (the group's record, sequence %llu):%s",
                     static_cast<unsigned long long>(c.seq), ids.c_str());
+        }
+        if (!bits.empty()) {
+            rec.note("%s:%s", f.name, bits.c_str());
+            NXLOG_I(kTag, "Co-op group: the %s changed here (the group's record, sequence %llu; stage %u now):%s", f.name,
+                    static_cast<unsigned long long>(c.seq), static_cast<unsigned>(session::area_stage()), bits.c_str());
         }
     }
 }
@@ -427,8 +511,13 @@ void send(double now) {
         n += which[i];
     }
     if (!n) return;
+    for (size_t i = 0; i < kCount; ++i)
+        if (kFields[i].diff && which[i] && s.rec[i].seq > s.sent[i])
+            NXLOG_I(kTag, "Co-op group: the %s (sequence %llu) go to %zu members", kFields[i].name, static_cast<unsigned long long>(s.rec[i].seq),
+                    link::member_count());
     wire::Writer w(link::self());
     put_image(w, which);
+    w.u32(epoch::world());
     link::to_members(wire::Type::GroupState, w.take());
     for (size_t i = 0; i < kCount; ++i)
         if (which[i]) s.sent[i] = s.rec[i].seq;
@@ -549,10 +638,20 @@ void on_state_message(::Ctx*, int, uint8_t, wire::Reader& r) {
         journal::Rec(journal::Area::Sync, "group state").refused("this build cannot read it; not taken");
         return;
     }
+    const uint32_t world = r.u32();
+    if (r.ok()) epoch::learn(world, "GroupState");
+    else NXLOG_W(kTag, "Co-op epoch: a GroupState without the world epoch (short body): not learned");
     size_t taken = 0, fields = 0;
     for (size_t i = 0; i < kCount; ++i) {
         fields += got[i].have;
         if (!got[i].have || (s.rec[i].have && got[i].seq <= s.rec[i].seq)) continue;
+        if (kFields[i].diff) {
+            // A first copy is told against the blank copy (every bit 0): the bits it has set.
+            const std::string diff = kFields[i].diff(s.rec[i].bytes.data(), got[i].bytes.data());
+            NXLOG_I(kTag, "Co-op group: the authority's %s arrived (sequence %llu, was %llu%s):%s", kFields[i].name,
+                    static_cast<unsigned long long>(got[i].seq), static_cast<unsigned long long>(s.rec[i].seq),
+                    s.rec[i].have ? "" : ", the first copy: the bits set", diff.empty() ? " no bit changed" : diff.c_str());
+        }
         s.rec[i] = std::move(got[i]);
         ++taken;
     }

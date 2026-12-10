@@ -35,6 +35,7 @@
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
 
@@ -423,6 +424,11 @@ void Stream::pace() {
     nxrt::audren::TimerResolutionScope::Acquire();
     const uint64_t margin = dir_ == Dir::Out ? static_cast<uint64_t>(rate_) * out_latency_ms() / 1000u : 0;
     constexpr auto kStall = std::chrono::milliseconds(200);   // a device position that has not moved this long is not trusted
+    // PipeWire moves the device position in whole quanta (1024 frames, 21.3 ms): one pass would release every queued buffer at once,
+    // the guest drains them faster than its mixer thread refills, and zero-fills the last one (a ~47 Hz tremolo, issue 1249). On a
+    // Linux host an out stream releases one buffer per min(3 ms, half a buffer), still at least twice real time.
+    const bool stagger = dir_ == Dir::Out && rate_ != 0 && nxrt::host_is_linux();
+    Clock::time_point last_release{};
 
     std::unique_lock<std::mutex> lk(mu_);
     double clock_pos = 0.0;          // host-clock play position on the stream timeline (frames)
@@ -435,6 +441,7 @@ void Stream::pace() {
     while (started_) {
         if (queue_.empty()) {
             idle = true;
+            last_release = {};
             cv_.wait(lk, [this] { return !started_ || !queue_.empty(); });
             continue;
         }
@@ -480,6 +487,10 @@ void Stream::pace() {
 
         // Release the played buffers at the front.
         while (!queue_.empty() && queue_.front().submitted) {
+            if (stagger && last_release != Clock::time_point{}) {
+                const uint64_t half_us = static_cast<uint64_t>(queue_.front().frames) * 500000u / rate_;
+                if (Clock::now() - last_release < std::chrono::microseconds(std::min<uint64_t>(3000u, half_us))) break;
+            }
             const Entry& head = queue_.front();
             bool done = false;
             if (head.mark.device) {
@@ -511,6 +522,7 @@ void Stream::pace() {
             g_buffers_queued.sub(1);
             g_buffers_released.add(1);
             sync_event_locked();
+            last_release = Clock::now();
         }
         if (!started_ || epoch_ != epoch) continue;
 

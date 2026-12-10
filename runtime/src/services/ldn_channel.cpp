@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // nxrt/coop_channel.h: the co-op channel's entry points. Holds the process's one channel (net/coop_channel.h) on the ports of the ldn
 // backend [net] protocol picks, the handlers the game layer registered, and drain(). ldn_reset() closes it before the backends reset.
-// Test-tools builds pass every message sent and drained to the recorder, and deliver the injected ones in drain() (nxrt/tt_coop.h).
+// Every message sent and drained goes to the flight recorder (nxrt/coop_flight.h). Test-tools builds also pass them to the test
+// recorder, and deliver the injected ones in drain() (nxrt/tt_coop.h).
 #include <map>
 #include <memory>
 #include <mutex>
@@ -10,6 +11,7 @@
 
 #include "ldn_backend.h"
 #include "nxrt/coop_channel.h"
+#include "nxrt/coop_flight.h"
 #include "nxrt/log.h"
 #include "../net/coop_channel.h"
 #if NXRT_TESTTOOLS
@@ -102,6 +104,7 @@ bool send(int node, uint32_t type, std::vector<uint8_t>&& data) {
     if (!c) return false;
     auto payload = std::make_shared<const std::vector<uint8_t>>(std::move(data));
     if (!c->send(node, type, payload)) return false;
+    coop_flight::net_out(node, type, payload->data(), payload->size());
 #if NXRT_TESTTOOLS
     tt::coop::on_sent(node, type, payload->data(), payload->size());
 #endif
@@ -114,6 +117,7 @@ int send_all(uint32_t type, const void* data, size_t size) {
     if (!c) return 0;
     const auto* b = static_cast<const uint8_t*>(data);
     const int n = c->send_all(type, std::make_shared<const std::vector<uint8_t>>(b, b + size));
+    if (n > 0) coop_flight::net_out(coop_flight::kBroadcast, type, data, size);
 #if NXRT_TESTTOOLS
     if (n > 0) tt::coop::on_sent(kNoNode, type, data, size);
 #endif
@@ -132,6 +136,7 @@ size_t drain(size_t max) {
     Slot& s = slot();
     for (const auto& it : items) {
         if (it.kind == vnet::CoopChannel::Item::kMessage) {
+            coop_flight::net_in(it.node, it.type, it.data->data(), it.data->size());
 #if NXRT_TESTTOOLS
             tt::coop::on_received(it.node, it.node == c->self(), it.type, it.data->data(), it.data->size());
 #endif

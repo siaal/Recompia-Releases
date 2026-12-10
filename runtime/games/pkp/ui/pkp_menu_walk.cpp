@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Game layer, native touch: the cursor walk (pkp_menu_walk.h). Used only on screens the touch map calls Unmapped (no direct selection).
+// Game layer: the cursor walk (pkp_menu_walk.h). Touch uses it on unmapped screens; the menu pointer uses it to highlight hovered entries.
 //
 // The list: the touched entry pane and every other entry ([item]) of the current picture with its layout id and name stem (the name
 // without its trailing number: the parts of one list), in reading order (rows top to bottom, then left to right). The game's selection
@@ -52,6 +52,7 @@ constexpr auto kMaxWalkMs = std::chrono::milliseconds(8000);   // a walk that ha
 constexpr auto kRedrawMs = std::chrono::milliseconds(60);      // a picture counts as after a step when kept this long after it
 constexpr float kNearPx = 60.f, kMarginPx = 40.f;              // highlighted(), rule 2: a cursor beside one entry
 constexpr int kMaxSteps = 30, kMaxStuck = 3, kRest = 3, kMaxSelectors = touch_map::Snapshot::kSelectors;
+constexpr int kPointerStableReads = 5;                         // a bobbing cursor must settle before a mouse walk moves it
 
 // An entry: its pane, and the layout instance it is drawn in. A part per entry (the DLC items dialog's choice parts) shows another
 // pane of its own for each state (its choice or button pane numbered by state: the selected and the other entry swap names
@@ -65,6 +66,7 @@ struct Entry {
 
 struct State {
     bool on = false;
+    bool pointer_source = false;
     Act then = Act::None;
     uint64_t screen = 0;            // the top screen the walk started on
     std::vector<Entry> list;        // reading order
@@ -78,6 +80,8 @@ struct State {
     bool probed = false;            // selector mode: the one step away that tells agreeing selectors apart was taken
     Pane ref;                       // the touched pane (its list's name stem)
     int at = -1;                    // the highlighted (pointer mode: selected) entry before the last step
+    uint64_t target_pane = 0;
+    int observed = -1, stable_reads = 0;
     Act last = Act::None;           // the last step
     int steps = 0, stuck = 0, rest = 0;
     Clock::time_point next{}, seen{};   // no step before next; the selection was last read then
@@ -112,6 +116,25 @@ void reading_order(std::vector<Entry>& v) {
     for (size_t i = 0; i < v.size(); ++i) keyed.push_back({row[i], v[i]});
     std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second.cx() < b.second.cx(); });
     for (size_t i = 0; i < v.size(); ++i) v[i] = keyed[i].second;
+}
+
+const Pane* collect_list(uint64_t pane, const std::vector<Pane>& panes, const std::vector<Layout>& layouts) {
+    const auto hit = std::find_if(panes.begin(), panes.end(), [pane](const Pane& p) { return p.ptr == pane; });
+    if (!pane || hit == panes.end() || !hit->item) return nullptr;
+    g.list.clear();
+    for (const Pane& p : panes)
+        if (p.item && menu_picture::same_list(p, *hit)) g.list.push_back(entry_of(p, layouts));
+    reading_order(g.list);
+    g.ref = *hit;
+    g.target = static_cast<int>(std::find_if(g.list.begin(), g.list.end(), [pane](const Entry& e) { return e.ptr == pane; }) - g.list.begin());
+    if (g.target < 0 || static_cast<size_t>(g.target) >= g.list.size()) return nullptr;
+    return &*hit;
+}
+
+bool entries_by_instance() {
+    return std::all_of(g.list.begin(), g.list.end(), [](const Entry& e) {
+        return e.inst && std::count_if(g.list.begin(), g.list.end(), [&e](const Entry& o) { return o.inst == e.inst; }) == 1;
+    });
 }
 
 // The d-pad step from entry f toward entry t; None when they overlap (no direction).
@@ -245,16 +268,27 @@ Act step_selector(Clock::time_point now) {
 }
 
 // Pointer mode: the menu pointer's selected pane now.
-Act step_pointer(Clock::time_point now) {
+Act step_pointer_selection(Clock::time_point now, bool require_stable) {
     const std::vector<Layout>* layouts = nullptr;
     const Pane* sel = menu_picture::pointer_selected(&layouts);
     if (!sel) {
         g.rest = 0;
+        g.observed = -1;
+        g.stable_reads = 0;
         return now - g.seen > kNoCursorMs ? give_up("no cursor") : Act::None;
     }
     g.seen = now;
     const int fi = entry_index(*sel, *layouts);
     if (fi < 0) return give_up("the selection is not in the touched list");
+    if (require_stable) {
+        if (fi == g.observed) {
+            ++g.stable_reads;
+        } else {
+            g.observed = fi;
+            g.stable_reads = 1;
+        }
+        if (now < g.next || g.stable_reads < kPointerStableReads) return Act::None;
+    }
     const Entry f = entry_of(*sel, *layouts);
     const Entry& t = g.list[static_cast<size_t>(g.target)];
     if (fi == g.target) return ++g.rest >= kRest ? finish() : Act::None;
@@ -264,6 +298,8 @@ Act step_pointer(Clock::time_point now) {
     if (g.steps >= kMaxSteps) return give_up("too many steps");
     const Act a = toward(f, t);
     if (a == Act::None) return give_up("the entry overlaps the selected one");
+    if (require_stable)
+        NXLOG_I(kTag, "menu walk: mouse step %s from entry %d toward %d of %zu", play::act_info(a).name, fi, g.target, g.list.size());
     g.at = fi;
     return take_step(a, now);
 }
@@ -274,22 +310,15 @@ void install() { g = State{}; }
 
 bool start(uint64_t pane, Act then) {
     g.on = false;
+    g.pointer_source = false;
     const auto& panes = menu_picture::picture().panes;
-    const auto hit = std::find_if(panes.begin(), panes.end(), [pane](const Pane& p) { return p.ptr == pane; });
-    if (!pane || hit == panes.end()) {
+    const auto& layouts = menu_picture::picture().layouts;
+    const Pane* hit = collect_list(pane, panes, layouts);
+    if (!hit) {
         NXLOG_I(kTag, "menu walk: no entry under the finger, nothing pressed");
         return false;
     }
-    const auto& layouts = menu_picture::picture().layouts;
-    g.list.clear();
-    for (const Pane& p : panes)
-        if (p.item && menu_picture::same_list(p, *hit)) g.list.push_back(entry_of(p, layouts));
-    reading_order(g.list);
-    g.ref = *hit;
-    g.by_inst = std::all_of(g.list.begin(), g.list.end(), [](const Entry& e) {
-        return e.inst && std::count_if(g.list.begin(), g.list.end(), [&e](const Entry& o) { return o.inst == e.inst; }) == 1;
-    });
-    g.target = static_cast<int>(std::find_if(g.list.begin(), g.list.end(), [pane](const Entry& e) { return e.ptr == pane; }) - g.list.begin());
+    g.by_inst = entries_by_instance();
     const touch_map::Snapshot snap = touch_map::snapshot();
     g.screen = snap.top.screen;
     g.n_sels = 0;
@@ -303,6 +332,7 @@ bool start(uint64_t pane, Act then) {
         return false;
     }
     g.on = true;
+    g.target_pane = pane;
     g.then = then;
     g.at = -1;
     g.last = Act::None;
@@ -315,13 +345,83 @@ bool start(uint64_t pane, Act then) {
     return true;
 }
 
+bool start_pointer(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, uint64_t pane, Act then) {
+    stop();
+    g.on = false;
+    g.pointer_source = true;
+    const Pane* hit = collect_list(pane, panes, layouts);
+    if (!hit) {
+        NXLOG_I(kTag, "menu walk: mouse has no current entry, nothing pressed");
+        return false;
+    }
+    g.by_inst = entries_by_instance();
+    if (!menu_picture::pointer_active()) {
+        NXLOG_I(kTag, "menu walk: mouse on '%s' has no active menu selection, nothing pressed", hit->name);
+        return false;
+    }
+    const std::vector<Layout>* selected_layouts = nullptr;
+    const Pane* selected = menu_picture::pointer_selected(&selected_layouts);
+    if (!selected || entry_index(*selected, *selected_layouts) < 0) {
+        NXLOG_I(kTag, "menu walk: mouse on '%s' has no selected entry in its list, nothing pressed", hit->name);
+        return false;
+    }
+    g.target_pane = pane;
+    g.n_sels = 0;
+    g.on = true;
+    g.then = then;
+    g.at = -1;
+    g.last = Act::None;
+    g.steps = g.stuck = g.rest = 0;
+    g.observed = -1;
+    g.stable_reads = 0;
+    g.probed = false;
+    g.next = g.seen = g.started = Clock::now();
+    g.stepped = {};
+    NXLOG_I(kTag, "menu walk: mouse to '%s' entry %d of %zu, then %s", hit->name, g.target, g.list.size(), play::act_info(then).name);
+    return true;
+}
+
 Act step() {
-    if (!g.on) return Act::None;
+    if (!g.on || g.pointer_source) return Act::None;
     const Clock::time_point now = Clock::now();
     if (now < g.next) return Act::None;
     if (touch_map::snapshot().top.screen != g.screen) return give_up("the screen changed");
     if (now - g.started > kMaxWalkMs) return give_up("the walk took too long");
-    return g.n_sels ? step_selector(now) : step_pointer(now);
+    return g.n_sels ? step_selector(now) : step_pointer_selection(now, false);
+}
+
+Act step_pointer(const std::vector<Pane>& panes) {
+    if (!g.on || !g.pointer_source) return Act::None;
+    const Clock::time_point now = Clock::now();
+    if (now - g.started > kMaxWalkMs) return give_up("the walk took too long");
+    if (std::none_of(panes.begin(), panes.end(), [](const Pane& p) { return p.ptr == g.target_pane; }))
+        return give_up("the clicked entry is no longer drawn");
+    return step_pointer_selection(now, true);
+}
+
+Act pointer_frame(const std::vector<Pane>& panes, const std::vector<Layout>& layouts, uint64_t pane, bool hover, bool click) {
+    if (!pane) {
+        stop_pointer();
+        return Act::None;
+    }
+    if (click || hover) {
+        const bool same_target = g.pointer_source && g.target_pane == pane;
+        if (same_target && !g.on) {
+            const std::vector<Layout>* selected_layouts = nullptr;
+            const Pane* selected = menu_picture::pointer_selected(&selected_layouts);
+            if (selected && entry_index(*selected, *selected_layouts) == g.target) {
+                if (!click) return Act::None;
+                g.then = Act::BtnA;
+                return finish();
+            }
+        }
+        if (!same_target || !g.on) {
+            if (!start_pointer(panes, layouts, pane, click ? Act::BtnA : Act::None)) return Act::None;
+        } else if (click) {
+            g.then = Act::BtnA;
+        }
+    }
+    return step_pointer(panes);
 }
 
 #if NXRT_TESTTOOLS
@@ -331,6 +431,15 @@ void set_dry_run(bool on) { g.dry = on; }
 void stop() {
     if (g.on) NXLOG_D(kTag, "menu walk: stopped after %d steps, nothing pressed", g.steps);
     g.on = false;
+}
+
+void stop_pointer() {
+    if (g.pointer_source) {
+        if (g.on) NXLOG_D(kTag, "menu walk: mouse walk stopped after %d steps, nothing pressed", g.steps);
+        g.on = false;
+        g.pointer_source = false;
+        g.target_pane = 0;
+    }
 }
 
 }  // namespace nxrt::games::pkp::menu_walk

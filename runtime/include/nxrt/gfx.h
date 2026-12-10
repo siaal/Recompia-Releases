@@ -359,7 +359,8 @@ public:
     void set_overlay_hook(std::function<void(const FrameInfo&)> hook);
 
     // Present mode. The request is remembered; the mode in use is the closest the surface supports (Mailbox -> Immediate ->
-    // Fifo, Immediate -> Mailbox -> Fifo, FifoRelaxed -> Fifo). Recreates the swapchain; false if recreation failed.
+    // Fifo, Immediate -> Mailbox -> Fifo, FifoRelaxed -> Fifo). Recreates the swapchain when the mode differs from the request in use
+    // (the same mode on a live swapchain keeps it); false if recreation failed.
     bool set_present_mode(PresentMode m);
     PresentMode requested_present_mode() const;
     PresentMode present_mode() const;                 // in use

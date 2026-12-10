@@ -14,6 +14,7 @@
 #include "core/pkp_coop_actor.h"
 #include "core/pkp_coop_join.h"
 #include "core/pkp_coop_claims.h"
+#include "core/pkp_coop_effects.h"
 #include "core/pkp_coop_lease.h"
 #include "core/pkp_coop_linkhealth.h"
 #include "core/pkp_coop_polls.h"
@@ -157,6 +158,10 @@ constexpr Route kRoutes[] = {
     {wire::Type::RecordClaim, Path::ToAuthority, false, &claims::on_claim_message},
     {wire::Type::RecordVerdict, Path::FromAuthority, false, &claims::on_verdict_message},
     {wire::Type::RecordEnd, Path::ToAuthority, false, &claims::on_end_message},
+    // a member's claimed run's effects: held, the authority writes its save (the story step, the record's progress) outside its window
+    {wire::Type::RecordEffects, Path::ToAuthority, true, &effects::on_message},
+    // what each node's build can do: not held, it touches no save memory and a joiner needs it before its first world action
+    {wire::Type::Caps, Path::Shared, false, &caps::on_message},
 };
 
 constexpr size_t kHeldMax = 4096;   // messages held in one trip window; past it the oldest is dropped
@@ -170,6 +175,7 @@ struct Held {
 };
 
 struct State {
+    uint32_t from_authority = 0;   // messages from the authority delivered (from_authority_count)
     bool open = false;
     uint32_t bad_version = 0;   // bit per type: a message of another version was logged
     uint32_t bad_sender = 0;    // bit per type: a message whose sender may not send it was logged
@@ -246,6 +252,7 @@ void deliver(const Route& route, const ch::Message& m) {
         return;
     }
     wirelog::received(m.type, m.from, origin, m.data, m.size, "applying here");
+    if (m.from == ch::authority()) ++s.from_authority;
     route.apply(s.ctx, m.from, origin, r);
 }
 
@@ -368,6 +375,8 @@ bool visiting() {
 }
 
 // The launch role answers only while this process is Solo: the launch host's own world is the group's until its channel is up.
+uint32_t from_authority_count() { return st().from_authority; }
+
 bool acting_authority() {
     const Standing s = standing();
     bool authority = false;

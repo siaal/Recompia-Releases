@@ -32,6 +32,10 @@ constexpr Row kRows[] = {
     // places the creature through the game's own calls.
     {Kind::StoryOrder, "story order", true, Moment::World, true, actor::Why::Run, &orders::valid_intent, &orders::apply_intent,
      nullptr},
+    // By area: its target is the stage's (a building; rule 3 then waits for it). World: the apply changes a build state and posts
+    // the game's own notice. Not after the talk: the target is no creature a talk holds.
+    {Kind::WorldAction, "world action", true, Moment::World, false, actor::Why::Notice, &worldaction::valid_intent,
+     &worldaction::apply_intent, nullptr},
 };
 
 }  // namespace
@@ -58,6 +62,7 @@ bool same_target(const Intent& a, const Intent& b) {
     case Kind::Newcomer: return (a.a >> 16) == (b.a >> 16);
     case Kind::QuestAsk: return a.origin == b.origin && a.a == b.a;
     case Kind::Outcome: return a.a == b.a;
+    case Kind::WorldAction: return false;   // each is its own (an equal one not sent yet is folded at add)
     case Kind::FriendFlag:
     case Kind::TalkArmed: return a.a == b.a && a.b == b.b;
     }

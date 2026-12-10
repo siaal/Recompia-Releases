@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "nxrt/abi.h"
+#include "nxrt/coop_flight.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
@@ -388,6 +389,7 @@ void emit(const std::string& text) {
     if (!path.empty()) write_file(path, text);
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
+    coop_flight::dump_crash();   // after the report is safe: a co-op session's flight ring goes to its own file
     if (g_on_report) g_on_report(text.c_str(), g_user);
 }
 

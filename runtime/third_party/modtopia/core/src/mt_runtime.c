@@ -428,6 +428,99 @@ static int h_color_matrix(MtMod *m, const float *m12) {
     return r;
 }
 
+/* ---------------------------------------------------------------- API 0.9: game memory of a mod's own, ending the game */
+static uint64_t h_guest_alloc(MtMod *m, size_t n) {
+    MtLoader *L = m->L;
+    if (!L->be.guest_alloc || !L->be.mem_write || !n || n > MT_GUEST_ALLOC_MAX) return 0;
+    n = (n + 15) & ~(size_t)15;
+    mt_lock(&L->lock);
+    int room = m->guest_bytes + n <= MT_GUEST_ALLOC_MAX;
+    if (room) m->guest_bytes += n;
+    mt_unlock(&L->lock);
+    if (!room) {
+        mt_log(L, MT_LOG_WARN, "%s asked for more than %u KiB of game memory in all: refused", m->m.id, MT_GUEST_ALLOC_MAX >> 10);
+        return 0;
+    }
+    uint64_t a = L->be.guest_alloc(L->be.user, n);
+    if (a && !(a & 15)) {   /* zeroed here, so every host gives the same; memory that cannot be written is no use to a mod */
+        static const uint8_t zero[256];
+        size_t done = 0;
+        while (done < n) {
+            size_t k = n - done < sizeof zero ? n - done : sizeof zero;
+            if (L->be.mem_write(L->be.user, a + done, zero, k) != MT_OK) break;
+            done += k;
+        }
+        if (done == n) return a;
+    }
+    if (a) mt_log(L, MT_LOG_ERROR, "the host's game memory for %s at %#llx is not aligned or cannot be written", m->m.id, (unsigned long long)a);
+    mt_lock(&L->lock);
+    m->guest_bytes -= n;   /* none was given (yet): the mod may ask again */
+    mt_unlock(&L->lock);
+    return 0;
+}
+static int h_request_quit(MtMod *m, int ask) {
+    MtLoader *L = m->L;
+    if (!L->be.request_quit) return MT_ERR_VERSION;
+    mt_log(L, MT_LOG_INFO, "%s asks to end the game%s", m->m.id, ask ? " (the player is asked first)" : "");
+    return L->be.request_quit(L->be.user, m->m.id, ask != 0);
+}
+
+/* ---------------------------------------------------------------- API 0.10: a mod's own settings changed by the mod; drawing */
+static int h_config_set(MtMod *m, const char *key, const char *value) { return mt_config_set(m->L, m, key, value); }
+static int h_config_set_choices(MtMod *m, const char *key, const char *const *names, int n) { return mt_config_set_choices(m->L, m, key, names, n); }
+static int finite4(float a, float b, float c, float d) { return a - a == 0 && b - b == 0 && c - c == 0 && d - d == 0; }
+/* one more shape for the mod this frame: only so many, so a mod in a loop cannot fill the host's list */
+static int draw_room(Mod *m) {
+    uint64_t f = m->L->frame + 1;
+    if (m->draw_frame != f) m->draw_frame = f, m->draw_n = 0;
+    if (m->draw_n >= MT_DRAW_MAX) {
+        if (m->draw_n++ == MT_DRAW_MAX) mt_log(m->L, MT_LOG_WARN, "%s draws more than %d shapes in a frame: the rest are left out", m->m.id, MT_DRAW_MAX);
+        return 0;
+    }
+    m->draw_n++;
+    return 1;
+}
+static int h_draw_line(MtMod *m, float x0, float y0, float x1, float y1, float width, uint32_t rgba) {
+    MtLoader *L = m->L;
+    if (!L->be.draw_line) return MT_ERR_VERSION;
+    if (!finite4(x0, y0, x1, y1) || !(width > 0) || width - width != 0) return MT_ERR;
+    return draw_room(m) ? L->be.draw_line(L->be.user, x0, y0, x1, y1, width, rgba) : MT_ERR_STATE;
+}
+static int h_draw_rect(MtMod *m, float x, float y, float w, float h, uint32_t rgba) {
+    MtLoader *L = m->L;
+    if (!L->be.draw_rect) return MT_ERR_VERSION;
+    if (!finite4(x, y, w, h) || !(w > 0) || !(h > 0)) return MT_ERR;
+    return draw_room(m) ? L->be.draw_rect(L->be.user, x, y, w, h, rgba) : MT_ERR_STATE;
+}
+static int h_draw_text(MtMod *m, float x, float y, float size, uint32_t rgba, const char *text) {
+    MtLoader *L = m->L;
+    if (!L->be.draw_text) return MT_ERR_VERSION;
+    if (!finite4(x, y, size, 0) || !(size > 0) || !text || strlen(text) > 255) return MT_ERR;
+    if (!*text) return MT_OK;
+    return draw_room(m) ? L->be.draw_text(L->be.user, x, y, size, rgba, text) : MT_ERR_STATE;
+}
+
+/* ---------------------------------------------------------------- API 0.11: the pointer, questions (the rest is in mt_ask.c) */
+static int h_pointer_read(MtMod *m, MtPointer *out) {
+    MtLoader *L = m->L;
+    if (!L->be.pointer_read) return MT_ERR_VERSION;
+    if (!out) return MT_ERR;
+    memset(out, 0, sizeof *out);
+    mt_lock(&L->lock);   /* the host counts the wheel since its last call: kept here in all, so each mod gets what turned since its own last call */
+    int r = L->be.pointer_read(L->be.user, out);
+    if (r == MT_OK) {
+        if (out->wheel - out->wheel == 0) L->wheel_seen += out->wheel;
+        out->wheel = L->wheel_seen - m->wheel_read;
+        m->wheel_read = L->wheel_seen;
+    }
+    mt_unlock(&L->lock);
+    return r;
+}
+static int h_ask_text(MtMod *m, const char *title, const char *initial, int max_bytes, MtAnswerFn done, void *user) {
+    return mt_ask(m, MT_ASK_TEXT, title, initial, max_bytes, done, user);
+}
+static int h_ask_confirm(MtMod *m, const char *question, MtAnswerFn done, void *user) { return mt_ask(m, MT_ASK_CONFIRM, question, NULL, 0, done, user); }
+
 void mt_host_init(MtLoader *L) {
     MtHost *h = &L->host;
     h->size = sizeof *h;
@@ -471,6 +564,20 @@ void mt_host_init(MtLoader *L) {
     h->audio_queued = h_audio_queued;
     h->audio_clear = h_audio_clear;
     h->notify_image = h_notify_image;
+    h->guest_alloc = h_guest_alloc;
+    h->request_quit = h_request_quit;
+    h->config_set = h_config_set;
+    h->config_set_choices = h_config_set_choices;
+    h->draw_line = h_draw_line;
+    h->draw_rect = h_draw_rect;
+    h->draw_text = h_draw_text;
+    h->provide = mt_provide;
+    h->find = mt_find;
+    h->defer = mt_defer;
+    h->time_ns = mt_time_ns;
+    h->pointer_read = h_pointer_read;
+    h->ask_text = h_ask_text;
+    h->ask_confirm = h_ask_confirm;
     h->save_identity = h_save_identity;
 }
 
@@ -525,6 +632,22 @@ int mt_loader_start(MtLoader *L) {
             }
         }
     }
+    if (L->mappings && L->be.module_base) {   /* Link Play for LinkPlayStarted / Ended: a bit of a field of what a global points at ([core] online) */
+        char module[16];
+        uint64_t off;
+        MtToml *on = mt_toml_get(mt_toml_get(L->mappings, "core"), "online");
+        const char *gname = on && on->type == MT_T_TABLE ? mt_toml_str(on, "global", NULL) : NULL;
+        const char *fname = on && on->type == MT_T_TABLE ? mt_toml_str(on, "field", NULL) : NULL;
+        MtToml *f = fname ? mt_toml_get(mt_toml_get(L->mappings, "fields"), fname) : NULL;
+        if (gname && mt_resolve_name(L, gname, NULL, module, &off) && f && f->type == MT_T_TABLE) {
+            uint64_t base = L->be.module_base(L->be.user, module);
+            L->online_global = base ? base + off : 0;
+            L->online_off = (uint32_t)mt_toml_int(f, "offset", 0);
+            L->online_size = (uint32_t)mt_toml_int(f, "size", 1);
+            if (L->online_size != 1 && L->online_size != 2 && L->online_size != 4) L->online_size = 1;
+            L->online_bit = (uint32_t)mt_toml_int(on, "bit", 0) & 31;
+        }
+    }
     int started = 0;
     for (int i = 0; i < L->norder; i++) {
         Mod *m = L->order[i];
@@ -562,11 +685,26 @@ int mt_loader_start(MtLoader *L) {
 }
 
 /* ---------------------------------------------------------------- per frame */
+/* a Link Play session opened or closed since the last read (the mappings' [core] online) */
+static void link_poll(MtLoader *L) {
+    uint64_t obj = 0;
+    uint32_t v = 0;
+    if (!L->online_global || !L->be.mem_read) return;
+    if (L->be.mem_read(L->be.user, L->online_global, &obj, 8) != MT_OK || !obj) return;
+    if (L->be.mem_read(L->be.user, obj + L->online_off, &v, L->online_size) != MT_OK) return;
+    int on = (int)(v >> L->online_bit & 1);
+    if (on == L->online) return;
+    L->online = on;
+    mt_log(L, MT_LOG_INFO, "%s (frame %llu)", on ? "LinkPlayStarted" : "LinkPlayEnded", (unsigned long long)L->frame);
+    post(L, NULL, on ? "LinkPlayStarted" : "LinkPlayEnded", NULL, 0, 0);
+}
 void mt_loader_frame(MtLoader *L) {
     uint64_t f = ++L->frame;
     MtFrameData fd = {f};
     mt_net_frame(L);
+    mt_ask_frame(L);
     post(L, NULL, "FrameStart", &fd, sizeof fd, 0);
+    if (!(f & 7)) link_poll(L);
     if (!L->area_global || !L->be.mem_read || (f & 7)) return;   /* the area: read every 8 frames */
     uint64_t obj = 0;
     if (L->be.mem_read(L->be.user, L->area_global, &obj, 8) != MT_OK || !obj) return;
@@ -597,4 +735,9 @@ void mt_loader_frame(MtLoader *L) {
 void mt_loader_save_written(MtLoader *L) {
     MtSaveData sd = {++L->saves_written};
     post(L, NULL, "SaveWritten", &sd, sizeof sd, 0);
+}
+int mt_loader_pointer(MtLoader *L, const MtPointerData *p) {
+    if (!L || !p) return 0;
+    MtPointerData d = *p;   /* the mods get a copy of the host's */
+    return post(L, NULL, "PointerClick", &d, sizeof d, 1);
 }

@@ -43,6 +43,7 @@ static const char *lib_name(const char *platform) {
 }
 
 static Mod *listed(MtLoader *L, int i);
+static void overlay_build(MtLoader *L);
 int mt_mod_is_ok(const Mod *m) { return m->info.state == MT_STATE_OK; }
 void mt_mod_message(Mod *m, int state, const char *fmt, ...) {
     va_list ap;
@@ -74,7 +75,18 @@ void mt_info_refresh(Mod *m) {
     }
     i->network = m->net_text;
     if (m->m.network.n) i->flags |= MT_MOD_NETWORK;
+    if (!m->tags_text) {
+        MtBuf b = {0};
+        for (int k = 0; k < m->m.tags.n; k++) mt_buf_fmt(&b, "%s%s", k ? ", " : "", m->m.tags.v[k]);
+        m->tags_text = m->m.tags.n ? mt_buf_take(&b) : mt_strdup("");
+    }
+    i->tags = m->tags_text;
+    i->scope = m->m.scope;
 }
+
+uint32_t mt_host_abi_version(void) { return MT_HOST_ABI_VERSION; }
+uint32_t mt_sdk_api_version(void) { return MT_API_VERSION; }
+const char *mt_core_version(void) { return MT_CORE_VERSION; }
 
 /* ---------------------------------------------------------------- the loader */
 MtLoader *mt_loader_new(const MtOptions *opt, const MtBackend *be) {
@@ -94,10 +106,12 @@ MtLoader *mt_loader_new(const MtOptions *opt, const MtBackend *be) {
     if (opt->cache_dir) free(cache);
     L->mappings_dir = opt->mappings_dir ? mt_path_abs(opt->mappings_dir) : NULL;
     L->no_code = opt->no_code;
+    L->allowed_code_only = opt->allowed_code_only;
     L->area = -1;
     L->world = 0;
     mt_lock_init(&L->lock);
     mt_net_init();
+    mt_ask_init();
     mt_host_init(L);
     MtSaveIdentity identity = {0};
     if (L->be.save_identity && L->be.save_identity(L->be.user, &identity) == MT_OK) {
@@ -109,31 +123,37 @@ MtLoader *mt_loader_new(const MtOptions *opt, const MtBackend *be) {
 }
 
 static void mod_free(Mod *m) {
-    for (int i = 0; i < m->m.nsettings; ++i) {
+    mt_manifest_free(&m->m);
+    free(m->source), free(m->dir), free(m->data_root), free(m->lib_path), free(m->sha), free(m->msg), free(m->layered_name);
+    free(m->patch_root), free(m->patched_root), free(m->data_dir), free(m->net_text), free(m->tags_text);
+    for (int i = 0; i < m->npts; i++) free(m->pts[i].name);
+    free(m->pts);
+    for (int i = 0; i < m->m.nsettings; i++) {
         if (m->cfg) free(m->cfg[i].text);
         if (m->global_cfg) free(m->global_cfg[i].text);
     }
     free(m->cfg), free(m->global_cfg), free(m->cfg_overrides);
-    mt_manifest_free(&m->m);
-    free(m->source), free(m->dir), free(m->data_root), free(m->lib_path), free(m->sha), free(m->msg), free(m->layered_name);
-    free(m->patch_root), free(m->patched_root), free(m->data_dir), free(m->net_text);
-    for (int i = 0; i < m->npts; i++) free(m->pts[i].name);
-    free(m->pts);
     free(m);
 }
 void mt_loader_free(MtLoader *L) {
     if (!L) return;
     mt_net_forget(L);
+    mt_ask_forget(L);
+    mt_strs_free(&L->svc_names);
     for (int i = 0; i < L->nmods; i++) mod_free(L->mods[i]);
     free(L->mods), free(L->order), free(L->plan);
     mt_strs_free(&L->player_order), mt_strs_free(&L->disabled), mt_strs_free(&L->overlay), mt_strs_free(&L->overlay_ids);
-    mt_strs_free(&L->refused);
     mt_strs_free(&L->profile_on), mt_strs_free(&L->profile_off);
+    mt_strs_free(&L->refused);
     mt_strs_free(&L->known_ids), mt_strs_free(&L->known_shas), mt_strs_free(&L->affects_ids), mt_strs_free(&L->affects_vals);
     mt_toml_free(L->mappings);
     free(L->mods_dir), free(L->config_dir), free(L->cache_dir), free(L->mappings_dir);
     /* the site table, the event lists and the lock stay: hooks may still be running on game threads */
     free(L);
+}
+
+static int affects_override_valid(const char *s) {
+    return !strcmp(s, "gameplay") || !strcmp(s, "visual") || !strcmp(s, "all") || !strcmp(s, "host") || !strcmp(s, "client");
 }
 
 /* ---------------------------------------------------------------- mods/modtopia.toml and the code the player allowed */
@@ -151,7 +171,7 @@ static void read_list(MtLoader *L) {
             if (d->items[i]->type == MT_T_STRING) mt_strs_add(&L->disabled, d->items[i]->s);
         MtToml *af = mt_toml_get(t, "affects");
         for (int i = 0; af && af->type == MT_T_TABLE && i < af->n; i++)
-            if (af->items[i]->type == MT_T_STRING && (!strcmp(af->items[i]->s, "gameplay") || !strcmp(af->items[i]->s, "visual")))
+            if (af->items[i]->type == MT_T_STRING && affects_override_valid(af->items[i]->s))
                 mt_strs_add(&L->affects_ids, af->keys[i]), mt_strs_add(&L->affects_vals, af->items[i]->s);
         mt_toml_free(t);
         free(text);
@@ -184,7 +204,7 @@ int mt_loader_save_list(MtLoader *L) {
     }
     mt_buf_str(&b, "]\n");
     if (L->affects_ids.n) {
-        mt_buf_str(&b, "\n# what LayeredFS mods count as for Link Play, where the player decided (\"gameplay\" or \"visual\")\n[affects]\n");
+        mt_buf_str(&b, "\n# what LayeredFS mods count as for Link Play, where the player decided (\"all\"/\"gameplay\", \"host\", or \"client\"/\"visual\")\n[affects]\n");
         for (int i = 0; i < L->affects_ids.n; i++) {
             mt_toml_quote(&b, L->affects_ids.v[i]);
             mt_buf_str(&b, " = ");
@@ -276,6 +296,9 @@ static void layered_manifest(Mod *m, const char *display) {
     m->m.license = mt_strdup(""), m->m.homepage = mt_strdup(""), m->m.icon = mt_strdup(""), m->m.loader = mt_strdup("");
     m->m.entry = mt_strdup(""), m->m.data = mt_strdup("");
     m->m.gameplay = 0;
+    m->m.host_only = 0;
+    m->m.local = 0;
+    m->m.scope = MT_SCOPE_CLIENT;
     m->info.flags |= MT_MOD_LAYEREDFS | MT_MOD_HAS_DATA;
     m->layered_name = mt_strdup(display);
 }
@@ -388,7 +411,11 @@ static void mod_code_and_data(MtLoader *L, Mod *m) {
         mt_walk_files(m->patch_root, refused_patch, &r);
         if (r.hit) mt_mod_message(m, MT_STATE_ERROR, "refused: a patch of it carries the game's own data, and a patch may carry only the change");
     }
-    if (m->m.gameplay) m->info.flags |= MT_MOD_GAMEPLAY;
+    if (m->m.scope == MT_SCOPE_ALL) m->info.flags |= MT_MOD_GAMEPLAY;
+    else if (m->m.scope == MT_SCOPE_HOST) m->info.flags |= MT_MOD_HOST_ONLY;
+    if (m->m.local) m->info.flags |= MT_MOD_LOCAL;
+    for (int i = 0; i < m->m.unknown_tags.n; i++)
+        mt_log(L, MT_LOG_WARN, "%s: unknown tag '%s' (kept; update Modtopia for newer tags)", m->m.id, m->m.unknown_tags.v[i]);
     if ((m->info.flags & MT_MOD_HAS_CODE) && m->sha) {
         int k = mt_strs_find(&L->known_ids, m->m.id);
         if (k < 0 || strcmp(L->known_shas.v[k], m->sha)) m->info.flags |= MT_MOD_NEW_CODE;
@@ -538,18 +565,34 @@ static void kind_file(void *u, const char *rel) {
 }
 static void layered_kind(MtLoader *L, Mod *m) {
     int at = mt_strs_find(&L->affects_ids, m->m.id);
-    m->info.flags &= ~(MT_MOD_GAMEPLAY | MT_MOD_KIND_GUESSED);
+    m->info.flags &= ~(MT_MOD_GAMEPLAY | MT_MOD_HOST_ONLY | MT_MOD_KIND_GUESSED);
     if (at >= 0) {
-        if (!strcmp(L->affects_vals.v[at], "gameplay")) m->info.flags |= MT_MOD_GAMEPLAY;
+        const char *v = L->affects_vals.v[at];
+        if (!strcmp(v, "gameplay") || !strcmp(v, "all")) {
+            m->m.scope = MT_SCOPE_ALL;
+            m->info.flags |= MT_MOD_GAMEPLAY;
+        } else if (!strcmp(v, "host")) {
+            m->m.scope = MT_SCOPE_HOST;
+            m->info.flags |= MT_MOD_HOST_ONLY;
+        } else {
+            m->m.scope = MT_SCOPE_CLIENT;
+        }
+        m->info.scope = m->m.scope;
         return;
     }
     kind_count k = {0, 0};
     if (m->data_root) mt_walk_files(m->data_root, kind_file, &k);
     m->info.flags |= MT_MOD_KIND_GUESSED;
-    if (!k.total || k.visual < k.total) m->info.flags |= MT_MOD_GAMEPLAY;
+    if (!k.total || k.visual < k.total) {
+        m->m.scope = MT_SCOPE_ALL;
+        m->info.flags |= MT_MOD_GAMEPLAY;
+    } else {
+        m->m.scope = MT_SCOPE_CLIENT;
+    }
+    m->info.scope = m->m.scope;
 }
 int mt_loader_set_affects(MtLoader *L, const char *id, const char *affects) {
-    if (affects && strcmp(affects, "gameplay") && strcmp(affects, "visual")) return MT_ERR_UNKNOWN;
+    if (affects && !affects_override_valid(affects)) return MT_ERR_UNKNOWN;
     int at = mt_strs_find(&L->affects_ids, id);
     if (at >= 0) mt_strs_remove(&L->affects_ids, at), mt_strs_remove(&L->affects_vals, at);
     if (affects) mt_strs_add(&L->affects_ids, id), mt_strs_add(&L->affects_vals, affects);
@@ -733,11 +776,17 @@ static void resolve(MtLoader *L) {
     /* the player's switches and order; the same id twice keeps the newer version */
     for (int i = 0; i < L->nmods; i++) {
         Mod *m = L->mods[i];
-        int override = mt_loader_enabled_override(L, m->m.id);
-        m->info.enabled = override < 0 ? mt_loader_global_enabled(L, m->m.id) : override;
-        if (L->profile_error) { mt_mod_message(m, MT_STATE_ERROR, "profile mod overrides could not be read"); continue; }
         m->order_pos = mt_strs_find(&L->player_order, m->m.id);
+        /* enabled = false counts only for a mod the player never had: one in their order was on, or was switched on by them,
+           so an update that adds enabled = false leaves it as it was */
+        int override = mt_loader_enabled_override(L, m->m.id);
+        int global_on = mt_strs_find(&L->disabled, m->m.id) < 0 && (!m->m.default_off || m->order_pos >= 0);
+        m->info.enabled = override < 0 ? global_on : override;
         if (m->order_pos < 0) m->order_pos = INT_MAX;
+        if (L->profile_error) {
+            mt_mod_message(m, MT_STATE_ERROR, "profile mod overrides could not be read");
+            continue;
+        }
         if (m->info.state != MT_STATE_OK) continue;
         for (int j = 0; j < i; j++) {
             Mod *o = L->mods[j];
@@ -749,7 +798,11 @@ static void resolve(MtLoader *L) {
     for (int i = 0; i < L->nmods; i++) {
         Mod *m = L->mods[i];
         if (m->info.state != MT_STATE_OK) continue;
-        if (!m->info.enabled) { mt_mod_message(m, MT_STATE_OFF, "switched off"); continue; }
+        if (!m->info.enabled) {
+            int never = mt_loader_enabled_override(L, m->m.id) < 0 && m->m.default_off && mt_strs_find(&L->disabled, m->m.id) < 0;   /* the player never had it on */
+            mt_mod_message(m, MT_STATE_OFF, never ? "off until you switch it on" : "switched off");
+            continue;
+        }
         check_mod(L, m);
         if (L->no_code == 2 && (m->info.flags & MT_MOD_NEW_CODE)) {
             m->info.enabled = 0;
@@ -782,6 +835,8 @@ static void resolve(MtLoader *L) {
     for (int i = 0; i < L->nmods; i++) L->mods[i]->info.load_index = -1;
     build_order(L);
 }
+
+/* ---------------------------------------------------------------- settings (in mt_config.c) */
 
 /* ---------------------------------------------------------------- the plan */
 static int plan_cmp(const void *a, const void *b) {
@@ -835,6 +890,48 @@ int mt_plan_write(MtLoader *L, const char *path) {
     return rc;
 }
 
+/* ---------------------------------------------------------------- holding a mod back for this run */
+/* The plan is built before any hold and not again, so a held mod's points stay in it. Nothing is saved: the player's switch is not touched */
+static void hold_mod(Mod *m, const char *why) {
+    if (m->info.state != MT_STATE_OK) return;   /* off or broken already: it stays as it was */
+    m->held = 1;
+    m->info.flags |= MT_MOD_HELD;
+    mt_mod_message(m, MT_STATE_OFF, "%s", why ? why : "its code is new or changed and has not been allowed yet");
+}
+/* After holds: a mod that needs a held one is held too (a mod is one unit, and its dependent cannot work without it); then the lists */
+static void hold_settle(MtLoader *L) {
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < L->nmods; i++) {
+            Mod *m = L->mods[i];
+            if (m->info.state != MT_STATE_OK) continue;
+            for (int k = 0; k < m->m.ndeps && m->info.state == MT_STATE_OK; k++) {
+                if (!m->m.deps[k].required) continue;
+                for (int j = 0; j < L->nmods; j++)
+                    if (L->mods[j]->held && !strcmp(L->mods[j]->m.id, m->m.deps[k].id)) {
+                        m->held = 2;
+                        mt_mod_message(m, MT_STATE_OFF, "needs %s, which is held this time", m->m.deps[k].id);
+                        changed = 1;
+                        break;
+                    }
+            }
+        }
+    }
+    for (int i = 0; i < L->nmods; i++) L->mods[i]->info.load_index = -1;
+    build_order(L);
+    overlay_build(L);
+    for (int i = 0; i < L->nmods; i++) mt_info_refresh(L->mods[i]);
+}
+int mt_loader_hold(MtLoader *L, const char *id, const char *why) {
+    if (L->started) return MT_ERR_STATE;
+    int found = 0;
+    for (int i = 0; i < L->nmods; i++)
+        if (!strcmp(L->mods[i]->m.id, id)) found = 1, hold_mod(L->mods[i], why);
+    if (!found) return MT_ERR_UNKNOWN;
+    hold_settle(L);
+    return MT_OK;
+}
+
 /* ---------------------------------------------------------------- scan */
 /* the overlay: the last mod loaded wins, so it comes first; a mod's own files win over its patched ones */
 static void overlay_build(MtLoader *L) {
@@ -878,15 +975,24 @@ int mt_loader_scan(MtLoader *L) {
     if (mt_is_dir(L->cache_dir)) mt_list_dir(L->cache_dir, clean_entry, &c);
     mt_strs_free(&d.used);
     for (int i = 0; i < L->nmods; i++) mt_config_load(L, L->mods[i]);
-    resolve(L);   /* configuration failures also disable dependent mods */
+    resolve(L);   /* config errors also take dependents offline */
     build_plan(L);
     overlay_build(L);
     for (int i = 0; i < L->nmods; i++) mt_info_refresh(L->mods[i]);
-    /* new mods join the player's order at its end, so the list file shows everything */
+    /* new mods that load join the player's order at its end, saved at once: a later enabled = false reads the order to know the player has the mod */
     int added = 0;
-    for (int i = 0; i < L->norder; i++)
-        if (mt_strs_find(&L->player_order, L->order[i]->m.id) < 0) mt_strs_add(&L->player_order, L->order[i]->m.id), added = 1;
-    (void)added;
+    for (int i = 0; i < L->norder; i++) {
+        Mod *m = L->order[i];
+        if (m->m.default_off && mt_loader_enabled_override(L, m->m.id) == 1 && mt_strs_find(&L->player_order, m->m.id) < 0)
+            continue;   /* switched on only in this profile: keep it off globally for other profiles */
+        if (mt_strs_find(&L->player_order, m->m.id) < 0) mt_strs_add(&L->player_order, m->m.id), added = 1;
+    }
+    if (added && !L->allowed_code_only) mt_loader_save_list(L);   /* a held run writes nothing; the next full run saves them */
+    if (L->allowed_code_only) {   /* after the plan and the player's order, which a held mod stays in */
+        for (int i = 0; i < L->nmods; i++)
+            if ((L->mods[i]->info.flags & MT_MOD_HAS_CODE) && (L->mods[i]->info.flags & MT_MOD_NEW_CODE)) hold_mod(L->mods[i], NULL);
+        hold_settle(L);
+    }
     mt_sites_build(L);
     return 0;
 }
@@ -902,31 +1008,25 @@ static Mod *listed(MtLoader *L, int i) {   /* the load order first, then the res
     }
     return NULL;
 }
+Mod *mt_mod_at(MtLoader *L, int i) { return i >= 0 && i < L->nmods ? listed(L, i) : NULL; }
 const MtModInfo *mt_loader_info(MtLoader *L, int i) {
-    Mod *m = i >= 0 && i < L->nmods ? listed(L, i) : NULL;
+    Mod *m = mt_mod_at(L, i);
     return m ? &m->info : NULL;
 }
-Mod *mt_mod_at(MtLoader *L, int i) { return i >= 0 && i < L->nmods ? listed(L, i) : NULL; }
 int mt_loader_find(MtLoader *L, const char *id) {
     for (int i = 0; i < L->nmods; i++)
         if (!strcmp(listed(L, i)->m.id, id)) return i;
     return -1;
 }
 int mt_loader_set_enabled(MtLoader *L, const char *id, int on) {
-    if (L->config_account[0]) return mt_profile_set_enabled(L, id, on != 0);
-    int old = mt_loader_global_enabled(L, id);
+    if (L->config_account[0]) return mt_profile_set_enabled(L, id, !!on);
     int k = mt_strs_find(&L->disabled, id);
     if (on && k >= 0) mt_strs_remove(&L->disabled, k);
     if (!on && k < 0) mt_strs_add(&L->disabled, id);
-    if (mt_strs_find(&L->player_order, id) < 0) mt_strs_add(&L->player_order, id);
-    int rc = mt_loader_save_list(L);
-    if (rc) {
-        k = mt_strs_find(&L->disabled, id);
-        if (old && k >= 0) mt_strs_remove(&L->disabled, k);
-        if (!old && k < 0) mt_strs_add(&L->disabled, id);
-    } else for (int i = 0; i < L->nmods; i++)
+    for (int i = 0; i < L->nmods; i++)
         if (!strcmp(L->mods[i]->m.id, id)) L->mods[i]->info.enabled = on;
-    return rc;
+    if (mt_strs_find(&L->player_order, id) < 0) mt_strs_add(&L->player_order, id);
+    return mt_loader_save_list(L);
 }
 int mt_loader_move(MtLoader *L, const char *id, int delta) {
     int k = mt_strs_find(&L->player_order, id);
@@ -939,11 +1039,11 @@ int mt_loader_move(MtLoader *L, const char *id, int delta) {
     return mt_loader_save_list(L);
 }
 
-int mt_loader_gameplay_mods(MtLoader *L, void (*fn)(void *user, const char *id_at_version), void *user) {
+static int collect_scope_mods(MtLoader *L, int flag, void (*fn)(void *user, const char *id_at_version), void *user) {
     int n = 0;
     for (int i = 0; i < L->norder; i++) {
         Mod *m = L->order[i];
-        if (m->info.state != MT_STATE_OK || !(m->info.flags & MT_MOD_GAMEPLAY)) continue;
+        if (m->info.state != MT_STATE_OK || !(m->info.flags & flag)) continue;
         if ((m->info.flags & MT_MOD_HAS_CODE) && !m->info.started && L->started) continue;
         char *s = mt_fmt("%s@%s", m->m.id, m->m.version);
         if (fn) fn(user, s);
@@ -951,6 +1051,12 @@ int mt_loader_gameplay_mods(MtLoader *L, void (*fn)(void *user, const char *id_a
         n++;
     }
     return n;
+}
+int mt_loader_gameplay_mods(MtLoader *L, void (*fn)(void *user, const char *id_at_version), void *user) {
+    return collect_scope_mods(L, MT_MOD_GAMEPLAY, fn, user);
+}
+int mt_loader_host_mods(MtLoader *L, void (*fn)(void *user, const char *id_at_version), void *user) {
+    return collect_scope_mods(L, MT_MOD_HOST_ONLY, fn, user);
 }
 
 int mt_loader_overlay_count(MtLoader *L) { return L->overlay.n; }

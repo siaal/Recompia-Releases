@@ -135,6 +135,7 @@
 #include "core/pkp_coop_charown.h"
 #include "core/pkp_coop_internal.h"
 #include "core/pkp_coop_lease.h"
+#include "core/pkp_coop_mut.h"
 #include "core/pkp_coop_refuse.h"
 #include "core/pkp_strings.h"
 #include "core/pkp_guest.h"
@@ -189,6 +190,7 @@ constexpr double kNoKeyLogEvery = 60.0;    // a talk target with no lock key: on
 
 constexpr double kAskAgain = 2.0;     // a member's ask with no answer by then is logged (the talk runs on)
 constexpr int kIdleFrames = 90;       // a talk with no event running or waiting for this many frames has ended
+constexpr double kTalkMax = 300.0;    // a held lock whose runner shows the same event and state for this long is let go (a stuck event)
 // A member's TalkDone waits for its talk-end record (sent by 0x480b60 inside the chain end, after our entry hook 0x47bd00): it goes once
 // kDoneFrames frames have passed and no record of the talk's creature is kept back in the Link Play queue (pkp_coop_linkqueue.cpp), at
 // most kDoneMax after the talk. Its claim is beaten meanwhile, so the host keeps the creature's owner byte for the member exactly as long
@@ -205,6 +207,9 @@ struct Held {
     uint8_t slot = 0;
     int idle = 0;
     bool owned = false;    // the "own creature" line of this talk is written
+    double changed = 0.0;  // when the slot's runner event id or state last differed from the two below (0: not read yet)
+    uint16_t event = 0;
+    uint32_t state = 0;
 };
 
 struct State {
@@ -409,6 +414,25 @@ bool slot_idle(uint8_t slot) {
            guest::rd<uint32_t>(pending) == 0;
 }
 
+// The held lock's slot has shown the same runner event and state for kTalkMax: the event is stuck, the lock is let go (logged).
+bool stuck(Held& h) {
+    const uint64_t runner = guest::rd<uint64_t>(base() + kRunners) + h.slot * kRunnerSize;
+    if (!guest::ok(runner, kRunnerSize)) return false;
+    const uint32_t state = guest::rd<uint32_t>(runner + layout::kRunnerNow);
+    const uint16_t event = guest::rd<uint16_t>(runner + layout::kRunnerEvent);
+    const double now = qpc::seconds();
+    if (!h.changed || state != h.state || event != h.event) {
+        h.changed = now;
+        h.state = state;
+        h.event = event;
+        return false;
+    }
+    if (now - h.changed < kTalkMax || COOP_MUT_IF("talk_cap")) return false;
+    NXLOG_W(kTag, "Co-op talk: character %u held %.0f s by n%u, event %u state %u: released", h.chara, now - h.changed, link::self(),
+            event, state);
+    return true;
+}
+
 // The u16 actor id at id is in the actor list of the slot's runner: the event running there is about that character.
 bool in_running_event(uint8_t slot, uint64_t id) {
     const uint64_t run = guest::rd<uint64_t>(base() + kRunners) + slot * kRunnerSize;
@@ -427,6 +451,7 @@ int on_talk_start(::Ctx* c) {
     State& s = st();
     s.chained = false;
     if (!link::in_session()) return 0;
+    if (c->x[kFlagsReg] & 1) confirmtalk::on_talk_start(c, c->x[kActorReg]);   // a press: the build confirm talk's balloon
     const uint8_t slot = static_cast<uint8_t>(c->x[kSlotReg]);
     const uint32_t chara = character_of(c, c->x[kActorReg]);
     const uint16_t actor = guest::ok(c->x[kActorReg], 2) ? guest::rd<uint16_t>(c->x[kActorReg]) : 0;
@@ -600,13 +625,14 @@ int holder_elsewhere(uint32_t key) {
     return holder >= 0 && holder != link::self() ? holder : -1;
 }
 
-void on_ask(::Ctx*, int, uint8_t origin, wire::Reader& r) {
+void on_ask(::Ctx* c, int, uint8_t origin, wire::Reader& r) {
     State& s = st();
     const uint32_t chara = r.u32();
     const uint16_t actor = r.u16();
     const uint8_t index = r.u8();
     if (!r.ok() || !chara || !link::is_authority()) return;
     charown::learn_index(origin, index, "talk ask");
+    confirmtalk::on_member_ask(c, origin, actor);
     const int holder = holder_of(chara);
     if (holder < 0) {
         grant(chara, origin, actor);
@@ -704,7 +730,7 @@ void tick() {
         Held& h = s.chain[i];
         lease::beat_mine(kClaim, h.chara);
         h.idle = slot_idle(h.slot) ? h.idle + 1 : 0;
-        if (h.idle <= kIdleFrames) {
+        if (h.idle <= kIdleFrames && !stuck(h)) {
             ++i;
             continue;
         }
@@ -716,6 +742,7 @@ void tick() {
     lease::beat_mine(kClaim, s.held->chara);   // while the talk runs: the authority keeps this player's claim while the beats come
     s.held->idle = slot_idle(s.held->slot) ? s.held->idle + 1 : 0;
     if (s.held->idle > kIdleFrames) release("no event of the talk is running");
+    else if (stuck(*s.held)) release("held too long");
 }
 
 void reset() { st() = State{}; }

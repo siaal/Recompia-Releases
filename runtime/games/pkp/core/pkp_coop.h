@@ -119,8 +119,21 @@ struct CoopLaunch {
 // wire version 33); a build without it would leave a creature that leads a member standing still. 43: story record bits.
 // 45: the photo album (SCSHDAT, the 3D printer's references) is each player's own, not part of the group's save copy (wire version
 // 34); a build without it would offer its album in a copy this one refuses, or move a member's album aside. 44: story orders.
+// 46: a member's record claim ends on its end report or its leave, not on a 6 s silence; the authority ends its copy through the
+// game's own resume at the record's end and takes a left member's run over at its beaten pc (wire version 35); a build without it
+// would give claims up after 6 s and run the authority's copy from its start. 45: photo album.
+// 47: the group record's field 11, the stage states (m_storyStageState, wire version 36); a build without it cannot read a
+// GroupState that carries it and would take none of the record. 46: record claim ends.
+// 49: the group record's field 12, the home areas (m_stageHistoryVer2 bit 2, wire version 38); a build without it cannot read a
+// GroupState that carries it and would take none of the record. 48: world epoch.
+// The rules also carry a hash of the hook sites the lift was made from (PKP_SITES_HASH, runtime/games/pkp/CMakeLists.txt), so a build
+// lifted from other sites is refused at the join. (The launcher's rules-number guess then names a mismatch as other mods, not other
+// build.)
 // The launcher knows the "Recompia co-op rules" prefix.
-inline constexpr const char* kCoopRules = "Recompia co-op rules 45";
+#ifndef PKP_SITES_HASH
+#define PKP_SITES_HASH "unknown"
+#endif
+inline constexpr const char* kCoopRules = "Recompia co-op rules 49 sites " PKP_SITES_HASH;
 
 // Pure: the launch's co-op facts from the settings' text. False when a value is missing or malformed, with the reason in *why.
 bool coop_launch_parse(const std::string& role, const std::string& group, const std::string& member, CoopLaunch* out, const char** why);

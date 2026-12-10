@@ -85,13 +85,27 @@ bool walk_list(uint64_t list, Fn&& fn) {
 }
 
 // Calls fn(guest address of a follower's u16 actor id, the list is this player's own) for every follower this process knows, own
-// list first; stops at the first true and returns it.
+// list first; stops at the first true and returns it. *list (when given): the party list being walked when fn is called.
 template <class Fn>
-bool any_follower(Fn&& fn) {
+bool any_follower(Fn&& fn, uint64_t* list = nullptr) {
+    if (list) *list = layout::kPartyOwnList;
     if (walk_list(layout::kPartyOwnList, [&](uint64_t id) { return fn(id, true); })) return true;
-    for (uint64_t slot = 0; slot < layout::kPartySlotLists; ++slot)
+    for (uint64_t slot = 0; slot < layout::kPartySlotLists; ++slot) {
+        if (list) *list = slot;
         if (walk_list(slot, [&](uint64_t id) { return fn(id, false); })) return true;
+    }
     return false;
+}
+
+// The follower whose u16 actor id is at `id`, found in party list `list`, as a FollowerHit. Its data id is read only for a town
+// creature, as 0x1273a0 does (0x27d848 is not asked about any other actor).
+FollowerHit hit_of(::Ctx* c, uint64_t id, uint64_t list) {
+    FollowerHit h;
+    h.actor = guest::rd<uint16_t>(id);
+    h.resident = guest::call(c, base() + kResident, id) & 1;
+    if (h.resident) h.data = static_cast<uint16_t>(guest::call(c, base() + kDataIdOf, id));
+    h.list = static_cast<uint8_t>(list);
+    return h;
 }
 
 // The character's world position (false: not readable).
@@ -222,21 +236,39 @@ bool in_owner_area(::Ctx* c, bool* own) {
     });
 }
 
-bool follows(::Ctx* c, uint32_t data, bool* own) {
+bool follows(::Ctx* c, uint32_t data, bool* own, FollowerHit* hit) {
     const bool any = ((data - 1) & 0xffff) >= kDataIdMax;
+    uint64_t list = 0;
     if (any_follower([&](uint64_t id, bool mine) {
             if (!any && (!(guest::call(c, base() + kResident, id) & 1) ||
                          (guest::call(c, base() + kDataIdOf, id) & 0xffff) != (data & 0xffff)))
                 return false;
             *own = mine;
+            if (hit) *hit = hit_of(c, id, list);
             return true;
-        }))
+        }, &list))
         return true;
     uint8_t slot = 0;
     if (!link::in_session() || !follow::escort_leader(static_cast<uint16_t>(any ? 0 : data), &slot)) return false;
     const uint64_t own_player = local_player();
     *own = guest::ok(own_player + layout::kPlayerMemberIndex, 1) && guest::rd<uint8_t>(own_player + layout::kPlayerMemberIndex) == slot;
+    if (hit) {
+        *hit = FollowerHit{};
+        hit->data = static_cast<uint16_t>(any ? 0 : data);
+        hit->list = FollowerHit::kEscort;
+        hit->slot = slot;
+    }
     return true;
+}
+
+size_t followers_seen(::Ctx* c, FollowerHit* out, size_t most) {
+    size_t n = 0;
+    uint64_t list = 0;
+    any_follower([&](uint64_t id, bool) {
+        if (n < most) out[n++] = hit_of(c, id, list);
+        return false;
+    }, &list);
+    return n;
 }
 
 bool owns(::Ctx* c, uint64_t comp) {
@@ -267,18 +299,20 @@ size_t followers_of(uint8_t slot, uint16_t* ids, size_t most) {
     return n;
 }
 
-bool follower_ability(::Ctx* c, uint32_t ability, bool* own) {
+bool follower_ability(::Ctx* c, uint32_t ability, bool* own, FollowerHit* hit) {
     const uint8_t want = static_cast<uint8_t>(ability);
     if (static_cast<uint8_t>(want - 1) >= kAbilityMax) return false;
+    uint64_t list = 0;
     return any_follower([&](uint64_t id, bool mine) {
         if (!(guest::call(c, base() + kResident, id) & 1)) return false;
         for (uint64_t slot = 0; slot < 2; ++slot) {
             if (static_cast<uint8_t>(guest::call(c, base() + kAbilityOf, id, slot)) != want) continue;
             *own = mine;
+            if (hit) *hit = hit_of(c, id, list);
             return true;
         }
         return false;
-    });
+    }, &list);
 }
 
 }  // namespace nxrt::games::pkp::coop::party

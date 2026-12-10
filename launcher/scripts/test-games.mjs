@@ -43,7 +43,7 @@ check(gameForPage(coop, 'kit') === null, 'a page of no game stays where it is');
 check(shownIn({}, 'coop') && shownIn({ games: ['recompia'] }, 'recompia') && !shownIn({ games: ['recompia'] }, 'coop'), 'shownIn');
 const rowIds = (id) => sectionsIn(id).flatMap((s) => s.groups.flatMap((g) => g.rows.map((r) => r.id)));
 const all = SECTIONS.flatMap((s) => s.groups.flatMap((g) => g.rows.map((r) => r.id)));
-check(all.filter((id) => !rowIds('recompia').includes(id)).every((id) => /_art_credit$/.test(id)), "Recompia shows every row but the credits of the other games' art");
+check(all.filter((id) => !rowIds('recompia').includes(id)).every((id) => /_art_credit$|^griddb_|^look_art$/.test(id)), "Recompia shows every row but the other games' art: its credits and the Background picker");
 const co = new Set(rowIds('coop'));
 for (const id of ['online_presence', 'online_name', 'online_events', 'save_dir', 'backup_minutes', 'profiles_note', 'game_clock', 'setup_again', 'game_files', 'repair', 'without_mods', 'testing_help', 'steam_game', 'game_dir']) {
   check(!co.has(id), `Co-op hides ${id}`);
@@ -69,7 +69,7 @@ check(installGameOf(gameOf('coop')).id === 'recompia' && installGameOf(gameOf('z
 check(setsUp(gameOf('recompia')) && setsUp(gameOf('coop')) && !setsUp(gameOf('zonith')), "only Recompia's product is set up (and asked about at start) by the launcher");
 check(PRODUCTS.filter((p) => p.signin).map((p) => p.id).join() === 'recompia', 'the online account belongs to Recompia only');
 check(GAMES.filter((g) => g.feature).every((g) => !g.install && g.feature.title && g.feature.text), "a featured game is one its install game's Home leads to");
-check(Object.values(LOOKS).every((l) => l.name && l.credit), 'every fixed look names its art credit');
+check(Object.values(LOOKS).every((l) => l.name && l.arts.length >= 1 && l.arts.length <= 4 && l.arts.every((a) => a.artist && /^https:\/\/cdn2\.steamgriddb\.com\/hero\/[0-9a-f]{32}\.png$/.test(a.url))), 'every fixed look links one to four SteamGridDB heroes, each with its artist');
 check(GAMES.filter((g) => g.look).every((g) => LOOKS[g.look]), 'every fixed look a game uses is known');
 
 // Settings in each game: launcher-wide sections everywhere, game sections only where the game has game settings

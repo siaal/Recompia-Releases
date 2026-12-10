@@ -133,4 +133,10 @@ void mt_net_init(void);
 void mt_net_frame(MtLoader *L);
 void mt_net_forget(MtLoader *L);
 
+/* ---------------------------------------------------------------- deferred calls and questions to the player (mt_ask.c) */
+void mt_ask_init(void);
+void mt_ask_frame(MtLoader *L);
+void mt_ask_forget(MtLoader *L);
+uint64_t mt_time_ns(void);   /* a clock that only goes forward (mt_util.c) */
+
 #endif

@@ -273,6 +273,20 @@ constexpr uint32_t kLookItemFirst = 2400, kLookItemCount = 25;
 constexpr uint64_t kSaveGateHistory = 0x73b1aa;
 constexpr uint64_t kSaveGateMirror = 0x1718470;
 constexpr uint32_t kGateCount = 0x20;
+// ---- the player's move power-ups (m_PokemonSkill, CMNDAT; the journal's player watcher) ----
+// kSkillCount records of kSkillSize from save root + kSaveSkills. The first record's fields are the generated field table's
+// (pkp_coop_schema.inc, offsets back to back); the record stride is the save file's (field_paths.tsv: 4 x 0x3d4), likely in memory
+// too. Each field has a "ForNotMyWorld" twin, the value the game keeps while the player is in another player's world. Which one a
+// food item writes, and which one a Link Play visitor reads, is not read yet.
+constexpr uint64_t kSaveSkills = 0x250c58;
+constexpr uint64_t kSkillSize = 0x3d4;
+constexpr uint32_t kSkillCount = 4;
+constexpr uint32_t kSkillMoves = 0x3d;           // entries per array, likely one per move (0xf4 / 0x7a / 0x3d bytes = 61 x 4 / 2 / 1)
+constexpr uint64_t kSkillPP = 0x0, kSkillPPOther = 0x2;                  // u16 m_PowerPointValue (+ForNotMyWorld)
+constexpr uint64_t kSkillUses = 0x4, kSkillUsesOther = 0xf8;             // 0xf4 bytes m_EnhancedNum (u32 per move, likely)
+constexpr uint64_t kSkillUsesMax = 0x1ec, kSkillUsesMaxOther = 0x266;    // 0x7a bytes m_EnhancedNumMax_v2 (u16 per move, likely)
+constexpr uint64_t kSkillOn = 0x2e0, kSkillOnOther = 0x31d;              // u8[0x3d] m_IsEnhanced
+constexpr uint64_t kSkillSuper = 0x35a, kSkillSuperOther = 0x397;        // u8[0x3d] m_isSuperEnhanced
 // ---- Life Coins and challenges (town goals; modding-docs coop-v2/MONEY-RE.md) ----
 constexpr uint64_t kSaveMoney = 0x7416ac;        // save root: u32 Life Coins (CMNDAT; getter 0x645ee8, setter 0x645ebc caps it)
 constexpr uint32_t kMoneyMax = 999999;
@@ -307,6 +321,9 @@ constexpr uint32_t kCharaCount = 1050;           // chara 0..1049 (the save's ch
 // order out) reads it and returns at once on a visitor (0x376c4) and, online, for an actor that is not IsMine (vt+0x478).
 // modding-docs coop-v2/ESCORT-WALK-RE.md
 constexpr uint64_t kAiState = 0x7b26e8, kAiStateSize = 0x1e0, kAiStateOrder = 0x40, kAiStatePriority = 0x78;
+// u8 +0xb of the same record, from the save root (STGDAT m_saveStage): the roster flag 0x2c0998, "the chara is in this world"; the
+// population candidates need it before m_Home (modding-docs coop/HOME-RE.md 19, 51; meaning likely)
+constexpr uint64_t kAiStateRoster = 0xb;
 
 // ---- m_CraftRefine: a character's item-making job, per chara (< kCharaCount), kCraftWorkSize bytes (VISITOR-SERVICES-RE) ----
 // Save root +: the own records (a host, offline), or a visitor's copy of the host's. Every reader selects on the visitor bit (and on
@@ -346,9 +363,31 @@ constexpr uint64_t kSaveTownFlags = 0x4a27cc, kSaveTownTargets = 0x4a32e0;
 constexpr size_t kTownRecordBytes = 0x400;
 constexpr uint64_t kSaveStageFlags = 0x4a26cc;
 constexpr size_t kStageFlagsBytes = 0x100;
+// m_story +0x52c m_storyStageState (8 bytes per stage 0..31). Bit 0 of byte stage * 8: the stage's story building stands in state 1,
+// set (state 1) or cleared (state 2) with the building's own state vt+0x2b0 by contents action 0x122a (0x12e1d0) and event command
+// 0x9f (0x44a724), read live by 0x114c1c from the PC object (0x7d4174, 0x7d4bfc). Quest effect 0x22 (0x122a8c, stage 2 only) sets
+// bit 1 of byte 0x10. No other writer in the lift; the co-op group record carries these bits (field 11).
+constexpr uint64_t kSaveStoryStageState = 0x4a2bcc;
+constexpr size_t kStoryStageStateBytes = 0x100, kStoryStageStride = 8, kStoryStageEffectByte = 0x10;
+constexpr uint8_t kStoryStageBuilt = 0x01, kStoryStageEffect22 = 0x02;
+// m_stageHistoryVer2 (0x34 bytes per stage 0..31), its byte +1: bit 2 "a home is registered in this stage" (getter 0xabe940, stages
+// 1..31; set for the current stage only by the registered point gimmick 0x7df8b0 / 0x7e02e8, never on a visitor), bit 4 "visited"
+// (pkp_coop_unlocks.cpp). Bit 2 is read only by the map / Return Home page (0xfbbb6c, 0xfc6c38, 0xfc7170, 0xfc74e0); the co-op
+// group record carries it (field 12, the home areas).
+constexpr uint64_t kSaveStageHistory = 0x6d7775;
+constexpr size_t kStageHistoryStride = 0x34, kStageHistoryStages = 32;
+constexpr uint8_t kStageHistoryHome = 0x04;
 // m_storyQuestUIState (u8 per mission row 1..200, written by 0x1188c0), the co-op group record's (pkp_coop_group.cpp).
 constexpr uint64_t kSaveMissionUi = 0x4a4100;
 constexpr size_t kMissionUiBytes = 0x100;
+// The co-op history census's watched rows (pkp_coop_census.cpp; modding-docs coop-v2/HISTORY-CENSUS-RE.md): m_cropHistory (only
+// writer 0x1f21b8), m_honeyItemHistory {u16 species, u16 option[4]} (a visitor's mirror R+0x17184b2, likely; zeroed by 0x9a8fc8 ->
+// 0x5bf3cc) and the once-only m_RelicCompleteEventWatchedFlag (no writer found).
+constexpr uint64_t kSaveCropHistory = 0x6d7374;
+constexpr size_t kCropHistoryBytes = 0x400;
+constexpr uint64_t kSaveHoneyGift = 0x73b1ca, kSaveHoneyGiftMirror = 0x17184b2;
+constexpr size_t kHoneyGiftBytes = 0xa;
+constexpr uint64_t kSaveRelicWatched = 0x7416de;
 constexpr uint64_t kSaveHintGroups = 0x7416bc;
 constexpr size_t kHintGroupsBytes = 0x10;
 // ---- co-op friendship (pkp_coop_friendship.cpp): a creature's 0x180-byte record, per chara (< kFriendCount), save root + ----
@@ -358,7 +397,9 @@ constexpr uint64_t kFriendOwn = 0x120, kFriendHostCopy = 0x14c2d28, kFriendCloud
 constexpr uint32_t kFriendCount = 0x41a;
 constexpr uint64_t kFriendPoints = 0x2c;     // u16, the friendship points (0x31fb00 reads, 0x3bb660 writes)
 constexpr uint64_t kFriendMeter = 0x2e;      // u16, filled at a friendship level-up (0x3bc034), emptied by the reward list
-constexpr uint64_t kFriendGift = 0x175;      // u8 once-gate of a gift's friendship (0x46e308)
+constexpr uint64_t kFriendGift = 0x175;      // u8 once-gate of a gift's friendship (0x46e308; m_bDailyPresent)
+constexpr uint64_t kFriendEatGate = 0x176;   // u8 once-gate of the eat step's meter add (0x333be0 reads it, sets it after the add;
+                                             // m_bDailyAddThankPointByPresent): the eat's reaction 0x333fa0 runs either way
 constexpr uint64_t kFriendDaily = 0x177;     // u8 once-gate of the talk / play friendship (0x4aae54 slot 174 and five more callers)
 constexpr uint64_t kFriendAcquainted = 0x178;   // u8 "ours" with no parents (0x28538c reads; 0x296770 on Cloud Island, 0x3b83c4 set)
 constexpr uint64_t kFriendFlag17a = 0x17a;   // u8 set by script callback slot 175 (0x4ab268)
@@ -373,11 +414,21 @@ constexpr uint64_t kSendGate = 0x25af7c;            // () -> u8 NM+0xb3348, the 
 constexpr uint64_t kBuildDoneNotice = 0x136308;     // (SC, s8 type >= 1): contents notice kind 23 "building completed" on list kBuildListDone
 constexpr uint64_t kBuildTypeSlot = 0x5a8;          // building vt+: (obj) -> s8 its building type (id 1..0x7f)
 constexpr uint64_t kBuildState = 0x51, kBuildSlot = 0x59;   // building +: s8 its build state (0xc done), u8 its build record (0xff none)
+constexpr uint64_t kBuildStep = 0x57;   // building +: u8 its scaffold step, advanced only past the tick 0x86adb0's gates (BUILD-KIT-TIMER-RE.md)
 // The stage data's 16 build records, **(main + kCharaStatusRoot) + kBuildRecords + i * kBuildRecordSize: +0 the object's 6-byte key
 // (0x7716c0 takes a pointer to it), +6 bit 0 active, +0x18 s8 the state SetBuildState mirrors (0x129b40, BUILDING-RE 2).
 constexpr uint64_t kBuildRecords = 0xa316b0, kBuildRecordSize = 0x30, kBuildRecordActive = 6, kBuildRecordState = 0x18;
 constexpr uint32_t kBuildRecordCount = 16;
 constexpr uint64_t kPlacedObjectByKey = 0x7716c0;   // (&6-byte key) -> the placed object, or 0 (a tree lookup)
+// Building vt+0x6b8, the completer (obj): state 9 -> 0xc. Host arm: SetBuildState(obj, 0xc, 0xff, 0), kBuildDoneNotice, +0x61 = 1;
+// visitor arm: 0xb here, 0xc sent. Does not check +0x51 == 9 (its caller does); reads no cutscene or runner state.
+constexpr uint64_t kBuildConfirm = 0x863d48;
+// Building vt+0x4b8 (obj), one slot, two bodies (lift c_049; caller not settled statically: no 1-argument vt+0x4b8 call found).
+// kBuildComplete, class 0x327d8d8: type vt+0x5a8 < 1 returns; row +0x40 == 7 calls vt+0x6c0; then the same two arms as kBuildConfirm
+// (host: SetBuildState(obj, 0xc, 0xff, 0), kBuildDoneNotice, +0x61 = 1; visitor: +0x51 = 0xb, tail vt+0x4f8(obj, 0xc)). No state test.
+// 0x8739f8, classes 0x327cf68 / 0x327e248: if vt+0x890(obj), host SetBuildState(obj, 0xa, 0xff, 0), visitor vt+0x4f8(obj, 0xa).
+constexpr uint64_t kBuildComplete = 0x85ec8c;
+constexpr uint64_t kBuildVtComplete = 0x4b8;        // building vt+: the slot both bodies above fill
 constexpr uint64_t kQuestStage = 0x11ac38;          // (quest id) -> u8 the quest's stage (its row +0xad)
 // ---- the contents scheduler SC = *(*(main + kGameState) + kContentsScheduler) (RE-Q5-Q11-Q14-scheduler.md 14.1) ----
 constexpr uint64_t kContentsScheduler = 0xd8;
@@ -427,6 +478,13 @@ constexpr uint64_t kContentsPoolCount = 0x6cb30, kContentsPool = 0x6cb38, kConte
 constexpr uint32_t kContentsPoolMax = 600;
 constexpr uint64_t kContentsRecActions = 0x40, kContentsRecProgress = 0x48, kContentsProgId = 8, kContentsProgState = 0xc;
 constexpr uint8_t kContentsProgSpent = 2;
+// Progress u8 +0xe flags: bit 0 an edge record is done; bit 1 the record was queued to run, set only by the queue paths 0x133020 (the
+// poller's fill) and 0x132a40 (the resume) beside the record's queued bit and progress state 1, and read by the condition 0x1266a0
+// (leaf kCondRecordRan, "record N ran"). A record's +0x2c bit 0 (kContentsRecState) is its edge done bit.
+constexpr uint64_t kContentsProgFlags = 0xe;
+constexpr uint8_t kContentsProgRanBit = 0x2;
+constexpr uint16_t kContentsRecDoneBit = 0x1;
+constexpr uint64_t kContentsRecRuns = 0x22;   // u16: the record's finished runs since its content's load
 constexpr uint64_t kContentsEntryRecCount = 0x12e8, kContentsEntryRecs = 0x12f0;
 constexpr uint64_t kContentsFiles = 0x6a5a8, kContentsFileLoaded = 0x28, kContentsFilePtr = 0x30;
 constexpr uint32_t kContentsFileMax = (kContentsPoolCount - kContentsFiles) / 8;   // the table ends at the pool's count
@@ -435,11 +493,64 @@ constexpr uint32_t kContentsFileMax = (kContentsPoolCount - kContentsFiles) / 8;
 constexpr uint64_t kSceneEndedNotice = 0x1356b8, kFirstResidentOf = 0x28cc60, kWalkToPoint = 0x11a544;
 constexpr uint32_t kCondRecordRan = 0x1, kCondBuildDone = 0x5eb, kCondCharInBox = 0xd52;
 constexpr uint32_t kActPlayScene = 0x7d0, kActWalk = 0xdc3;
+// ---- a content's own saved state (pkp_contents_state.h) ----
+// Each content entry keeps a 0x540-byte block in the save, found from the entry's u32 +0 (its save slot): slots 0..4 at
+// R + kContentSaveCommon + slot * kContentSaveBlock (CMNDAT), 5..44 at R + kContentSaveStage + (slot - 5) * kContentSaveBlock
+// (STGDAT), 45 and up at R + kContentSaveCommon. Inside: +0x330 s32 counters[32], +0x3b0 flag bits[32] (bit f & 7 of byte f >> 3),
+// +0x3fc timers[16] x 0x14 (+0 float seconds, +4 u32 running). Six actions write it, and nothing else: each handler is
+// (words, entry index), checks the entry (alive, status <= 2) and its argument range, then stores; no call but 0x12be94's setter
+// 0x12bf24, no role test (REA / capstone of 0x12be94, 0x12bfb8, 0x12c074, 0x12c12c, 0x12c1e4, 0x12c2a4 and their cases in 0x12f690):
+//   [0x1, flag 0..31, 1 set | 2 clear]   0x12be94   flag      [0xa, timer 0..15]   0x12bfb8   timer running = 1
+//   [0x14, counter 0..31, n]             0x12c1e4   counter += n   [0xb, timer]   0x12c074   timer running = 0
+//   [0x15, counter 0..31, n]             0x12c2a4   counter = n    [0xc, timer]   0x12c12c   timer seconds = 0
+// Leaf [0xa, negate, flag, 1 set | 2 clear]: 0x1267b4 reads the bit through 0x126868(entry, flag).
+constexpr uint32_t kActContentFlag = 0x1, kActContentTimerOn = 0xa, kActContentTimerOff = 0xb, kActContentTimerZero = 0xc;
+constexpr uint32_t kActContentAdd = 0x14, kActContentSet = 0x15;
+constexpr uint64_t kContentFlagAction = 0x12be94, kContentTimerOnAction = 0x12bfb8, kContentTimerOffAction = 0x12c074;
+constexpr uint64_t kContentTimerZeroAction = 0x12c12c, kContentAddAction = 0x12c1e4, kContentSetAction = 0x12c2a4;
+constexpr uint32_t kCondContentFlag = 0xa, kContentFlagCount = 32, kContentCounterCount = 32, kContentTimerCount = 16;
+constexpr uint32_t kContentFlagSet = 1, kContentFlagClear = 2;
+constexpr uint64_t kContentSaveCommon = 0x6a54f0, kContentSaveStage = 0x9659a0, kContentSaveBlock = 0x540;
+constexpr uint64_t kContentCounters = 0x330, kContentFlags = 0x3b0, kContentTimers = 0x3fc, kContentTimerSize = 0x14;
+constexpr uint64_t kContentTimerRunning = 4;
+constexpr uint32_t kContentSaveStageSlot = 5, kContentSaveSlotEnd = 45;
 // ---- a content's "play scene" command 2000 (pkp_coop_contents.cpp) ----
 // kPlayScene(cmd) queues the scene, u16 at cmd + kPlaySceneCmdScene (valid 1..kPlaySceneMax), with 0x2e6ce0. Its only caller is
 // the content interpreter's case 0x12fa1c, so a call that returns to kPlaySceneFromRecord is a record's run.
 constexpr uint64_t kPlayScene = 0x12b544, kPlaySceneCmdScene = 4, kPlaySceneFromRecord = 0x12fa20;
 constexpr uint32_t kPlaySceneMax = 2999;   // scene ids 1..2999 (0x3ad540's bound 0xbb7 too)
+// ---- an event chain that ends faded out (pkp_coop_fadeout.cpp; RE in its header) ----
+// The fades: kFadeIn(s0 seconds, w0 layer, w1, w2, w3) as the runner's cleanup calls it (1.0, slot, 0, 0, 0); kFadeIsOut(layer) is
+// true while that layer's fade stands out (black); kFadeBusy(layer) while a fade runs. The cleanup's tail gates (0x480124..0x4801dc):
+// runner +kRunnerFlags bit 1 clear, byte FM + kFieldFadeHold == 0 (FM = *(main + kFieldMgr)), no stage-change request,
+// kMinigameHalves(X) >= 2 and X + kMinigameMode >= 2 (X = *(main + kMinigame)), slot == 0xbde18() (always 0).
+constexpr uint64_t kFadeIn = 0xa9fa34, kFadeIsOut = 0xaa01c8, kFadeBusy = 0xa9ff4c;
+constexpr uint64_t kRunnerFlags = 0x2006, kRunnerSlot = 0x2000;   // runner (kEventRunners above) +: u16 flags, u8 slot
+constexpr uint64_t kFieldMgr = 0x3561900, kFieldFadeHold = 0x327f19;
+constexpr uint64_t kMinigame = 0x35616e8, kMinigameHalves = 0xd7818, kMinigameMode = 0x510;
+// ---- rooms: a house / the Center entered through its door (#1220; RE in pkp_coop_fadeout.h) ----
+// The room manager *(main + kRoomMgr) holds one room sequence per local player p at + kRoomSeq + p * kRoomSeqSize (p 0 or 1). Sequence
+// +: u32 state (0..9 entering 0x95a608, 10..19 leaving 0x95b258, kRoomSeqIdle and up (-1) idle), u32 the host's answer (-1 asked,
+// 1 granted, set by 0x95d120 from AccessRoom_Response), u32 room key (the door's), f32 the game's own timer of states 2..6.
+constexpr uint64_t kRoomMgr = 0x3577da0, kRoomSeq = 0x4810, kRoomSeqSize = 0x80;
+constexpr uint64_t kRoomSeqState = 0x60, kRoomSeqAnswer = 0x64, kRoomSeqKey = 0x44, kRoomSeqTimer = 0x6c;
+constexpr uint32_t kRoomSeqIdle = 0x14;
+// The room entry 0x7b25a0(mgr, w1 player, x2 record: +8 u32 room id, +0xc u32, +0x10 u8 kind, +0x12 u8), the room exit
+// 0x7b3ca0(mgr, w1 player, w2 room index + 1, ...); the host's AccessRoom_Request handler 0x54dde4(msg: +0x34 u8 member,
+// +0x38 u32 room, +0x40 u8 kind 0 enter / 1 leave / 2) and a member's AccessRoom_Response apply 0x54e0ac(msg: +0x34 u32 room,
+// +0x38 u8 result, +0x39 u8, +0x3a u8 granted); the answer setter 0x95d120(seq, w1, w2).
+constexpr uint64_t kRoomEnter = 0x7b25a0, kRoomLeave = 0x7b3ca0, kRoomAskHost = 0x54dde4, kRoomAnswer = 0x54e0ac, kRoomAnswerSet = 0x95d120;
+// What else the cleanup releases for its slot (RE: CAMERA-HOLD-RE). The slot hold table T = *(main + kSlotHolds), row = T + slot * kSlotHoldRow:
+// kSlotHoldCount entries of {u8 flag at row + kSlotHoldFlag + 8 i, u32 kind at row + kSlotHoldKind + 8 i}, u8 row + kSlotHoldTop the entry
+// 0x10a2c4 picked as the top one. A script command sets one (0x43b0e0 -> 0xc8b68, kind 6); kSlotHoldRelease(slot, s0 -1.0) clears the
+// entries of kind kSlotHoldScript and re-picks the top (the cleanup 0x480100 and the script's release command are its only callers).
+// Also in the cleanup: character +kCharState bit kCharEventBit cleared (0x47f3b0), the object at runner +kRunnerObject let go (0x47fa28).
+constexpr uint64_t kSlotHolds = 0x35618e0, kSlotHoldRow = 0x40, kSlotHoldFlag = 0x18, kSlotHoldKind = 0x1c, kSlotHoldTop = 0x48;
+constexpr uint64_t kSlotHoldRelease = 0xca1e8;
+constexpr uint32_t kSlotHoldScript = 6, kSlotHoldCount = 6;
+constexpr uint64_t kCharState = 0x2426, kRunnerObject = 0x1f50, kInputLockBytes = 0xa9ea;   // kInputLockBytes: 3 bytes, lock bit id i = bit i
+constexpr uint8_t kCharEventBit = 0x08;
+constexpr uint64_t kTimeZonePhase = 0x4a4402;   // save root +: m_eTimeZoneDirectionPhase (1: the clock tick 0x1f9e68 still fades in)
 // ---- id bounds, one definition each (census A-251; pkp_coop_schema.h checks the ones the generated field table counts) ----
 constexpr uint32_t kCreatureMax = 0x3ff;   // creature data ids 1..0x3ff
 constexpr uint32_t kDexMax = 999, kHabitatMax = 500, kTipMax = 0x1f3;   // dex no. 1..999, habitat 1..500, tip / tutorial id 1..0x1f3
@@ -771,6 +882,7 @@ constexpr uint64_t kLoadJob = 0x5a8748;
 constexpr uint64_t kLoadEntryKind = 0xc;
 // The post-STGDAT-load fix-up (R), called from stage start 0xb2920 (at 0xb29d4) only when GM+0x24 == 1, before the actors spawn.
 constexpr uint64_t kLoadFixup = 0x5af540;
+constexpr uint64_t kArrivalEvent = 0x24319c;   // the stage loader's arrival step: w1 = event 0x1084 / 0x1085 before the start 0x2400e0 (#1200)
 // ---- the area entry and the trip window (pkp_coop_entry.cpp; modding-docs coop-v2/sync-overhaul RE-Q1-Q2-stage-entry.md) ----
 // The trip act step (record): files every trip of a record (only caller 0xbb22c); u32 record + kTripActKind is the record's kind
 // (0 offline move, 1 host move, 2 member move, 5 planned trip, ...). It sets GM+0x50 = 1, so the loader reads CMNDAT again.

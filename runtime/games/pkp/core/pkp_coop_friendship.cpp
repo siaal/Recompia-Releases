@@ -92,6 +92,7 @@ constexpr uint64_t kCompHandle = 8, kCompChara = 0xc;
 constexpr uint64_t kGiftReturn = 0x46e7c4;   // the gift 0x46e308's bl 0x3a89fc returns here
 constexpr uint64_t kCompletionReturn = 0x6194b0;   // the request completion 0x619410's bl 0x3a89fc returns here: never sent
 constexpr uint64_t kTalkEventReturn = 0x48224c;    // the talk event step 0x481e2c's: dropped when another player holds the talk
+constexpr uint64_t kGiftActorAt = 0x1fc;           // 0x2197a0 at midhook 0x21c46c: sp + : the gift's u16 actor id (0x46e308's x0)
 // Event runner (ER + slot * 0x2010): u16 +0x1a86 the subject, u16 +0x10 the event, u8 +0x2000 the slot. At 0x48224c x19 is
 // &runner+0x1a86: 0x481e2c's x2, moved to x19 before its first call (0x481e94) and callee-saved to this bl.
 constexpr uint64_t kRunnerSubject = 0x1a86, kRunnerEvent = 0x10, kRunnerSlot = 0x2000;
@@ -330,10 +331,33 @@ int on_gift_apply(::Ctx* c) {
     // (0x21c464), both written to the context at the call 0x77ecb0 just before (callee-saved, unchanged by it).
     // The story waits on this gain: quest 9's contents (#7136 record 0x47, condition 0x884 op 2: +0x2c >= n) need the points of data
     // id 13 >= 10 or of data id 28 >= 15 before record 0x49 gives data id 44 the scene 103, whose end closes quest 9.
+    // The once-gates are logged with it (2026-12-03 report: a favourite food gave no heart "sometimes"): +0x175 set makes 0x46e308
+    // skip the gain (the creature had a gift's friendship today, from any player: the record is the group's), +0x176 was tested
+    // by the eat step 0x333be0 that ran just before (0x21c440) and set by it when it added the meter. The actor id is at sp+0x1fc
+    // (stored at 0x21c450 from sp+0x240 for this call's x0).
     if (!authority_here() || !link::in_session() || (c->x[0] & 1)) return 0;
     c->x[0] = 1;
-    NXLOG_I(kTag, "Co-op friendship: a member's talk gift (item %u x%u) is re-run here with its friendship part",
-            static_cast<unsigned>(c->x[23] & 0xffff), static_cast<unsigned>(c->x[20] & 0xff));
+    State& s = st();
+    const uint64_t id_at = c->x[31] + kGiftActorAt;
+    uint64_t rec = 0;
+    uint32_t chara = 0;
+    if (guest::ok(id_at, 2)) {
+        s.handle_arg = guest::rd<uint16_t>(id_at);
+        const uint64_t comp = guest::call(c, base() + kComponentOf, reinterpret_cast<uint64_t>(&s.handle_arg));
+        if (comp && comp != base() + kNoComponent && guest::ok(comp, kCompChara + 4)) {
+            chara = guest::rd<uint32_t>(comp + kCompChara);
+            rec = guest::call(c, base() + kRecordOf, comp);
+        }
+    }
+    if (guest::ok(rec, layout::kFriendSize))
+        NXLOG_I(kTag, "Co-op friendship: a member's talk gift (item %u x%u) to actor 0x%04x (chara %u) is re-run here with its friendship "
+                "part: gift gate +0x175 %u (%s), eat gate +0x176 %u after the eat step, points %u", static_cast<unsigned>(c->x[23] & 0xffff),
+                static_cast<unsigned>(c->x[20] & 0xff), s.handle_arg, chara, guest::rd<uint8_t>(rec + layout::kFriendGift),
+                guest::rd<uint8_t>(rec + layout::kFriendGift) ? "set: no gain, the group had a gift's friendship with it today" : "clear: it gains",
+                guest::rd<uint8_t>(rec + layout::kFriendEatGate), guest::rd<uint16_t>(rec + layout::kFriendPoints));
+    else
+        NXLOG_I(kTag, "Co-op friendship: a member's talk gift (item %u x%u) is re-run here with its friendship part (its creature's "
+                "record not found here: gates not read)", static_cast<unsigned>(c->x[23] & 0xffff), static_cast<unsigned>(c->x[20] & 0xff));
     return 0;
 }
 

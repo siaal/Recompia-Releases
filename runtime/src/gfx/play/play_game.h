@@ -95,6 +95,11 @@ struct GameFrame {
     Ctx play_ctx = Ctx::Play;        // the context while the game is in play
 };
 
+struct MenuInput {
+    Act press = Act::None;           // one menu action to pulse
+    float stick_x = 0, stick_y = 0;  // additional left-stick input while a menu is up
+};
+
 struct GameStatus {
     const char* aim = "";            // why the mouse aim does or does not apply now (settings page)
     double pitch_rad = 0;            // the view pitch the aim holds
@@ -124,8 +129,8 @@ struct GamePlay {
     void (*frame)(bool in_game, double step_seconds, GameFrame* out) = nullptr;
     DisplayLive (*display_live)() = nullptr;                     // what the display hooks use (the menu pointer's geometry)
     uint32_t (*display_hook_calls)() = nullptr;
-    // The menu pointer on the game's own menus (menu_mouse.h, the game side): once per frame, the button the click stands for.
-    Act (*menu_frame)(bool menu_up, const mm::Geometry& g) = nullptr;
+    // The menu pointer on the game's own menus (menu_mouse.h, the game side): once per frame, its action and optional pointer input.
+    void (*menu_frame)(bool menu_up, const mm::Geometry& g, MenuInput* out) = nullptr;
     bool (*menu_over_value)() = nullptr;                          // the pointer is over a slider's track: the wheel steps its value
     bool (*menu_active)() = nullptr;                              // the menu hooks saw an active pointer this frame
     // Once per frame before the context is decided: true while one of the game's menus is up although the game is in play (it keeps calling

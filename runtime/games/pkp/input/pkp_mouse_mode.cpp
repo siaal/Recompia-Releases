@@ -40,14 +40,6 @@ int hook_mm_style(::Ctx* c, uint64_t, void*) {
     if (mm_local(c->x[19])) c->x[0] = 1;
     return 0;
 }
-int hook_mm_option(::Ctx* c, uint64_t, void*) {
-    if (mm_local(c->x[19])) c->x[0] = 1;
-    return 0;
-}
-int hook_mm_start(::Ctx* c, uint64_t, void*) {
-    if (mm_local(c->x[19])) c->x[8] |= 1;
-    return 0;
-}
 
 // The game's screen size (its render size), 0 x 0 when it is not there yet.
 void mm_screen(const State& s, int* w, int* h) {
@@ -88,11 +80,12 @@ int hook_mm_sprite(::Ctx* c, uint64_t, void*) {
 // screen).
 // The game's own mouse mode (#367): its per-player mode update asks 0x71002fa6ac "is mouse mode allowed" before it runs the detector (30
 // frames of the mouse on its surface) and keeps asking while the mode is on. That check answers no unless the pad style is two detached
-// Joy-Cons (0x710112ac60 == 1) and the save's mouse option bit is set; the PC pad is a Pro Controller, so the key moved nothing in the game.
-// While the request is on (or [input] jc2_mouse = on) and the game is in play, the mid hooks below make the check see two Joy-Cons and the
-// option on for the local player, and the turn-on (0x71002fa8b0) see the option too: the game switches to Rock Smash, shows its pointer and
-// aims every tool with it, as on a Switch 2 with a Joy-Con 2 on its side. Clicks are the Joy-Con's R and ZR (hid_jc2_mouse.cpp
-// jc2_pad_buttons, after Pikantine): with those the game uses the move at the pointer. The bindings' ZR (left click), which parked this mode
+// Joy-Cons (0x710112ac60 == 1) and Rock Smash is learned (save + 0x6d8310 bit 0 = m_pokeSkillHistory[4] + 4, the skill's learned bit;
+// the turn-on 0x71002fa8b0 tests it again); the PC pad is a Pro Controller, so the key moved nothing in the game.
+// While the request is on (or [input] jc2_mouse = on) and the game is in play, the mid hook below makes the check see two Joy-Cons for the
+// local player: the game switches to Rock Smash, shows its pointer and aims every tool with it, as on a Switch 2 with a Joy-Con 2 on its
+// side. The learned bit stays the game's: before Rock Smash is learned the key does nothing (#882: forcing it handed out Rock Smash).
+// Clicks are the Joy-Con's R and ZR (hid_jc2_mouse.cpp jc2_pad_buttons, after Pikantine): with those the game uses the move at the pointer. The bindings' ZR (left click), which parked this mode
 // in Nov 2026, uses it at the block in front of the character. Its other gates (menus, Link Play roles, busy states, the unlock) stay the
 // game's. When the request ends the check says no again and the game leaves mouse mode itself (restoring the ability).
 // The game unprojects the pointer with its screen size ([[[0x71035aebf0] + 0xf0] + 0x18] + 0x4340 / + 0x4344), not with the pointer range,

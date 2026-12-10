@@ -47,6 +47,10 @@ namespace {
 constexpr const char* kTag = "platform";
 constexpr Uint64 kFullscreenWaitMs = 2000;
 
+const char* mode_name(FullscreenMode m) {
+    return m == FullscreenMode::Borderless ? "borderless" : m == FullscreenMode::Exclusive ? "exclusive" : "windowed";
+}
+
 // All SDL state lives in this file. Everything runs on the thread that created the window.
 bool g_inited = false;
 bool g_quit = false;
@@ -787,6 +791,9 @@ bool visible() { return g_window != nullptr && !window_flag(SDL_WINDOW_HIDDEN); 
 
 bool set_fullscreen(FullscreenMode mode, int w, int h, float hz) {
     if (!g_window) return false;
+    char before[256];
+    describe_window(before, sizeof before);
+    NXLOG_I(kTag, "set_fullscreen(%s, %dx%d @ %.2f Hz) from %s", mode_name(mode), w, h, static_cast<double>(hz), before);
     bool ok = false;
     switch (mode) {
         case FullscreenMode::Windowed:
@@ -814,7 +821,7 @@ bool set_fullscreen(FullscreenMode mode, int w, int h, float hz) {
         }
     }
     if (!ok) {
-        NXLOG_W(kTag, "set_fullscreen(%d) refused: %s", static_cast<int>(mode), SDL_GetError());
+        NXLOG_W(kTag, "set_fullscreen(%s) refused: %s", mode_name(mode), SDL_GetError());
         return false;
     }
 
@@ -824,14 +831,34 @@ bool set_fullscreen(FullscreenMode mode, int w, int h, float hz) {
     while (fullscreen_mode() != mode && SDL_GetTicks() < deadline) pump_events(true, 20);
 
     const bool reached = fullscreen_mode() == mode;
-    if (!reached) NXLOG_W(kTag, "set_fullscreen(%d): SDL did not report the new state within %llu ms",
-                          static_cast<int>(mode), static_cast<unsigned long long>(kFullscreenWaitMs));
+    if (!reached) NXLOG_W(kTag, "set_fullscreen(%s): SDL did not report the new state within %llu ms",
+                          mode_name(mode), static_cast<unsigned long long>(kFullscreenWaitMs));
+    // #1212: requested against reached, with the flags and the display, for a window that went black or "exclusive" in borderless
+    char after[256];
+    describe_window(after, sizeof after);
+    NXLOG_I(kTag, "set_fullscreen(%s): %s; now %s", mode_name(mode), reached ? "reached" : "not reached", after);
     return reached;
 }
 
 FullscreenMode fullscreen_mode() {
     if (!window_flag(SDL_WINDOW_FULLSCREEN)) return FullscreenMode::Windowed;
     return SDL_GetWindowFullscreenMode(g_window) ? FullscreenMode::Exclusive : FullscreenMode::Borderless;
+}
+
+bool describe_window(char* out, int cap) {
+    if (!out || cap <= 0) return false;
+    if (!g_window) {
+        std::snprintf(out, static_cast<size_t>(cap), "no window");
+        return false;
+    }
+    const int number = window_display();
+    Rect d, w;
+    display_bounds(number, &d);
+    window_rect(&w);
+    std::snprintf(out, static_cast<size_t>(cap), "window %s, SDL flags 0x%llx, display %d (%d,%d %dx%d), window rect %d,%d %dx%d",
+                  mode_name(fullscreen_mode()), static_cast<unsigned long long>(SDL_GetWindowFlags(g_window)), number, d.x, d.y, d.w, d.h,
+                  w.x, w.y, w.w, w.h);
+    return true;
 }
 
 #if defined(__ANDROID__)

@@ -785,7 +785,7 @@ uint32_t Volume::commit() {
         for (const std::string& g : others) body += "D " + g + "\n";
         changes += static_cast<int>(others.size());
     }
-    std::vector<std::string> files, dirs;
+    std::vector<std::string> files, dirs, held;
     std::error_code walk;
     for (stdfs::recursive_directory_iterator it(s.work, walk), end; !walk && it != end; it.increment(walk)) {
         std::error_code e2;
@@ -797,7 +797,10 @@ uint32_t Volume::commit() {
             dirs.push_back(g);
             continue;
         }
-        if (hold && hold(root_u8, g)) continue;   // held: the committed file stays; this change goes with the work folder
+        if (hold && hold(root_u8, g)) {   // held: the committed file stays; this change goes with the work folder
+            held.push_back(g);
+            continue;
+        }
         files.push_back(g);
         bool opened = false;
         if (const DWORD fe = flush_path(it->path(), &opened)) {
@@ -840,7 +843,17 @@ uint32_t Volume::commit() {
     s.tomb.clear();
     stdfs::remove_all(s.work, ec);
     stdfs::create_directories(s.work, ec);
-    NXLOG_D("fs", "commit %s: %d changes", root_u8.c_str(), changes);
+    // One line per commit (a game save: minutes apart), the files by their path inside the save, so a log shows which save files a
+    // save reached and which a hold kept as they were (a lost change after a quit is then either never committed, or held).
+    auto names = [](const std::vector<std::string>& v) {
+        constexpr size_t kMaxNames = 24;
+        std::string s;
+        for (size_t i = 0; i < v.size() && i < kMaxNames; ++i) s += (i ? ", " : "") + v[i];
+        if (v.size() > kMaxNames) s += " +" + std::to_string(v.size() - kMaxNames) + " more";
+        return s.empty() ? std::string("none") : s;
+    };
+    NXLOG_I("fs", "save commit: %d changes; written: %s; held (kept as committed): %s", changes, names(files).c_str(),
+            names(held).c_str());
     return 0;
 }
 
