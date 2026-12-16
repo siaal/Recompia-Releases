@@ -23,6 +23,7 @@
 #include "fs_romfs.h"
 #include "nxrt/nup.h"
 #include "fs_volume.h"
+#include "fs_save_overlay.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/gauge.h"
@@ -306,51 +307,134 @@ std::shared_ptr<Service> make_dir(std::vector<fs::DirItem> items) {
     });
 }
 
-std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string label) {
-    return make_iface("nn::fssrv::sf::IFileSystem", [v, label](Service& s) {
-        s.add_cmd(0, "CreateFile", [v](Request& req, Response&) -> uint32_t {
+// The test switches of fs_save_overlay.h, per save command: `ov` null = off. snap(ov, p): the path is the snapshot's to answer (not a
+// kept folder); trace logs each mutation of the disk volume.
+bool snap(const std::shared_ptr<fs::SaveOverlay>& ov, const std::string& p) { return ov && ov->snapshot() && !ov->kept(p); }
+void trace(const std::shared_ptr<fs::SaveOverlay>& ov, const std::string& label, const char* op, const std::string& p, uint32_t r,
+           const std::string& more = "") {
+    if (ov && ov->tracing()) NXLOG_I("fs.trace", "%s %s%s%s -> 0x%x", op, label.c_str(), p.c_str(), more.c_str(), r);
+}
+
+std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string label, std::shared_ptr<fs::SaveOverlay> ov = nullptr) {
+    return make_iface("nn::fssrv::sf::IFileSystem", [v, label, ov](Service& s) {
+        s.add_cmd(0, "CreateFile", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(p, 0);
-            return v->create_file(p, req.arg<int64_t>(8));
+            const int64_t size = req.arg<int64_t>(8);
+            if (snap(ov, p)) {
+                ov->drop("CreateFile", p, (" size " + std::to_string(size)).c_str());
+                return 0;
+            }
+            // A kept file can sit in a folder only the snapshot's image has (the game sees the image's folders and never creates
+            // them): make its parent folders on disk first, or the create fails and the game's next open of the file comes back empty.
+            if (ov && ov->snapshot()) {
+                for (size_t at = p.find('/', 1); at != std::string::npos; at = p.find('/', at + 1)) {
+                    const std::string dir = p.substr(0, at);
+                    uint32_t type = 0;
+                    if (v->entry_type(dir, &type) == 0) continue;
+                    const uint32_t rd = v->create_dir(dir);
+                    NXLOG_I("fs.snap", "CreateFile %s (kept): its folder %s was only in the image: made on disk -> 0x%x", p.c_str(),
+                            dir.c_str(), rd);
+                }
+            }
+            const uint32_t r = v->create_file(p, size);
+            trace(ov, label, "CreateFile", p, r, " size " + std::to_string(size));
+            return r;
         });
-        s.add_cmd(1, "DeleteFile", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(1, "DeleteFile", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(p, 0);
-            return v->delete_file(p);
+            if (snap(ov, p)) {
+                ov->drop("DeleteFile", p);
+                return 0;
+            }
+            const uint32_t r = v->delete_file(p);
+            trace(ov, label, "DeleteFile", p, r);
+            return r;
         });
-        s.add_cmd(2, "CreateDirectory", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(2, "CreateDirectory", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(p, 0);
-            return v->create_dir(p);
+            if (snap(ov, p)) {
+                ov->drop("CreateDirectory", p);
+                return ov->image_dir(p) ? fs::rc::kPathAlreadyExists : 0;
+            }
+            const uint32_t r = v->create_dir(p);
+            trace(ov, label, "CreateDirectory", p, r);
+            return r;
         });
-        s.add_cmd(3, "DeleteDirectory", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(3, "DeleteDirectory", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(p, 0);
-            return v->delete_dir(p);
+            if (snap(ov, p)) {
+                ov->drop("DeleteDirectory", p);
+                return 0;
+            }
+            const uint32_t r = v->delete_dir(p);
+            trace(ov, label, "DeleteDirectory", p, r);
+            return r;
         });
-        s.add_cmd(4, "DeleteDirectoryRecursively", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(4, "DeleteDirectoryRecursively", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(p, 0);
-            return v->delete_dir_recursive(p);
+            if (snap(ov, p)) {
+                ov->drop("DeleteDirectoryRecursively", p);
+                return 0;
+            }
+            const uint32_t r = v->delete_dir_recursive(p);
+            trace(ov, label, "DeleteDirectoryRecursively", p, r);
+            return r;
         });
-        s.add_cmd(5, "RenameFile", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(5, "RenameFile", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(a, 0);
             PATH_OR_FAIL(b, 1);
-            return v->rename_file(a, b);
+            if (snap(ov, a) || snap(ov, b)) {
+                ov->drop("RenameFile", a, (" -> " + b).c_str());
+                return 0;
+            }
+            const uint32_t r = v->rename_file(a, b);
+            trace(ov, label, "RenameFile", a, r, " -> " + b);
+            return r;
         });
-        s.add_cmd(6, "RenameDirectory", [v](Request& req, Response&) -> uint32_t {
+        s.add_cmd(6, "RenameDirectory", [v, label, ov](Request& req, Response&) -> uint32_t {
             PATH_OR_FAIL(a, 0);
             PATH_OR_FAIL(b, 1);
-            return v->rename_dir(a, b);
+            if (snap(ov, a) || snap(ov, b)) {
+                ov->drop("RenameDirectory", a, (" -> " + b).c_str());
+                return 0;
+            }
+            const uint32_t r = v->rename_dir(a, b);
+            trace(ov, label, "RenameDirectory", a, r, " -> " + b);
+            return r;
         });
-        s.add_cmd(7, "GetEntryType", [v](Request& req, Response& rsp) -> uint32_t {
+        s.add_cmd(7, "GetEntryType", [v, ov](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0);
             uint32_t t = 0;
+            if (snap(ov, p)) {
+                if (ov->image_file(p)) t = 1;
+                else if (ov->image_dir(p)) t = 0;
+                else return fs::rc::kPathNotFound;
+                rsp.push<uint32_t>(t);
+                return 0;
+            }
             const uint32_t r = v->entry_type(p, &t);
             if (r) return r;
             rsp.push<uint32_t>(t);
             return 0;
         });
-        s.add_cmd(8, "OpenFile", [v, label](Request& req, Response& rsp) -> uint32_t {
+        s.add_cmd(8, "OpenFile", [v, label, ov](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0);
             std::shared_ptr<fs::VFile> f;
             const uint32_t mode = req.arg<uint32_t>(0);
             const bool write = (mode & (fs::kModeWrite | fs::kModeAppend)) != 0;
+            if (snap(ov, p)) {
+                uint32_t r = ov->open_image(p, mode, &f);
+                if (r && write) {
+                    f = ov->dropped_writer(p, mode);
+                    r = 0;
+                }
+                if (r) {
+                    NXLOG_I("fs.snap", "OpenFile %s (mode %u): not in the snapshot -> 0x%x", p.c_str(), mode, r);
+                    return r;
+                }
+                rsp.push_object(make_file(f, p, v));
+                return 0;
+            }
             uint32_t r = v->open_file(p, mode, &f);
             // A save file opened for writing that is not there: on the console a save job that creates a file and then opens it
             // always finds it, and a game may not check the open's result (it then writes through a handle that was never filled
@@ -373,13 +457,29 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
                 }
                 return r;
             }
+            if (ov) f = ov->traced(f, p, mode, label.c_str());
             rsp.push_object(make_file(f, p, v));
             return 0;
         });
-        s.add_cmd(9, "OpenDirectory", [v, label](Request& req, Response& rsp) -> uint32_t {
+        s.add_cmd(9, "OpenDirectory", [v, label, ov](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0);
             std::vector<fs::DirItem> items;
-            const uint32_t r = v->list_dir(p, &items);
+            uint32_t r = 0;
+            if (snap(ov, p)) {
+                // The image's entries, plus the disk's entries that are kept folders (the root lists both kinds).
+                if (!ov->image_dir(p)) return fs::rc::kPathNotFound;
+                ov->list_image(p, &items);
+                std::vector<fs::DirItem> disk;
+                if (v->list_dir(p, &disk) == 0)
+                    for (const fs::DirItem& it : disk)
+                        if (ov->kept((p == "/" ? "" : p) + "/" + it.name)) items.push_back(it);
+                std::sort(items.begin(), items.end(), [](const fs::DirItem& a, const fs::DirItem& b) { return a.name < b.name; });
+                std::string names;
+                for (const fs::DirItem& it : items) names += " " + it.name;
+                NXLOG_I("fs.snap", "OpenDirectory %s from the snapshot:%s", p.c_str(), names.c_str());
+            } else {
+                r = v->list_dir(p, &items);
+            }
             diag_note_file("dir", (label + p).c_str());
             if (r) return r;
             const uint32_t mode = req.arg<uint32_t>(0);   // 1 directories, 2 files
@@ -389,8 +489,12 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             rsp.push_object(make_dir(std::move(keep)));
             return 0;
         });
-        s.add_cmd(10, "Commit", [v](Request&, Response&) -> uint32_t {
+        s.add_cmd(10, "Commit", [v, label, ov](Request&, Response&) -> uint32_t {
             const uint32_t r = v->commit();
+            if (ov && ov->snapshot())
+                NXLOG_I("fs.snap", "Commit %s -> 0x%x (kept folders only; %llu mutations dropped so far)", label.c_str(), r,
+                        static_cast<unsigned long long>(ov->dropped_count()));
+            trace(ov, label, "Commit", "", r);
             if (r == 0 && v->journalled())   // save data (the RomFS volume is direct): tell the listener the save is on disk
                 if (void (*fn)() = st().commit_listener.load(std::memory_order_acquire)) fn();
             return r;
@@ -411,10 +515,16 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             PATH_OR_FAIL(p, 0);
             return v->clean_dir_recursive(p);
         });
-        s.add_cmd(14, "GetFileTimeStampRaw", [v](Request& req, Response& rsp) -> uint32_t {
+        s.add_cmd(14, "GetFileTimeStampRaw", [v, ov](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0);
             fs::FileTimes t;
-            const uint32_t r = v->file_times(p, &t);
+            uint32_t r = 0;
+            if (snap(ov, p)) {
+                if (!ov->image_file(p)) return fs::rc::kPathNotFound;
+                t = ov->image_times();
+            } else {
+                r = v->file_times(p, &t);
+            }
             if (r) return r;
             rsp.push<int64_t>(t.created);
             rsp.push<int64_t>(t.modified);
@@ -674,7 +784,7 @@ uint32_t open_save(uint8_t space, const SaveAttr& a, bool read_only, std::shared
     auto v = open_save_volume(key, read_only);
     if (!v) return fs::rc::kGenericFailure;
     diag_note_file("save", key.c_str());
-    *out = make_filesystem(v, "save:" + key);
+    *out = make_filesystem(v, "save:" + key, fs::SaveOverlay::for_save(key));
     return 0;
 }
 

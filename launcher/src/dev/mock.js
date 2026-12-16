@@ -152,6 +152,8 @@ const mockPacks = [
 let mockGame = params.get('game') || 'recompia';   // &game=<recompia|coop|zonith|crest> opens that game
 let mockOnline = { online_asked: false, online_name: '', online_salt: 'mock-salt' };   // the switch itself is pkp.online_presence
 let mockRepair = null;
+let mockWorldFolders = [{ name: 'Demo World', path: 'D:/WorldServers/Demo World', has_save: true }];
+let mockWorldServer = { running: false, ready: false, port: 47620, worldDir: '', logPath: '', exitCode: null, logTail: [] };
 // the online account (cloud_signin.rs): &account=off|signed_out|signed_in|expired (default signed_out). A sign-in approves itself after a
 // few seconds (5 browser, 12 phone; &hold=1: never, to look at the waiting steps). The QR code is a made-up pattern in the shape and size
 // signin.rs draws (4 px a module), so safeQr takes it; it does not scan. Signed out or expired, the launcher starts on the sign-in screen
@@ -209,30 +211,6 @@ const mockBackups = [
   { version: 1, name: '20261108-143000-auto', created: '2026-11-08T19:30:00Z', kind: 'auto', key: 'k', profile: 'Player', files: 6, bytes: 17825792, hash: 'a' },
   { version: 1, name: '20261108-142000-auto', created: '2026-11-08T19:20:00Z', kind: 'auto', key: 'k', profile: 'Player', files: 6, bytes: 17825000, hash: 'b' },
 ];
-// co-op saves as coop_cmds.rs CoopView sends them. &coop=<state>: none | solo (one player) | many (default: one joined, one made here) |
-// long (long names) | mismatch (the last start found a host with other mods) | build (another version)
-const coopState = params.get('coop') || 'many';
-const ASH = { id: 'a1', name: 'Ash' }, MISTY = { id: 'b2', name: 'Misty' }, BROCK = { id: 'c3', name: 'Brock' }, DAWN = { id: 'd4', name: 'Dawn' };
-const coopView = (name, members, me, { hostId = members[0].id, split = false, peers = split, savedAt = 0 } = {}) => ({
-  profile: { version: 1, id: `c${name.replace(/\W/g, '').toLowerCase()}`, name, account_uid: '0'.repeat(32), room_code: 'K7QM-2XRA-9DPH-TV4E', relay: split ? '' : '192.0.2.10:47610', members, me, split },
-  host: { host: hostId, role: hostId === me ? 'host' : 'visit', own: { seq: 0, saved_at: savedAt }, peers_known: peers },
-  folder: `D:/Games/coop-saves/c${name}`, creator: members[0].id === me, saved_at: savedAt, created: 1763300000,
-});
-const mockCoop = {
-  none: [],
-  solo: [coopView('Our island', [ASH], 'a1')],
-  many: [coopView('Island', [ASH, MISTY], 'b2', { savedAt: 1763390000 }), coopView('Beach weekend', [ASH, BROCK, DAWN], 'a1', { hostId: 'c3', peers: true, savedAt: 1763200000 })],
-  long: [coopView('The very long island name', [{ id: 'a1', name: 'Bartholomew the 3rd' }, { id: 'b2', name: 'Maximiliana Rose' }, { id: 'c3', name: 'Christopherson' }, { id: 'd4', name: 'Anastasia-Marie' }], 'b2')],
-  mismatch: [coopView('Island', [ASH, MISTY], 'b2', { savedAt: 1763390000 })],
-  build: [coopView('Island', [ASH, MISTY], 'b2', { savedAt: 1763390000 })],
-}[coopState] ?? [];
-const coopFinding = coopState === 'mismatch' ? { mismatch: 'mods', own_mods: 'bigger_stacks@1.1.0' } : coopState === 'build' ? { mismatch: 'build', own_mods: '' } : null;
-const MOCK_INVITE = { id: 'cmistyisland', members: [{ id: 'z9', name: 'Gary' }, MISTY, BROCK] };
-// invites as coop_cmds.rs sends them: &invite=<state>: short (default: the relay keeps a short code, K7Q-M2X finds MOCK_INVITE) | long (no
-// short code: an older relay) | down (the relay does not answer lookups)
-const inviteState = params.get('invite') || 'short';
-const MOCK_SHORT = 'K7Q-M2X';
-const MOCK_LONG_INVITE = 'PKCOOP1.eyJpZCI6IiR7YXJncy5pZH0iLCJuYW1lIjoiSXNsYW5kIiwiYWNjb3VudF91aWQiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJvb21fY29kZSI6Iks3UU0tMlhSQS05RFBILVRWNEUiLCJyZWxheSI6IjE5Mi4wLjIuMTA6NDc2MTAi';
 const mockProfiles = { active: 'default', profiles: [{ id: 'default', name: 'Player', uid: '', nickname: 'Player', net_uid: '' }] };
 const mockPlayTimes = { default: 13104 };   // 3 h 38 min; a profile added in the mock has none yet
 
@@ -460,18 +438,16 @@ const mockLocks = { kept: true, sharing: true };
 const mockModOverrides = new Map();
 function modOverrides(profile, id, create = false) {
   if (!profile) return null;
-  if (!profile.startsWith('coop:') && !mockProfiles.profiles.some((p) => p.id === profile)) throw 'That profile does not exist.';
+  if (!mockProfiles.profiles.some((p) => p.id === profile)) throw 'That profile does not exist.';
   if (create && !mockModOverrides.has(profile)) mockModOverrides.set(profile, new Map());
   const mods = mockModOverrides.get(profile);
   if (create && !mods.has(id)) mods.set(id, { settings: {} });
   return mods?.get(id);
 }
-// a scope's key: a profile id, or 'coop:<group id>' for a co-op group's set (mods_scope.rs)
-const scopeKey = (args) => (args.coop ? `coop:${args.coop}` : args.profile ?? null);
+const scopeKey = (args) => args.profile ?? null;
 function markedMods(profile = null) {
   const v = structuredClone(mockMods);
-  v.profile = profile?.startsWith('coop:') ? null : profile;
-  v.coop = profile?.startsWith('coop:') ? profile.slice(5) : null;
+  v.profile = profile;
   v.locks = { ...mockLocks };
   for (const m of v.mods) {
     const overrides = modOverrides(profile, m.id);
@@ -606,7 +582,6 @@ function handle(cmd, args) {
     case 'steam_remove': mockSteam[`${args.target}_added`] = 0; return 'Removed it from Steam. Start Steam again.';
     case 'backup_status': return { settings: { minutes: 0, keep: 10, on_exit: true }, count: mockBackups.length, bytes: mockBackups.reduce((n, b) => n + b.bytes, 0), last: mockBackups[0] ?? null };
     case 'backup_list': return structuredClone(mockBackups);
-    case 'save_edit_coop_targets': return [];
     case 'save_edit_read': return { files: [{ path: 'G00/CMNDAT.BIN', data: '' }, { path: 'S00/SYDAT.BIN', data: '' }], bags: [] };
     case 'save_edit_write': return { files: args.files.length, safety: null };
     case 'save_edit_data_ready': return false;
@@ -614,40 +589,6 @@ function handle(cmd, args) {
     case 'backup_now': mockBackups.unshift({ version: 1, name: `20261108-15${String(mockBackups.length).padStart(2, '0')}00-manual`, created: '2026-11-08T20:00:00Z', kind: 'manual', key: 'k', profile: 'Player', files: 6, bytes: 17825792, hash: String(mockBackups.length) }); return { result: 'made', entry: mockBackups[0] };
     case 'backup_restore': return { restored: mockBackups.find((b) => b.name === args.name), safety: null };
     case 'open_backup_dir': console.info('[mock] open backups'); return null;
-    case 'coop_list': return structuredClone(mockCoop);
-    case 'coop_create':
-    case 'coop_create_split': {
-      if (mockCoop.some((c) => c.profile.name.toLowerCase() === args.name.toLowerCase())) throw `There is already a co-op save called ${args.name}.`;
-      const split = cmd === 'coop_create_split';
-      const members = (split ? args.players : [args.myName]).map((name, i) => ({ id: `m${mockCoop.length}${split ? i : 'a'}`, name }));
-      mockCoop.push(coopView(args.name, members, members[0].id, { split }));
-      return structuredClone(mockCoop);
-    }
-    case 'coop_add_member': mockCoop.find((c) => c.profile.id === args.id).profile.members.push({ id: `m${Date.now()}`, name: args.name }); return structuredClone(mockCoop);
-    case 'coop_remove_member': { const m = mockCoop.find((c) => c.profile.id === args.id).profile.members; m.splice(m.findIndex((x) => x.id === args.member), 1); return structuredClone(mockCoop); }
-    case 'coop_invite': {
-      if (mockCoop.find((c) => c.profile.id === args.id)?.profile.split) throw 'A split screen save is played on this PC only: it has no invite.';
-      return { long: `${MOCK_LONG_INVITE}${args.id}`, short: inviteState === 'long' ? null : MOCK_SHORT };
-    }
-    case 'coop_resolve_invite': {
-      const code = args.text.replace(/[-\s]/g, '').toUpperCase();
-      if (!/^[2-9A-HJKMNP-TV-Z]{6}$/.test(code)) return args.text.trim();
-      if (inviteState === 'down') throw 'The relay could not look up this code. Ask your friend for the long code instead.';
-      if (code !== MOCK_SHORT.replace('-', '')) throw { code: 'invite_not_found', message: 'No invite has this code. Codes last 6 hours: ask for a new one, or for the long code.' };
-      return `${MOCK_LONG_INVITE}cmistyisland`;
-    }
-    case 'coop_invite_members': return args.invite.startsWith('PKCOOP1.') && args.invite.length > 12 ? structuredClone(MOCK_INVITE) : null;
-    case 'coop_accept': {
-      if (!args.invite.startsWith('PKCOOP1.')) throw 'This is not a co-op invite.';
-      const have = mockCoop.find((c) => c.profile.id === MOCK_INVITE.id);
-      if (have?.profile.split) throw 'A split screen save is played on this PC only: it has no invite.';
-      if (have) { have.profile.members = structuredClone(MOCK_INVITE.members); return structuredClone(mockCoop); }
-      mockCoop.push({ ...coopView("Gary's island", structuredClone(MOCK_INVITE.members), args.member), profile: { ...coopView('x', MOCK_INVITE.members, args.member).profile, id: MOCK_INVITE.id, name: "Gary's island" } });
-      return structuredClone(mockCoop);
-    }
-    case 'coop_delete': mockCoop.splice(mockCoop.findIndex((c) => c.profile.id === args.id), 1); return structuredClone(mockCoop);
-    case 'coop_last_run': return coopFinding;
-    case 'coop_play': console.info('[mock] co-op play', args); return runPlay();
     case 'profiles_list': return structuredClone(mockProfiles);
     case 'profiles_play_time': return { ...mockPlayTimes };
     case 'profile_add': mockProfiles.profiles.push({ id: `p${mockProfiles.profiles.length}`, name: args.name, uid: '', nickname: args.name, net_uid: '' }); return structuredClone(mockProfiles);
@@ -730,6 +671,49 @@ function handle(cmd, args) {
       return null;
     case 'zonith_open_dir': return null;
     case 'pad_poll': return { connected: false, buttons: Array(17).fill(false), axes: [0, 0, 0, 0] };
+    case 'world_server_status': return mockWorldServer;
+    case 'world_server_worlds': return mockWorldFolders;
+    case 'world_server_has_starter': return true;
+    case 'world_server_create_new': {
+      const name = (args?.name || 'My World').trim();
+      const folder = { name, path: `D:/WorldServers/${name}`, has_save: false };
+      mockWorldFolders.push(folder);
+      return folder;
+    }
+    case 'world_server_init_world': {
+      const w = mockWorldFolders.find((f) => f.path === args?.worldDir);
+      if (w) w.has_save = true;
+      return null;
+    }
+    case 'world_server_create_from_save': {
+      const name = (args?.name || 'My World').trim();
+      const folder = { name, path: `D:/WorldServers/${name}`, has_save: true };
+      mockWorldFolders.push(folder);
+      return folder;
+    }
+    case 'world_server_start': {
+      const o = args?.opts || {};
+      mockWorldServer = {
+        running: true, ready: true, port: o.port || 47620, worldDir: o.worldDir || '', logPath: `${o.worldDir || ''}/world-server/server.log`,
+        exitCode: null, logTail: ['[0.10 I] world: server starting', '[1.20 I] world: bodies: stage up'],
+      };
+      return mockWorldServer;
+    }
+    case 'world_server_stop': {
+      mockWorldServer = { ...mockWorldServer, running: false, ready: false, exitCode: 0, logTail: [...mockWorldServer.logTail, '[9.00 I] world: server stopped'] };
+      return mockWorldServer;
+    }
+    case 'world_server_send': {
+      mockWorldServer.logTail.push(`> ${args?.command || ''}`);
+      return null;
+    }
+    case 'world_server_join': return null;
+    case 'world_server_open_dir': return null;
+    case 'world_server_backups': return [];
+    case 'world_server_backup_now': {
+      const name = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15).replace(/^(\d{8})(\d{6})/, '$1-$2');
+      return { name, path: `${args?.worldDir || ''}/world-server/backups/${name}`, bytes: 1024 * 512 };
+    }
     default: {
       const crest = crestMock(cmd, args);   // Crest's commands (mock-crest.js, &c=<state>)
       if (crest !== undefined) return crest;

@@ -10,6 +10,9 @@
 // Everything after that (nn::init::Start, nninitStartup, nnMain) is the lifted game running on the runtime.
 //
 //   pkp [--game DIR] [--exefs DIR] [--ini FILE] [--log FILE] [--max-seconds N] [--link host|none] [--no-nvn] [--headless|--window]
+//       [--world-server | --world FOLDER | --connect HOST[:PORT]] [--port N] [--password X] [--max-players N]
+//       (world server mode: [pkp] world_mode = server / client with world_connect, world_port, world_password, world_max_players;
+//       --world: the server with FOLDER as its save folder, the world folder; --world-server / --world default gfx and audio to null)
 // Environment: PKP_EXEFS, PKP_GAME. Keys (section [boot]) are read through the runtime's config, see docs/S6.md.
 //
 // Installed layout (a release folder after pkp_setup has run): when exefs\main sits next to pkp.exe, or --game DIR / PKP_GAME names a
@@ -366,6 +369,8 @@ int main(int argc, char** argv) {
     int prepare_threads = 0;
     std::string prepare_programs;                         // --programs FILE: another program list (tests)
     std::vector<std::pair<std::string, std::string>> boot_opts;   // [boot] keys from the command line: nxrt::init() reloads the configuration, so they are applied after it
+    std::vector<std::pair<std::string, std::string>> game_opts;   // [pkp] keys from the command line (world server mode), applied with them
+    bool world_server_cli = false;
     for (int i = 1; i < argc; i++) {
         auto arg = [&](const char* n) { return !std::strcmp(argv[i], n) && i + 1 < argc; };
         if (arg("--game")) game = argv[++i];
@@ -374,6 +379,17 @@ int main(int argc, char** argv) {
         else if (arg("--log")) logp = argv[++i];
         else if (arg("--max-seconds")) boot_opts.emplace_back("max_seconds", argv[++i]);
         else if (arg("--link")) boot_opts.emplace_back("link", argv[++i]);
+        else if (arg("--connect")) { game_opts.emplace_back("world_mode", "client"); game_opts.emplace_back("world_connect", argv[++i]); }
+        else if (!std::strcmp(argv[i], "--world-server")) { game_opts.emplace_back("world_mode", "server"); world_server_cli = true; }
+        else if (arg("--world")) {   // the world server on a world folder: the folder is the save folder (an NXRT_FS_SAVE_DIR set by the user loses)
+            game_opts.emplace_back("world_mode", "server");
+            world_server_cli = true;
+            const std::string env = "NXRT_FS_SAVE_DIR=" + absolute_utf8(argv[++i]);
+            _putenv(env.c_str());
+        }
+        else if (arg("--port")) game_opts.emplace_back("world_port", argv[++i]);
+        else if (arg("--password")) game_opts.emplace_back("world_password", argv[++i]);
+        else if (arg("--max-players")) game_opts.emplace_back("world_max_players", argv[++i]);
         else if (!std::strcmp(argv[i], "--version")) { std::printf("pkp %s\n", PKP_VERSION); return 0; }
         else if (!std::strcmp(argv[i], "--prepare-shaders")) { prepare = true; _putenv("NXRT_DIAG_WATCHDOG_SECONDS=0"); }
         else if (!std::strcmp(argv[i], "--if-needed")) prepare_if_needed = true;
@@ -426,7 +442,12 @@ int main(int argc, char** argv) {
     opt.log_path = logp;
     opt.cache_env = true;   // every _putenv above is done; nothing in the game process sets environment variables after this
     if (!nxrt::init(opt)) die("runtime start-up failed (address-space layout)");
-    for (const auto& kv : boot_opts) nxrt::config_set("boot", kv.first.c_str(), kv.second.c_str());
+    for (const auto& kv : boot_opts) nxrt::config_set_cli("boot", kv.first.c_str(), kv.second.c_str());
+    for (const auto& kv : game_opts) nxrt::config_set_cli("pkp", kv.first.c_str(), kv.second.c_str());   // an NXRT_PKP_* variable still wins
+    if (world_server_cli) {
+        if (!nxrt::config_has("boot", "gfx")) nxrt::config_set("boot", "gfx", "null");
+        if (!nxrt::config_has("audio", "sink")) nxrt::config_set("audio", "sink", "null");
+    }
     if (installed && !nxrt::config_has("fs", "romfs")) nxrt::config_set("fs", "romfs", "romfs");   // pkp.ini missing or without [fs]
     // [fs] exefs (pkp.ini, or NXRT_FS_EXEFS) names the ExeFS when neither --exefs nor PKP_EXEFS does; installed: relative to the game folder.
     if (!exefs_given) exefs = nxrt::config_get_str("fs", "exefs", installed ? "exefs" : exefs.c_str());
@@ -446,10 +467,16 @@ int main(int argc, char** argv) {
     bool play_started = false;
     if (nxrt::config_get_bool("boot", "nvn", true)) {
         nxrt::nvn::install();   // nvnBootstrapLoader and the NVN entry points (logging stubs for what no back end implements)
-        // The NVN back end (Vulkan). [boot] gfx = window (the default for a normal launch: play mode, see docs/S8.md) | headless (an offscreen
-        // image ring: tests and scripted runs; also the default when [gfx] headless / NXRT_GFX_HEADLESS is set) | none (keep the logging stubs).
+        // The NVN back end. [boot] gfx = window (the default for a normal launch: play mode, see docs/S8.md) | headless (Vulkan with an
+        // offscreen image ring: tests and scripted runs; also the default when [gfx] headless / NXRT_GFX_HEADLESS is set) | null (no GPU,
+        // no Vulkan, no window: the NVN front end alone, for a dedicated server; play mode runs without a renderer below).
         const std::string gfxmode = nxrt::config_get_str("boot", "gfx", nxrt::config_get_bool("gfx", "headless", false) ? "headless" : "window");
-        if (gfxmode != "none") {
+        if (gfxmode == "null") {
+            if (!nxrt::nvn::install_null_backend()) die("the NVN null back end failed to start (see the log)");
+            NXLOG_I("boot", "NVN front end running with no GPU ([boot] gfx = null)");
+        } else if (gfxmode != "window" && gfxmode != "headless") {
+            die("[boot] gfx = %s is not a graphics mode (window, headless or null)", gfxmode.c_str());
+        } else {
             const bool headless = gfxmode != "window";
             nxrt::play::DisplayConfig disp;
             if (!headless) {
@@ -524,6 +551,16 @@ int main(int argc, char** argv) {
         }
         if (!m) die("cannot load %s: %s", path.c_str(), err.c_str());
         if (m->base() != g.nx->base) die("module %s is mapped at a base different from the one the library was lifted for", g.file);
+        // main of another game build than the game layer's (a dump changed after Set up, or a runtime of the other build beside the exe)
+        const nxrt::game::Info& gi = nxrt::game::info();
+        if (g.base == gi.main_base && *gi.main_build && m->build_id().compare(0, std::strlen(gi.main_build), gi.main_build) != 0) {
+            char msg[1024];
+            std::snprintf(msg, sizeof msg,
+                          "These game files are a different game update than the one %s was set up for (%s; main %s). Press Set up in the "
+                          "%s launcher so it builds the game again from these files, then start the game again.",
+                          gi.short_title, gi.main_build_name, m->build_id().substr(0, 16).c_str(), gi.short_title);
+            die("%s", msg);
+        }
         // 2. register the lifted functions and tables (an ABI-version mismatch of a stale library is refused here)
         const nxrt::RegResult r = nxrt::nxmodule_register(m, g.nx, *g.abi);
         if (!r.ok()) die("lifted module %s refused: %s", g.file, r.message.c_str());

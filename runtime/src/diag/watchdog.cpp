@@ -86,7 +86,7 @@ void appendf(std::string& out, const char* fmt, ...) {
 
 // Phase one. The registry snapshot and every allocation happen before the first thread is suspended. While a thread is
 // suspended nothing allocates and nothing logs, because the suspended thread may hold the heap or the log lock.
-void collect_threads(std::vector<ThreadDump>& out) {
+void collect_threads(std::vector<ThreadDump>& out, uint32_t only_tid = 0) {
     // Private handle duplicates (made under the registry lock): a thread unregistering mid-dump cannot close or recycle ours.
     std::vector<ThreadRecord> recs = diag_threads_dup();
     struct Release {
@@ -95,9 +95,10 @@ void collect_threads(std::vector<ThreadDump>& out) {
     } release{recs};
     const DWORD self = GetCurrentThreadId();
     out.clear();
-    out.reserve(recs.size());
+    out.reserve(only_tid ? 1 : recs.size());
     for (ThreadRecord& r : recs) {
         if (r.host_tid == self) continue;  // the calling thread is not dumped
+        if (only_tid && r.host_tid != only_tid) continue;
         out.emplace_back();
         out.back().rec = r;                // copy: recs keeps the handle so the release above closes it
     }
@@ -470,6 +471,14 @@ void diag_set_suspended(bool on) {
 uint64_t diag_suspend_count() { return g_suspends.load(std::memory_order_relaxed); }
 
 std::string diag_thread_dump() { return dump_text(); }
+
+std::string diag_dump_thread(uint32_t host_tid) {
+    if (!host_tid) return {};
+    std::vector<ThreadDump> threads;
+    collect_threads(threads, host_tid);
+    if (threads.empty()) return {};
+    return format_threads(threads);
+}
 
 void diag_add_report(std::string (*fn)(), bool in_crash_report) {
     std::lock_guard<std::mutex> lk(g_report_mu);

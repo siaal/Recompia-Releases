@@ -56,6 +56,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      stable: ${{ steps.v.outputs.stable }}
       pokohex_source: ${{ steps.src.outputs.pokohex_source }}
       libusb_source: ${{ steps.src.outputs.libusb_source }}
     timeout-minutes: 10
@@ -80,6 +81,9 @@ jobs:
           # every other job reads these: one place validates the ref and parses the tag
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          # a plain v<x.y.z> publish is a stable release: its launcher hides co-op (src/games.js applyCoopShown); build-only and
+          # prerelease runs (the testers' builds) keep it
+          if [ -n "$REL_TAG" ] && [ "$pre" = false ]; then echo "stable=1" >> "$GITHUB_OUTPUT"; else echo "stable=" >> "$GITHUB_OUTPUT"; fi
 
       # The file names of the GPL and LGPL source archives this build ships, named once here: the sources job builds them under
       # these names and the release notes link to them on the permanent `sources` release.
@@ -354,6 +358,18 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cmake --build build/rtdll --target pkp_rt
 
+      - name: pkp_rt201.dll (the 2.0.1a runtime twin)
+        run: |
+          # same project and flags, PKP_GAME_BUILD=201: the target pkp_rt then writes pkp_rt201.dll + pkp_rt201.lib
+          $depArgs = @()
+          if ($env:CMAKE_DEP_ARGS) { $depArgs = @($env:CMAKE_DEP_ARGS -split ' ' | Where-Object { $_ }) }
+          cmake -S game-build -B build/rtdll201 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl `
+                -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON -DPKP_GAME_BUILD=201 "-DPKP_VERSION=$env:VERSION" `
+                "-DNXRT_DEPS_DIR=$env:GITHUB_WORKSPACE\build\deps" @depArgs
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build/rtdll201 --target pkp_rt
+
       - uses: actions/upload-artifact@v4
         with:
           name: win-rt
@@ -362,6 +378,15 @@ jobs:
             build/rtdll/pkp_rt.lib
             build/rtdll/libusb-1.0.dll
             build/rtdll/astcdec-*-shared.dll
+          compression-level: 6
+
+      # its own artifact: one upload with both build dirs would store them under their common parent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-rt201
+          path: |
+            build/rtdll201/pkp_rt201.dll
+            build/rtdll201/pkp_rt201.lib
           compression-level: 6
 
   # The launcher: a Tauri app whose dependency tree is most of its build time.
@@ -404,6 +429,7 @@ jobs:
       - name: Launcher
         working-directory: launcher
         env:
+          VITE_RECOMPIA_STABLE: ${{ needs.release.outputs.stable }}   # a stable release's launcher hides co-op (src/games.js)
           RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}   # mod ratings (ratings_token.rs); a build without it has none
         run: |
           if ($env:REL_TAG) {   # the launcher window shows its own version
@@ -459,6 +485,12 @@ jobs:
           name: win-rt
           path: build/rtdll
 
+      - name: 2.0.1a runtime twin from windows-runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: win-rt201
+          path: build/rtdll201
+
       - name: Launcher and starter from windows-launcher
         uses: actions/download-artifact@v4
         with:
@@ -510,7 +542,7 @@ jobs:
 
       - name: Package
         run: |
-          ./game-build/scripts/make-release.ps1 -Version $env:VERSION -Tools build/tools -RtDir build/rtdll `
+          ./game-build/scripts/make-release.ps1 -Version $env:VERSION -Tools build/tools -RtDir build/rtdll -Rt201Dir build/rtdll201 `
               -Launcher build/launcher/recompia.exe -Stub build/launcher/recompia-stub.exe -Harness build/harness -PokoHex build/pokohex `
               -Crates build/licenses/THIRD_PARTY_CRATES.txt -PgoTools build/pgo-tools/windows-x64 -Out build/rel
 
@@ -520,7 +552,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           function Names([string]$zip) { $a = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path); try { $a.Entries.FullName } finally { $a.Dispose() } }
           $new = Names "build/rel/Recompia-$env:VERSION-windows-x64.zip"
-          foreach ($f in 'Recompia.exe', 'PokopiaLauncher.exe', 'pkp_rt.dll', 'README.txt', 'tools/build/pkp_build.py',
+          foreach ($f in 'Recompia.exe', 'PokopiaLauncher.exe', 'pkp_rt.dll', 'pkp_rt201.dll', 'tools/build/sdk/pkp_rt201.lib', 'README.txt', 'tools/build/pkp_build.py',
                       'tools/build/pgo/pkp_pgo.py', 'tools/build/pgo/tools/llvm-profdata.exe', 'tools/build/pgo/tools/libclang_rt.profile.a') {
             if ("Recompia-$env:VERSION/$f" -notin $new) { throw "missing $f in the Recompia zip" }
           }
@@ -627,10 +659,33 @@ jobs:
             grep -qx "${s#_}" build/exports.txt || { echo "::error::libpkp_rt.so does not export $s"; exit 1; }
           done < game-build/src/pkp_rt.exports
 
+      - name: Runtime twin (libpkp_rt201.so, 2.0.1a)
+        run: |
+          # same project and flags, PKP_GAME_BUILD=201: the target pkp_rt then writes libpkp_rt201.so; same export check
+          cmake -S game-build -B build/rtdll201 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+                -DPython3_EXECUTABLE="$(command -v python3)" \
+                "-DNXRT_DEPS_DIR=$PWD/build/deps" \
+                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON -DNXRT_UPSCALER_FSR3=ON -DPKP_GAME_BUILD=201 "-DPKP_VERSION=$VERSION"
+          cmake --build build/rtdll201 --target pkp_rt
+          file build/rtdll201/libpkp_rt201.so
+          nm -D --defined-only build/rtdll201/libpkp_rt201.so | awk '{print $NF}' | sed 's/@.*//' | sort -u > build/exports201.txt
+          while IFS= read -r s; do
+            s=${s%$'\r'}
+            case "$s" in ''|'#'*) continue ;; esac
+            grep -qx "${s#_}" build/exports201.txt || { echo "::error::libpkp_rt201.so does not export $s"; exit 1; }
+          done < game-build/src/pkp_rt.exports
+
       - uses: actions/upload-artifact@v4
         with:
           name: linux-rt
           path: build/rtdll/libpkp_rt.so
+          compression-level: 6
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-rt201
+          path: build/rtdll201/libpkp_rt201.so
           compression-level: 6
 
   # The launcher as an AppImage, bundled with the static type2 runtime so it needs no libfuse2.
@@ -667,6 +722,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1     # linuxdeploy is an AppImage itself; no FUSE on the runner
           NO_STRIP: true
+          VITE_RECOMPIA_STABLE: ${{ needs.release.outputs.stable }}   # a stable release's launcher hides co-op (src/games.js)
           RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}   # mod ratings (ratings_token.rs); a build without it has none
         run: |
           if [ -n "$REL_TAG" ]; then   # the launcher window shows its own version
@@ -757,6 +813,12 @@ jobs:
           name: linux-rt
           path: build/rtdll
 
+      - name: 2.0.1a runtime twin from linux-runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-rt201
+          path: build/rtdll201
+
       - name: Shader translator from linux-payload
         uses: actions/download-artifact@v4
         with:
@@ -808,8 +870,8 @@ jobs:
           # what the launcher and Set up look for: a missing one is a broken package, not a slow one
           # the tree (make-linux.sh leaves it unpacked next to the archive)
           pkg="build/rel/Recompia-$VERSION"
-          for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
-                   tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
+          for f in PokopiaLauncher.AppImage libpkp_rt.so libpkp_rt201.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
+                   tools/build/sdk/libpkp_rt.so tools/build/sdk/libpkp_rt201.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
                    tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
                    tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
                    LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
@@ -938,10 +1000,33 @@ jobs:
             grep -qx "${s#_}" build/exports.txt || { echo "::error::libpkp_rt.so does not export $s"; exit 1; }
           done < game-build/src/pkp_rt.exports
 
+      - name: Runtime twin (libpkp_rt201.so, 2.0.1a)
+        run: |
+          # same project and flags, PKP_GAME_BUILD=201: the target pkp_rt then writes libpkp_rt201.so; same export check
+          cmake -S game-build -B build/rtdll201 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+                -DPython3_EXECUTABLE="$(command -v python3)" \
+                "-DNXRT_DEPS_DIR=$PWD/build/deps" \
+                -DPKP_RT_DLL=ON -DPKP_RELEASE=ON -DNXRT_UPSCALER_FSR3=ON -DPKP_GAME_BUILD=201 "-DPKP_VERSION=$VERSION"
+          cmake --build build/rtdll201 --target pkp_rt
+          file build/rtdll201/libpkp_rt201.so
+          nm -D --defined-only build/rtdll201/libpkp_rt201.so | awk '{print $NF}' | sed 's/@.*//' | sort -u > build/exports201.txt
+          while IFS= read -r s; do
+            s=${s%$'\r'}
+            case "$s" in ''|'#'*) continue ;; esac
+            grep -qx "${s#_}" build/exports201.txt || { echo "::error::libpkp_rt201.so does not export $s"; exit 1; }
+          done < game-build/src/pkp_rt.exports
+
       - uses: actions/upload-artifact@v4
         with:
           name: linux-arm64-rt
           path: build/rtdll/libpkp_rt.so
+          compression-level: 6
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-rt201
+          path: build/rtdll201/libpkp_rt201.so
           compression-level: 6
 
   # The arm64 launcher as an AppImage, with the arm64 static type2 runtime.
@@ -981,6 +1066,7 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
           NO_STRIP: true
+          VITE_RECOMPIA_STABLE: ${{ needs.release.outputs.stable }}   # a stable release's launcher hides co-op (src/games.js)
           RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}
         run: |
           if [ -n "$REL_TAG" ]; then
@@ -1068,6 +1154,12 @@ jobs:
           name: linux-arm64-rt
           path: build/rtdll
 
+      - name: 2.0.1a runtime twin from linux-arm64-runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-arm64-rt201
+          path: build/rtdll201
+
       - name: Shader translator from linux-arm64-payload
         uses: actions/download-artifact@v4
         with:
@@ -1114,8 +1206,8 @@ jobs:
           # what the launcher and Set up look for: a missing one is a broken package, not a slow one
           # the tree (make-linux.sh leaves it unpacked next to the archive)
           pkg="build/rel/Recompia-$VERSION"
-          for f in PokopiaLauncher.AppImage libpkp_rt.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
-                   tools/build/sdk/libpkp_rt.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
+          for f in PokopiaLauncher.AppImage libpkp_rt.so libpkp_rt201.so README.txt tools/build/pkp_build.py tools/build/dump_hashes.json \
+                   tools/build/sdk/libpkp_rt.so tools/build/sdk/libpkp_rt201.so tools/build/sdk/pkp_stub.cpp tools/build/sdk/pkp_rt_api.h \
                    tools/build/sdk/fonts/DejaVuSans.ttf tools/build/sdk/kbm_icons tools/build/recomp/nxrecomp/__main__.py \
                    tools/harness/spirv_harness tools/pokohex/pokohex-extract tools/shaders/extract_corpus.py assets/prompts/prompt_icons.pak \
                    LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt licenses/THIRD_PARTY_NOTICES.md \
@@ -1250,10 +1342,25 @@ jobs:
                 -DPKP_RT_DLL=ON -DNXRT_BUILD_GFX=ON -DNXRT_GAMES=pkp
           cmake --build work/build/rtb --target pkp_rt -j 4
 
+      - name: Runtime dylib twin (libpkp_rt201.dylib, 2.0.1a)
+        run: |
+          # same project and flags, PKP_GAME_BUILD=201: the target pkp_rt then writes libpkp_rt201.dylib
+          cmake -S game-build -B work/build/rtb201 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+                -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+                "-DNXRT_DEPS_DIR=$PWD/work/deps" "-DNXRT_MOLTENVK_DIR=$PWD/work/moltenvk" \
+                -DPKP_RT_DLL=ON -DNXRT_BUILD_GFX=ON -DNXRT_GAMES=pkp -DPKP_GAME_BUILD=201
+          cmake --build work/build/rtb201 --target pkp_rt -j 4
+
       - uses: actions/upload-artifact@v4
         with:
           name: macos-rt
           path: work/build/rtb/libpkp_rt.dylib
+          compression-level: 6
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-rt201
+          path: work/build/rtb201/libpkp_rt201.dylib
           compression-level: 6
 
   # The launcher binary (no bundler: the release is a plain folder, not a .app).
@@ -1289,6 +1396,7 @@ jobs:
       - name: Launcher
         working-directory: launcher
         env:
+          VITE_RECOMPIA_STABLE: ${{ needs.release.outputs.stable }}   # a stable release's launcher hides co-op (src/games.js)
           RECOMPIA_RATINGS_TOKEN: ${{ secrets.RATINGS_TOKEN }}
         run: |
           if [ -n "$REL_TAG" ]; then   # the launcher window and the bundle show the release's version
@@ -1334,6 +1442,12 @@ jobs:
           name: macos-rt
           path: work/build/rtb
 
+      - name: 2.0.1a runtime dylib from macos-runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-rt201
+          path: work/build/rtb201
+
       - name: Launcher from macos-launcher
         uses: actions/download-artifact@v4
         with:
@@ -1372,9 +1486,9 @@ jobs:
           root="work/check/Recompia-$VERSION"
           # the in-place updater's package: update.rs takes the top folder as the install root
           unzip -Z1 "$zip" | grep -qx "Recompia-$VERSION/tools/build/pkp_build.py" || { echo "the Recompia zip has no tools/build at its root"; exit 1; }
-          for f in tools/build/sdk/libpkp_rt.dylib tools/build/sdk/libvulkan.1.dylib tools/build/sdk/kbm_icons \
+          for f in tools/build/sdk/libpkp_rt.dylib tools/build/sdk/libpkp_rt201.dylib tools/build/sdk/libvulkan.1.dylib tools/build/sdk/kbm_icons \
                    tools/build/sdk/fonts tools/build/pkp_build.py tools/pokohex/pokohex-extract \
-                   libpkp_rt.dylib "How to open Recompia.txt" LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt; do
+                   libpkp_rt.dylib libpkp_rt201.dylib "How to open Recompia.txt" LICENSE.txt licenses/README.txt licenses/THIRD_PARTY_CRATES.txt; do
             test -e "$root/$f" || { echo "missing $f in $root"; ls -R "$root" | head -60; exit 1; }
           done
           # the launcher execs the apphost directly (host.rs), so presence is not enough
@@ -1507,6 +1621,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RECOMPIA_STABLE: ${{ needs.release.outputs.stable }}   # a stable release's app hides co-op (build-apk.sh)
         run: |
           set -euo pipefail
           [ -d refs/ryubing/.git ] || git clone --filter=blob:none https://git.ryujinx.app/ryubing/ryujinx.git refs/ryubing

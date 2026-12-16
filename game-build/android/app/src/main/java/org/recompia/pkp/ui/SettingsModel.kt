@@ -46,13 +46,10 @@ object SettingsModel {
         "craft_search" to R.string.ui_mod_craft_search,
         "save_now" to R.string.ui_mod_save_now,
         "item_editor" to R.string.ui_mod_item_editor,
-        "pokemon_cap_50" to R.string.ui_mod_pokemon_cap_50,
-        "pokemon_cap_limit" to R.string.ui_mod_pokemon_cap_limit,
     )
     private val GAMEPLAY_NOTES = mapOf(
         "camera_aim" to R.string.ui_mod_camera_aim_note,
         "item_editor" to R.string.ui_mod_item_editor_note,
-        "pokemon_cap_50" to R.string.ui_mod_pokemon_cap_note,
         "box_tabs" to R.string.ui_mod_big_box_tabs_note,
     )
 

@@ -78,7 +78,7 @@ PokoMac (https://github.com/Chaos192/PokoMac, Copyright (c) 2026 Chaos192) is th
 
 ## Eglantine / Lichii (GPL-3.0)
 
-`games/pkp/core/pkp_pokemon_cap.cpp` ports the default (non-staged) behaviour of the Eglantine town population cap, and the id token answers in `src/services/acc.cpp` follow Lichii / Eglantine `src/core/hle/service/acc/acc.cpp` (yuzu family, GPL-3.0). Both files are GPL-3.0-or-later here; the GPL-3.0 text is the `LICENSE` file at the repository root.
+The id token answers in `src/services/acc.cpp` follow Lichii / Eglantine `src/core/hle/service/acc/acc.cpp` (yuzu family, GPL-3.0). The file is GPL-3.0-or-later here; the GPL-3.0 text is the `LICENSE` file at the repository root.
 
 ## LLVM libc++abi (Apache-2.0 with LLVM exceptions)
 

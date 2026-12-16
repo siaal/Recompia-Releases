@@ -43,13 +43,13 @@ namespace nxrt::games::pkp {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kViewWrite = 0x88e04;         // mid: both branches of the follow camera's view write joined (x19 = camera, x20 = view block)
+constexpr uint64_t kViewWrite = M(0x8e784);         // mid: both branches of the follow camera's view write joined (x19 = camera, x20 = view block)
 constexpr uint64_t kCameraPlayer = 0x8;          // follow camera: the player index (signed byte)
 constexpr uint64_t kViewEye = 0x10;              // view block: eye vec4; the look-at vec4 follows at +0x20, up at +0x30
 constexpr uint64_t kViewBytes = 0x40;
-constexpr uint64_t kSphereTest = 0x7e820;        // (float* sphere, u32 flags) -> bool: the sphere overlaps solid block geometry
+constexpr uint64_t kSphereTest = M(0x83ba0);        // (float* sphere, u32 flags) -> bool: the sphere overlaps solid block geometry
 constexpr uint32_t kSphereFlags = 0x1180;        // the follow placement's flags
-constexpr uint64_t kTuning = 0x36ca678;          // qword: the tuning root; [[root] + 0x40] + kCameraRadius = the camera's sphere radius (int)
+constexpr uint64_t kTuning = M(0x3852568);          // qword: the tuning root; [[root] + 0x40] + kCameraRadius = the camera's sphere radius (int)
 constexpr uint64_t kCameraRadius = 0x698;
 constexpr float kFallbackRadius = 20.f;          // world units, when the tuning block is not mapped
 constexpr float kBlock = 100.f;                  // world units in a block

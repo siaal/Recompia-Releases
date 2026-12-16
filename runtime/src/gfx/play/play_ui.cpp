@@ -38,6 +38,7 @@ void sanitize(Settings& s) {
     for (Binding& b : v) b.ms = std::clamp(b.ms, 0, 5000);
     s.display.width = std::clamp(s.display.width, 320, 16384);
     s.display.height = std::clamp(s.display.height, 320, 16384);
+    s.display.fps_cap = std::clamp(s.display.fps_cap, -1, 1000);
     // A fixed render size is 0 (follow the window) or 320..16384 per side; the settings file rejects anything else.
     s.display.render_width = s.display.render_width <= 0 ? 0 : std::clamp(s.display.render_width, 320, 16384);
     s.display.render_height = s.display.render_height <= 0 ? 0 : std::clamp(s.display.render_height, 320, 16384);

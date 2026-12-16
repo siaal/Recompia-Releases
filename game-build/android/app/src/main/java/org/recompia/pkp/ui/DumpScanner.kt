@@ -17,8 +17,14 @@ object DumpScanner {
     private const val OLDER_MAIN_BUILD = "816c5358e8178d802fcec4a7ce5a741a"
     private val ROMFS_MARKER = listOf("motor_asset_re", "KIDS_PLATFORM_OUNCE")
 
-    /** What this release supports (dump_hashes.json); null fields skip that check, as in a launcher dev checkout. */
-    data class Supported(val mainBuildId: String?, val versionText: String?, val romfsFiles: Long?, val romfsBytes: Long?)
+    /** One game build of dump_hashes.json "builds". */
+    data class Build(val id: String, val mainBuildId: String, val versionText: String, val romfsFiles: Long, val romfsBytes: Long)
+
+    /** What this release supports (dump_hashes.json), the main build (the version to dump) first; no builds skips every version check, as in a launcher dev checkout. */
+    data class Supported(val builds: List<Build>) {
+        /** "3.0.0 or 2.0.1 (update 655360)" */
+        val versionsText: String get() = builds.joinToString(" or ") { it.versionText }
+    }
 
     enum class CheckKind { FILE, ROMFS_DIR, ROMFS_NOT_EMPTY, ROMFS_GAME_DATA, ROMFS_COMPLETE, ROMFS_COMPLETED_FROM, TEXT_MODE, VERSION, OLDER }
 
@@ -115,6 +121,9 @@ object DumpScanner {
         var nFiles = 0L
         var nBytes = 0L
         var missing = emptyList<String>()
+        // the build this exefs is, when supported: its romfs is held to that build's size (an unknown build to the main one's)
+        val got = if (File(exefs, "main").isFile) mainBuildId(File(exefs, "main")) else null
+        val build = want.builds.firstOrNull { it.mainBuildId == got } ?: want.builds.firstOrNull()
         for (f in EXEFS_FILES) checks += Check(CheckKind.FILE, File(exefs, f).isFile, "exefs/$f")
         checks += Check(CheckKind.ROMFS_DIR, romfs.isDirectory)
         if (romfs.isDirectory) {
@@ -123,8 +132,8 @@ object DumpScanner {
             if (filled) checks += Check(CheckKind.ROMFS_GAME_DATA, hasEntries(ROMFS_MARKER.fold(romfs) { a, b -> File(a, b) }))
             val files = romfsFiles(romfs)
             nFiles = files.size.toLong(); nBytes = files.values.sum()
-            if (want.romfsFiles != null && want.romfsBytes != null) {
-                val complete = { f: Long, b: Long -> f >= want.romfsFiles && b >= want.romfsBytes }
+            if (build != null) {
+                val complete = { f: Long, b: Long -> f >= build.romfsFiles && b >= build.romfsBytes }
                 var ok = complete(nFiles, nBytes)
                 if (!ok && baseRomfs != null && baseRomfs.isDirectory) {
                     for ((rel, size) in romfsFiles(baseRomfs)) files.putIfAbsent(rel, size)
@@ -139,17 +148,16 @@ object DumpScanner {
                 // only the totals of dump_hashes.json are known; what can be named is the player's own empty files (a copy that stopped)
                 if (!ok) missing = files.filterValues { it == 0L }.keys.sorted()
                 checks += Check(CheckKind.ROMFS_COMPLETE, ok,
-                    if (ok) "" else "$nFiles / ${want.romfsFiles}, ${gb(nBytes)} / ${gb(want.romfsBytes)} GB")
+                    if (ok) "" else "$nFiles / ${build.romfsFiles}, ${gb(nBytes)} / ${gb(build.romfsBytes)} GB")
             }
         }
         for (f in NSO_FILES) {
             val short = nsoShort(File(exefs, f))
             if (short != null && short > 0) checks += Check(CheckKind.TEXT_MODE, false, "exefs/$f ($short)")
         }
-        if (want.mainBuildId != null && File(exefs, "main").isFile) {
-            val got = mainBuildId(File(exefs, "main"))
-            val ok = got == want.mainBuildId
-            checks += Check(CheckKind.VERSION, ok, want.versionText ?: "")
+        if (want.builds.isNotEmpty() && File(exefs, "main").isFile) {
+            val ok = want.builds.any { it.mainBuildId == got }
+            checks += Check(CheckKind.VERSION, ok, want.versionsText)
             if (!ok && got?.startsWith(OLDER_MAIN_BUILD) == true) checks += Check(CheckKind.OLDER, false)
         }
         val exefsBytes = EXEFS_FILES.sumOf { File(exefs, it).length() }
@@ -214,16 +222,22 @@ object DumpScanner {
             val incomplete = candidates.firstOrNull {
                 bad(it, CheckKind.ROMFS_COMPLETE) && !bad(it, CheckKind.VERSION) && !bad(it, CheckKind.TEXT_MODE)
             }
-            val version = want.versionText?.substringBefore(' ') ?: ""
+            val version = want.builds.firstOrNull()?.versionText?.substringBefore(' ') ?: ""   // the main build is the one to update to
+            // the size the candidate's own build needs (its version check passed, so its main is one of the supported builds)
+            fun needOf(c: Candidate): Build? {
+                val id = File(File(c.exefs), "main").takeIf { it.isFile }?.let { mainBuildId(it) }
+                return want.builds.firstOrNull { it.mainBuildId == id } ?: want.builds.firstOrNull()
+            }
             fun rel(c: Candidate) = c.path.removePrefix(root.path).trimStart('/').ifEmpty { root.name }
             val failedChecks = candidates.flatMap { c -> c.checks.filter { !it.ok && it.kind != CheckKind.VERSION && it.kind != CheckKind.OLDER }.map { k -> "${rel(c)}/${checkLabel(k)}" } }
             val p: Problem = when {
-                incomplete != null && want.romfsFiles != null && want.romfsBytes != null -> Problem.Incomplete(
-                    incomplete.romfs, incomplete.romfsFiles, want.romfsFiles, gb(incomplete.romfsBytes), gb(want.romfsBytes), incomplete.romfsMissing)
+                incomplete != null && needOf(incomplete) != null -> needOf(incomplete)!!.let { n ->
+                    Problem.Incomplete(incomplete.romfs, incomplete.romfsFiles, n.romfsFiles, gb(incomplete.romfsBytes), gb(n.romfsBytes), incomplete.romfsMissing)
+                }
                 failed(CheckKind.TEXT_MODE) -> Problem.TextMode(candidates.flatMap { c -> c.checks.filter { it.kind == CheckKind.TEXT_MODE }.map { "${rel(c)}/${it.arg}" } })
-                want.versionText != null && failed(CheckKind.OLDER) -> Problem.Older(version)
-                want.versionText != null && failed(CheckKind.VERSION) && candidates.none { it.kind == "update" } && direct == null -> Problem.BaseOnly(version)
-                want.versionText != null && failed(CheckKind.VERSION) -> Problem.Different(want.versionText)
+                want.builds.isNotEmpty() && failed(CheckKind.OLDER) -> Problem.Older(version)
+                want.builds.isNotEmpty() && failed(CheckKind.VERSION) && candidates.none { it.kind == "update" } && direct == null -> Problem.BaseOnly(version)
+                want.builds.isNotEmpty() && failed(CheckKind.VERSION) -> Problem.Different(want.versionsText)
                 failed(CheckKind.ROMFS_DIR) || failed(CheckKind.ROMFS_NOT_EMPTY) || failed(CheckKind.ROMFS_GAME_DATA) || failed(CheckKind.ROMFS_COMPLETE) -> Problem.RomfsBad(failedChecks)
                 else -> Problem.NothingUsable(failedChecks)
             }

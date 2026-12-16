@@ -73,5 +73,15 @@ pub fn on_event(window: &tauri::Window, event: &WindowEvent) {
                 let _ = save_config(app.clone(), cfg);
             }
         }
+        // If a local world server is running, stop it gracefully (so it saves the world) before closing the window.
+        let ws = window.world_server().inner().clone();
+        if crate::world_server::is_running(&ws) {
+            api.prevent_close();
+            let win = window.clone();
+            std::thread::spawn(move || {
+                let _ = crate::world_server::stop_server(&ws);
+                let _ = win.destroy();
+            });
+        }
     }
 }

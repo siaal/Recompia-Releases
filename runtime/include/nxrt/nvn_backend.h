@@ -33,6 +33,12 @@ struct BackendDesc {
 bool install_backend(const BackendDesc& desc);   // idempotent per process: a second call with another device fails
 void shutdown_backend();                         // waits for the GPU, destroys every Vulkan object of the back end
 bool backend_installed();
+// The null GPU (a dedicated server: no GPU, no window, no shader cache). The real NVN front end runs with no back end: every object
+// call works as with the Vulkan back end, submissions get serials that are complete at once, a present draws nothing but still marks
+// the frame for the frame-boundary pacing (lowlat.h, so the play-mode frame limiter paces the game), programs are accepted without a
+// shader cache, and no texture is prepared, uploaded or read back (a CPU read of a render target sees the texture's storage as the
+// game left it). No Vulkan instance or device is created. Instead of install_backend, never with it; backend_installed() stays false.
+bool install_null_backend();
 // Writes the on-disk caches (the pipeline cache) now. For the paths that end the process without shutting the back end down (window closed).
 void backend_flush_caches();
 // Shows the game's last frame again (with the overlay on top) when the game has not presented for 50 ms and no present is queued. For while

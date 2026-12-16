@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play mode: present mode choice, the fps snap and the frame cap policy.
 #include "play_state.h"
+#include "extras/dlssg.h"
 
 namespace nxrt::play {
 using namespace detail;
@@ -60,6 +61,11 @@ void apply_frame_cap(const Settings& s) {
         // fps_limit = auto: the display's refresh rate (no limit while it is unknown, e.g. headless runs)
         const float hz = st.window ? platform::display_refresh_hz() : 0.f;
         cap = hz > 0 ? static_cast<double>(hz) : 0;
+        // Auto targets the display rate including generated frames. Explicit limits remain render rates.
+        const auto& u = s.extras.upscale;
+        const int multiplier = extras::dlssg::multiplier();
+        if (hz > 0 && multiplier > 1 && u.frame_generation && (u.mode == extras::UpscaleMode::Dlss || u.mode == extras::UpscaleMode::Dlaa))
+            cap = nxrt::suggest_vrr_cap(hz) / multiplier;
     }
     // A fixed-refresh panel with vsync (what fps_snap decides, whatever the cap). A phone's panel has several modes and takes the lowest one
     // that shows the cap evenly (the vote below): that is the rate the cap snaps to (60 / 90 Hz: 20 at 60 Hz, not 18 at 90).

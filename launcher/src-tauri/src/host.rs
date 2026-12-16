@@ -47,6 +47,36 @@ pub fn runtime_lib(dir: &Path) -> PathBuf {
     dir.join(runtime_lib_name())
 }
 
+/// The twin of the runtime library for the frozen 2.0.1a build (same API number, same folder): a game exe linked from a 2.0.1a
+/// dump loads it by this name, a 3.0.0 exe loads `runtime_lib_name`. Packages and folders without it are 3.0.0-only.
+pub fn runtime_twin_name() -> &'static str {
+    if cfg!(windows) {
+        "pkp_rt201.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpkp_rt201.dylib"
+    } else {
+        "libpkp_rt201.so"
+    }
+}
+
+pub fn runtime_twin(dir: &Path) -> PathBuf {
+    dir.join(runtime_twin_name())
+}
+
+/// The runtime library the exe of the saved dump's build needs (`dump::saved_build`: "201" is the frozen build; "300", empty and
+/// anything unknown take the default). The dump decides, not the folder: a folder can hold both files.
+pub fn runtime_lib_for(dir: &Path, build: &str) -> PathBuf {
+    dir.join(runtime_name_for(build))
+}
+
+pub fn runtime_name_for(build: &str) -> &'static str {
+    if build == "201" {
+        runtime_twin_name()
+    } else {
+        runtime_lib_name()
+    }
+}
+
 /// The GPU model the shader translator is asked for: MoltenVK on macOS (its limits and precision), the desktop Vulkan driver
 /// everywhere else. Same values the release's Windows setup passes.
 pub fn harness_host() -> &'static str {
@@ -767,8 +797,20 @@ pub fn sync_runtime_files(src: &Path, game_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let lib = runtime_lib_name();
+    let world_libs: &[&str] = if cfg!(windows) {
+        &["recompia_server_rt.dll", "recompia_world_rt.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["librecompia_server_rt.dylib", "librecompia_world_rt.dylib"]
+    } else {
+        &["librecompia_server_rt.so", "librecompia_world_rt.so"]
+    };
     let decoders = has_decoder_dlls();
-    let wanted = |n: &str| n == lib || (decoders && n.starts_with("astcdec-") && n.ends_with(".dll"));
+    let wanted = |n: &str| {
+        n == lib
+            || n == runtime_twin_name()   // optional: only a package with the 2.0.1a runtime has it in `src`
+            || world_libs.contains(&n)
+            || (decoders && n.starts_with("astcdec-") && n.ends_with(".dll"))
+    };
     let Ok(rd) = std::fs::read_dir(src) else { return Ok(()) };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -794,7 +836,7 @@ pub fn sync_runtime_files(src: &Path, game_dir: &Path) -> Result<(), String> {
 pub fn sync_macos_runtime(game_dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let sdk = crate::paths::exe_dir().join("tools").join("build").join("sdk");
-    for name in ["libpkp_rt.dylib", "libvulkan.1.dylib"] {
+    for name in [runtime_lib_name(), runtime_twin_name(), "libvulkan.1.dylib"] {   // the twin is skipped below when the package has none
         let src = sdk.join(name);
         let dst = game_dir.join(name);
         if !src.is_file() {

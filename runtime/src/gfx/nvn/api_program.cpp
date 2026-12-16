@@ -112,6 +112,13 @@ NVNboolean nvnProgramSetShaders(NVNprogram* program, int count, const NVNshaderD
     Program* p = host_of<Program>(program);
     if (!p) return 0;
     std::lock_guard<std::mutex> lk(p->retry_mu);
+    // Null GPU (install_null_backend): nothing runs a program and no shader cache is open. The program is accepted unlinked, without a
+    // lookup: a failed SetShaders makes the game rebuild the shader on every bind (accept_unlinked below).
+    if (!gpu::active()) {
+        ++p->serial;
+        p->linked = false;
+        return (count > 0 && !shaders) ? 0 : 1;
+    }
     const uint64_t gen = shader_cache().generation();   // before the lookups: a rescan during them makes the next bind look again
     p->pending.clear();
     p->has_pending.store(false, std::memory_order_relaxed);

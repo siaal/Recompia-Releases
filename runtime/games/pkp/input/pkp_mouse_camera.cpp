@@ -14,7 +14,7 @@
 // tick fires when the summed frame time passes 1/120 s, then restarts from 0: above 120 fps the eye moved every second or third frame (at
 // ~185 fps about 92 times a second, unevenly) while the angles moved every frame, and the placement's own time steps (it gets the frame
 // time, not the summed one) ran slow. The mid hook after that tick (0x7100249848, w0 bit 0 = run the placement) runs the placement every
-// frame ([pkp] camera_every_frame, default 1); the tick's other work (collision lists) keeps its own rate.
+// frame ([pkp] camera_every_frame, default 1); on 2.0.1a the frame time fix also runs the movement tick on short frames.
 // The turn branch (0x87d30) is closed whenever the game's own stick is ignored (+0x111 / +0x112 flags: player state 0x88, scene conditions;
 // 0x7100300a6c; 0x71000887f0). It was also the only place that told play mode the game is in play, and play mode trusts that for 4 frames
 // (21 ms at 185 fps): a short closure dropped the context to the menu (cursor released and shown, counts discarded). The mid hook at 0x87cd0
@@ -22,6 +22,7 @@
 // the branch last ran: counts read while the branch is closed are applied when it opens again within that time (the view ends where the
 // hand moved it) and dropped after it (a scripted camera does not jump when control comes back).
 #include "input/pkp_play_internal.h"
+#include "nxrt/motion_trace.h"
 
 #include <algorithm>
 #include <chrono>
@@ -40,8 +41,8 @@ float wrap_angle(float a) {
 }
 
 // The strafe style option the camera reads through 0x27abc8 (player 1 reads its own block, the others the shared one).
-constexpr uint64_t kSaveStrafeP1 = 0x1718b64;   // save data: u8, player 1's strafe style (nonzero = on)
-constexpr uint64_t kSaveStrafe = 0x6cfdd8;      // save data: u8, bit 1 = the shared block's strafe style
+constexpr uint64_t kSaveStrafeP1 = V300(0x16f53e3ull, 0x1718b64ull);  // save data: u8, player 1's strafe style (nonzero = on)
+constexpr uint64_t kSaveStrafe = V300(0x6ed4b8ull, 0x6cfdd8ull);     // save data: u8, bit 1 = the shared block's strafe style
 bool twin_angles(uint8_t player) {
     const uint64_t save = rd<uint64_t>(st().base + kSaveRoot);
     if (!save) return false;
@@ -81,6 +82,8 @@ int hook_cam_field(::Ctx*, uint64_t, void*) {
 // The follow placement runs every frame instead of on the 120 Hz tick, so the eye moves with the angles on every frame.
 int hook_follow_gate(::Ctx* c, uint64_t, void*) {
     State& s = st();
+    if (motion::active())
+        motion::record(motion::latest_sim(), "movement ran=%d ms=%.5f", int(c->x[0] & 1), 1000.0 * c->v[8].f32[0]);
     if (!s.cam_every_frame.load(std::memory_order_relaxed)) return 0;
     if ((c->x[0] & 1) == 0) s.follow_forced.fetch_add(1, std::memory_order_relaxed);
     c->x[0] |= 1;

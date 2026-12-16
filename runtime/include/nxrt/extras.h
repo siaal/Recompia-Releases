@@ -59,6 +59,7 @@ bool small_targets();
 enum class AaMode : uint8_t { Off = 0, SmaaLow, SmaaMedium, SmaaHigh, SmaaUltra };
 enum class UpscaleQuality : uint8_t { Native = 0, Quality, Balanced, Performance, UltraPerformance, Custom };
 struct UpscaleSettings {
+    int frame_generation = 0;        // Generated frames per render: 0 off, 1 for 2x, 2 for 3x.
     UpscaleMode mode = UpscaleMode::Off;
     UpscaleQuality quality = UpscaleQuality::Quality;
     AaMode aa = AaMode::Off;         // anti-aliasing of the 3D scene (see AaMode)

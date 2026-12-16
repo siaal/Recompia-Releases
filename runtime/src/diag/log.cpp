@@ -155,6 +155,7 @@ void log_flush() {
 }
 
 LogLevel log_level() { return static_cast<LogLevel>(g_level.load(std::memory_order_relaxed)); }
+void log_set_level(LogLevel l) { g_level.store(static_cast<int>(l), std::memory_order_relaxed); }
 
 bool log_enabled(LogLevel l) { return static_cast<int>(l) <= g_level.load(std::memory_order_relaxed); }
 

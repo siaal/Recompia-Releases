@@ -105,6 +105,14 @@ void unguard(Region* r, uint64_t first, uint64_t count);
 bool all_armed(const Region* r, uint64_t first, uint64_t count);
 uint64_t guard_faults();   // accesses that hit a guarded page (statistics)
 
+// Optional per-region write-fault policy (default nullptr = release page as writable and continue, NVN pool behavior).
+// When set on a region, called from the VEH on a write fault to an armed page before releasing it:
+//   Release  make the page writable and let the write proceed (caller may re-arm at frame end via take_written + arm)
+//   Abort    leave the page read-only and pass the exception to the crash handler (hard-fail, never skips instructions)
+enum class FaultAction : uint8_t { Release, Abort };
+using WriteFaultHandler = FaultAction (*)(uint64_t addr, uint64_t host_rip, void* ctx);
+void set_write_fault_handler(Region* r, WriteFaultHandler fn, void* ctx);
+
 uint64_t faults();     // write faults handled so far (statistics)
 
 }  // namespace nxrt::mem::ww

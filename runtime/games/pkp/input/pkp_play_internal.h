@@ -21,25 +21,26 @@ using guest::rd;
 using guest::wr;
 
 // ---- offsets in main ----
-constexpr uint64_t kLevelWidth = 0x1129990, kLevelHeight = 0x11299d0;       // u32 (u8 level)
-constexpr uint64_t kFullWidth = 0x1129980, kFullHeight = 0x11299c0;         // u32 (): 1920 / 1080
-constexpr uint64_t kCopyParams = 0x22d1e0;                                  // dynres manager: copy the frame's size parameters (x0 = manager)
-constexpr uint64_t kReplayViewports = 0x17b6c98;                            // mid: render-thread pass replay, before SetViewports
-constexpr uint64_t kSetViewport = 0x17b50ac, kSetViewports = 0x17b5254;     // mid: the command context's SetViewport (x1 rect) / SetViewports (w1 n, x2 rects)
-constexpr uint64_t kRecordViewports = 0x17c0420;                            // entry: records viewports into the pass state (x0 ctx + 0x10, w1 n, x2 rects)
-constexpr uint64_t kCreateTarget = 0x1796810;                               // entry: KTGL 2D render-target create (w1 width, w2 height, w4 format)
+constexpr uint64_t kLevelWidth = M(0x126fa70), kLevelHeight = M(0x126fab0);       // u32 (u8 level)
+constexpr uint64_t kFullWidth = M(0x126fa60), kFullHeight = M(0x126faa0);         // u32 (): 1920 / 1080
+constexpr uint64_t kCopyParams = M(0x247d40);                                  // dynres manager: copy the frame's size parameters (x0 = manager)
+constexpr uint64_t kReplayViewports = M(0x18fcf38);                            // mid: render-thread pass replay, before SetViewports
+constexpr uint64_t kSetViewport = M(0x18fb34c), kSetViewports = M(0x18fb4f4);     // mid: the command context's SetViewport (x1 rect) / SetViewports (w1 n, x2 rects)
+constexpr uint64_t kRecordViewports = M(0x19066c0);                            // entry: records viewports into the pass state (x0 ctx + 0x10, w1 n, x2 rects)
+constexpr uint64_t kCreateTarget = M(0x18dcab0);                               // entry: KTGL 2D render-target create (w1 width, w2 height, w4 format)
 constexpr double kGameMaxFps = 60.0;                                        // the frame logic's design rate (event hold)
 constexpr uint64_t kFrameMultiplier = layout::kFrameStep;                   // mid: s0 multiplier, s8 frame time
-constexpr uint64_t kTweenStep[4] = {0xe51688, 0xe516f0, 0xe5173c, 0xe51788};   // mid: general tween step (fadd s0, s0, s1): x19 tween, x10 counter, s0 multiplier, s1 0.5
-constexpr uint64_t kSyncPeriod = 0x89e27c;                                  // mid: x22 the Sync wait's frame period in ticks (frequency / 60)
-constexpr uint64_t kFixedStepRate = 0x89e398;                               // mid: s0 60.0, x28 now, x25 previous frame tick, d8 tick frequency
-constexpr uint64_t kCamFollowRate = 0x7b024;                                // entry: follow camera target lerp factor (s0 curve t, x1 camera, s1 dt)
-constexpr uint64_t kCamAirStep = 0x7b6ac;                                   // inline: airborne target Y catch-up step (s3 fraction, [sp] saved dt)
-constexpr uint64_t kCamDeadzone = 0x7bca0;                                  // entry: follow camera target dead zone (s0/s1 radii, s2 factor, x1..x3 vec4*, w4/w5 flags, s8 dt)
-constexpr uint64_t kCamStick = 0x87d30;                                     // mid: x19 camera, s0 right stick x
-constexpr uint64_t kCamField = 0x87cd0;                                     // mid: x19 camera, the update past its scene check, before the turn gate
-constexpr uint64_t kFollowGate = 0x249848;                                  // mid: w0 bit 0 = run the follow placement (0x783c0) this frame
-constexpr uint64_t kViewsGlobal = 0x3561880;                                // object whose byte +562 says two views (split screen)
+constexpr uint64_t kTweenStep[4] = {M(0xf45c28), M(0xf45c90), M(0xf45cdc), M(0xf45d28)};   // mid: general tween step (fadd s0, s0, s1): x19 tween, x10 counter, s0 multiplier, s1 0.5
+constexpr uint64_t kSyncPeriod = M(0x958bdc);                                  // mid: x22 the Sync wait's frame period in ticks (frequency / 60)
+constexpr uint64_t kFixedStepRate = M(0x958cf8);                               // mid: s0 60.0, x28 now, x25 previous frame tick, d8 tick frequency
+constexpr uint64_t kCamFollowRate = M(0x803a0);                                // entry: follow camera target lerp factor (s0 curve t, x1 camera, s1 dt)
+constexpr uint64_t kCamAirStep = M(0x80a28);                                   // inline: airborne target Y catch-up step (s3 fraction, [sp] saved dt)
+constexpr uint64_t kCamDeadzone = M(0x8101c);                                  // entry: follow camera target dead zone (s0/s1 radii, s2 factor, x1..x3 vec4*, w4/w5 flags, s8 dt)
+constexpr uint64_t kCamStick = M(0x8d6b0);                                     // mid: x19 camera, s0 right stick x
+constexpr uint64_t kCamField = M(0x8d650);                                     // mid: x19 camera, the update past its scene check, before the turn gate
+constexpr uint64_t kFollowGate = M(0x266868);                                  // mid: w0 bit 0 = run the follow placement (0x783c0) this frame
+constexpr uint64_t kViewsGlobal = M(0x36e3dc8);                                // object whose byte +562 says two views (split screen)
+constexpr uint64_t kMovementThreshold201 = 0x24999c;  // 2.0.1a only, w8 minimum elapsed time before the comparison
 using layout::kSaveRoot;
 constexpr int kFullLevel = 30;
 constexpr int kTableW = 1920, kTableH = 1080;
@@ -51,11 +52,11 @@ constexpr size_t kViewStride = 28, kTgtW = 16, kTgtH = 20, kMaxW = 24, kMaxH = 2
 constexpr size_t kCamPlayer = 8, kCamPitch = 0xa0, kCamYaw = 0xa4, kCamPitchRate = 0xcc, kCamYawRate = 0xd0, kCamPitchMax = 0xd4,
                  kCamPitchMin = 0xd8, kCamManual = 0xff, kCamTwinPitch = 0x124, kCamTwinYaw = 0x128, kCamIdle = 0x13c;
 // the camera manager: the embedded follow camera of local player i at +0x10 + i * 0x1b0
-constexpr uint64_t kCameraManager = 0x3561948;   // qword
+constexpr uint64_t kCameraManager = M(0x36e3e90);   // qword
 constexpr size_t kMgrFollow = 0x10, kMgrFollowStride = 0x1b0;
 // photo camera (camera mode 3, pkp_photo_camera.cpp): the turn function 0x8ee4c (x19 = the photo camera, s8 = the frame time)
-constexpr uint64_t kPhotoStickX = 0x8eef0;       // mid: s10 = the right stick's x, right after its load
-constexpr uint64_t kPhotoStickY = 0x8f1e4;       // mid: s0 = the right stick's y, right after its load
+constexpr uint64_t kPhotoStickX = M(0x94ce8);       // mid: s10 = the right stick's x, right after its load
+constexpr uint64_t kPhotoStickY = M(0x950ac);       // mid: s0 = the right stick's y, right after its load
 constexpr uint32_t kPhotoSiteWord = 0x1e2a1001;  // `fmov s1, #0.25` at both sites (the turn's dead zone)
 constexpr size_t kPhotoPlayer = 8, kPhotoInvertX = 9, kPhotoInvertY = 10;   // u8: local player index; the game's invert options
 constexpr double kTwoPi = 6.283185307179586;
@@ -139,9 +140,9 @@ TargetFix target_fix_from_config();
 int hook_create_target(::Ctx* c, uint64_t, void*);
 
 // ---- aspect ratio (pkp_aspect.cpp) ----
-constexpr uint64_t kCamSubmit = 0x8cc124;   // mid: x20 = the camera whose view-projection goes to the render view
-constexpr uint64_t kProjBuild = 0x1f12130;  // mid: x0 = the camera, the projection builder after its prologue
-constexpr uint64_t kUiCamera = 0x1fbab98;   // mid: x2 = int[2] screen size of the layout camera
+constexpr uint64_t kCamSubmit = M(0x986a24);   // mid: x20 = the camera whose view-projection goes to the render view
+constexpr uint64_t kProjBuild = M(0x20583d0);  // mid: x0 = the camera, the projection builder after its prologue
+constexpr uint64_t kUiCamera = M(0x2100e38);   // mid: x2 = int[2] screen size of the layout camera
 constexpr double kAspect169 = 16.0 / 9.0;
 
 struct Wide {
@@ -161,7 +162,7 @@ int hook_proj_build(::Ctx* c, uint64_t, void*);
 int hook_ui_camera(::Ctx* c, uint64_t, void*);
 
 // ---- wide text spacing (pkp_wide_text.cpp) ----
-constexpr uint64_t kTextSpacing = 0x1f779d0, kTextWriterStyle = 0x1f877b0;
+constexpr uint64_t kTextSpacing = M(0x20bdc70), kTextWriterStyle = M(0x20cda50);
 int hook_text_spacing(::Ctx* c, uint64_t, void*);
 int hook_text_writer_style(::Ctx* c, uint64_t, void*);
 
@@ -169,6 +170,7 @@ int hook_text_writer_style(::Ctx* c, uint64_t, void*);
 int hook_frame_multiplier(::Ctx* c, uint64_t, void*);
 int hook_tween_step(::Ctx* c, uint64_t, void*);
 int hook_sync_period(::Ctx* c, uint64_t, void*);
+int hook_movement_threshold(::Ctx* c, uint64_t, void*);
 int hook_fixed_step_rate(::Ctx* c, uint64_t, void*);
 int hook_cam_follow_rate(::Ctx* c, uint64_t, void*);
 void hook_cam_air_step(::Ctx* c, uint64_t, void*);
@@ -188,9 +190,9 @@ int hook_photo_stick_y(::Ctx* c, uint64_t, void*);
 
 // ---- Joy-Con 2 mouse mode (pkp_mouse_mode.cpp) ----
 // Joy-Con 2 mouse mode gate (see "Joy-Con 2 mouse mode" in pkp_mouse_mode.cpp)
-constexpr uint64_t kMmStyle = 0x2fa6f8;       // mid: the check right after it asked the pad style (w0, 1 = two Joy-Cons; x19 = character)
+constexpr uint64_t kMmStyle = M(0x329900);       // mid: the check right after it asked the pad style (w0, 1 = two Joy-Cons; x19 = character)
 int hook_mm_style(::Ctx* c, uint64_t, void*);
-constexpr uint64_t kMmSprite = 0xebf93c;      // mid: the pointer sprite's frame, after it converted the mouse x, y (s9, s8) to floats
+constexpr uint64_t kMmSprite = M(0xfbae1c);      // mid: the pointer sprite's frame, after it converted the mouse x, y (s9, s8) to floats
 int hook_mm_sprite(::Ctx* c, uint64_t, void*);
 
 }  // namespace nxrt::games::pkp::play_detail

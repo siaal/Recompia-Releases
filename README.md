@@ -11,12 +11,15 @@
 >
 > The rest of this README is upstream's. Links below point to upstream; report game bugs there.
 
+> [!IMPORTANT]
+> **Looking for a maintainer.** Recompia is still active, but I am splitting my time with other projects, so updates are a little slower for now. If you would like to help maintain it or take it over, please [open an issue](https://github.com/Dittobyte/Recompia/issues).
+
 <h1 align="center">
   <img src="docs/assets/logo.png" alt="Recompia" width="420">
 </h1>
 
 <p align="center">
-  <b>A cozy life-simulation and sandbox builder with fantastical creatures (Switch 2, title ID 0400A3A01EE4C000, version 2.0.1a), recompiled to run natively on Windows, Linux, Mac & Android with multiplayer support.</b>
+  <b>A cozy life-simulation and sandbox builder with fantastical creatures (Switch 2, title ID 0400A3A01EE4C000, version 3.0.0), recompiled to run natively on Windows, Linux, Mac & Android with multiplayer support.</b>
 </p>
 
 <p align="center">
@@ -52,21 +55,11 @@
   <a href="https://discord.gg/VyRcUUQNKH">Discord</a>
 </p>
 
-<!-- i18n-bar:start
-<p align="center">
-  <b>English</b> ·
-  <a href="docs/i18n/README.zh-CN.md">简体中文</a> ·
-  <a href="docs/i18n/README.es.md">Español</a> ·
-  <a href="docs/i18n/README.ar.md">العربية</a> ·
-  <a href="docs/i18n/README.hi.md">हिन्दी</a> ·
-  <a href="docs/i18n/README.pt-BR.md">Português (Brasil)</a> ·
-  <a href="docs/i18n/README.pt-PT.md">Português (Portugal)</a> ·
-  <a href="docs/i18n/README.id.md">Bahasa Indonesia</a>
-</p>
- i18n-bar:end -->
+> [!WARNING]
+> **Game version 3.0.0 is now the main version. Support for 2.0.1a is limited and will end.** From release 0.25.0, Recompia is built for game update 3.0.0. A 2.0.1a dump still works for now, but it stays as it is today: new features and fixes are made for 3.0.0 only, and a future release will stop supporting 2.0.1a. Dump update 3.0.0 when you can: the launcher asks for the 3.0.0 files and builds the game from them (only the shaders the update changed are translated, your saves are kept).
 
 > [!IMPORTANT]
-> **No game files are included.** You need your own extracted copy of this cozy life-simulation and sandbox builder with fantastical creatures (title ID 0400A3A01EE4C000, version **2.0.1a**). This project provides no game files, keys or dumping tools. See [LEGAL.md](LEGAL.md).
+> **No game files are included.** You need your own extracted copy of this cozy life-simulation and sandbox builder with fantastical creatures (title ID 0400A3A01EE4C000, version **3.0.0**, or 2.0.1a while it lasts). This project provides no game files, keys or dumping tools. See [LEGAL.md](LEGAL.md).
 
 ## Features
 
@@ -232,7 +225,10 @@ Copy the `save` folder somewhere first if you want a backup. A save that a newer
 
 ## Playing together
 
-Link Play puts several players on one island. Cross-play works with players of the parent project on game version **2.0.1**. Players on game 1.0.5 cannot join.
+> [!NOTE]
+> **Co-op is off in release 0.25.0.** Co-op on game update 3.0.0 is not good enough yet, so the launcher and the Android app hide co-op and Link Play for now. They come back in a later release.
+
+Link Play puts several players on one island. Everyone in a session needs the same game version: **3.0.0** with 3.0.0, or 2.0.1a with 2.0.1a. Cross-play with players of the parent project works on game version **2.0.1** only, so it needs a 2.0.1a dump. Players on game 1.0.5 cannot join.
 
 **What changed.** Link Play now speaks the parent project's co-op protocol. It does not work with earlier Link Play builds of this port, so everyone updates to this release.
 
@@ -271,8 +267,8 @@ Link Play: joining and walking around together work. See [docs/multiplayer](docs
 
 - **The window is black, or the game stutters a lot, on the first launch.** The game makes some shaders while it runs. The launcher translates the ones it has seen before every start and again after you quit, so the first runs are rough and later ones are better. Give it a minute and keep playing. If the setup stopped half way, open **Game files** and press **Set up** to continue. It keeps finished work.
 - **Windows says "Smart App Control blocked" the launcher, the setup or the game.** Smart App Control only runs programs that are digitally signed or already known to Microsoft, and it has no **Run anyway** button. The game (`pkp.exe`) is compiled on your own PC during setup, so it can never carry a signature. Turn Smart App Control off: **Windows Security**, **App & browser control**, **Smart App Control settings**, **Off**. On some Windows 11 versions it cannot be turned back on without resetting Windows, so read Windows' own message before you confirm. Then run `Recompia.exe` again and press **Set up** if it stopped.
-- **The launcher says the game files are from an older version, or that the update is missing.** This release needs version 2.0.1a. Dump the game again with the update installed. The base game alone is not enough.
-- **The launcher says it found no usable game files, or Set up says a file does not match.** Pick the folder that holds `base` and `updates` (for example `Game_v2.0.1a`). Each needs `exefs` (`main`, `sdk`, `subsdk0`, `rtld`, `main.npdm`) and `romfs`. A file that does not match is damaged. Dump it again, or copy it again.
+- **The launcher says the game files are from an older version, or that the update is missing.** This release needs version 3.0.0 (2.0.1a still works, with limited support that will end). Dump the game again with the update installed. The base game alone is not enough.
+- **The launcher says it found no usable game files, or Set up says a file does not match.** Pick the folder that holds `base` and `updates` (for example `Game_v3.0.0`). Each needs `exefs` (`main`, `sdk`, `subsdk0`, `rtld`, `main.npdm`) and `romfs`. A file that does not match is damaged. Dump it again, or copy it again.
 - **The launcher says the game data (romfs) is incomplete, or the game closed at start with "pkp.exe exited with code 4".** Your dumping tool wrote the update's `romfs` without the base game's files under it (an update only holds the files it changes). Keep the base game in the same dump (`base` next to `updates`, each with `exefs` and `romfs`) and pick the folder that holds both: the launcher adds the missing files from `base` itself. Then press **Set up** once more. Otherwise dump the game again with the update merged into the base game.
 - **The launcher says the dump was copied in text mode.** You copied it with FTP in text mode, which damages `main`, `sdk` and `subsdk0`. Copy the `exefs` and `romfs` folders again with the transfer type set to **Binary** (FileZilla: Transfer, Transfer type, Binary).
 - **Your dump is one file** (`.nsp`, `.xci`). The launcher takes the game as folders, or as a `.nup` or `.nx` package (an `.nx` made from extracted files or from a `.nup`, not straight from the `.nsp` or `.xci`). Extract the `.nsp` or `.xci` to folders with your dumping tool.
@@ -283,7 +279,7 @@ Link Play: joining and walking around together work. See [docs/multiplayer](docs
   - Start **Windowed** (1280x720 by default) and press Alt+Enter, and the picture stays 720p, scaled up. Set **Window mode** before you press **Play**.
   - Set **Frame rate limit** to what your screen can show.
 - **Link Play: the visitor cannot find the host.** Pick **Visit by address** and type the host's address (the host's Link Play page shows it). Check that the host started the game and picked **Invite Others to Visit**, that Windows Firewall allows `pkp.exe` on Private networks, and that the network is Private. Cafe, hotel and guest Wi-Fi that keeps devices apart blocks LAN play for everyone: use **Internet** with a relay and a room code. Over the internet, check the relay address and the room code. Changes on the Link Play page apply the next time the game starts.
-- **Link Play: the connection is refused.** The players do not match. Everyone needs game 2.0.1, the same release (or the parent project for cross-play), and the same mods and the same **Interact everywhere** switch.
+- **Link Play: the connection is refused.** The players do not match. Everyone needs the same game version (3.0.0, or 2.0.1a), the same release (or the parent project for cross-play), and the same mods and the same **Interact everywhere** switch.
 - **Link Play: "Communication error" (9005) when you visit.** You are both playing copies of the same save, so both have the same player ID. Each player needs their own save.
 - **The controller is not detected.** Open the game with F1 and look at the **Gamepad** line on the Controls page. It says "No gamepad open" when the game sees none. Connect it before you press **Play**, then try the other cable or port. Close other programs that may be holding the pad.
 

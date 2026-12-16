@@ -16,8 +16,21 @@ use std::sync::{Mutex, MutexGuard};
 
 /// Host-core ABI contract version expected from downloaded Modtopia shared libraries (modtopia_host.h `MT_HOST_ABI_VERSION`).
 pub const HOST_ABI_VERSION: u32 = 1;
-/// The game version every mod is planned for (the one game build Recompia runs).
-pub const GAME_VERSION: &str = "2.0.1";
+/// The game version mods are planned and listed for: the saved dump's (`dump::saved_build`), 3.0.0 when none is saved or it cannot
+/// be told (the main version, as `host::runtime_name_for` takes it).
+pub fn game_version() -> &'static str {
+    let dump = crate::config::load_config_from_disk().map(|c| c.dump_dir).unwrap_or_default();
+    game_version_of(&crate::dump::saved_build(&dump))
+}
+
+/// The game version of a supported build id (`dump_hashes.json`: "201" is 2.0.1a; "300", empty and anything unknown are 3.0.0).
+pub fn game_version_of(build: &str) -> &'static str {
+    if build == "201" {
+        "2.0.1"
+    } else {
+        "3.0.0"
+    }
+}
 
 /// The tag of the library folder the core plans mods for: the host's, the same three values `mt_platform` (mt_loader.c) returns.
 pub fn platform_tag() -> &'static str {
@@ -493,7 +506,7 @@ impl Core {
     pub fn open(mods_dir: &Path, mappings_dir: &Path, host_name: &str, account: Option<&str>) -> Core {
         let guard = lock();
         let api = api();
-        let strings = vec![c_path(mods_dir), c_path(mappings_dir), c(host_name), c(GAME_VERSION), c(platform_tag())];
+        let strings = vec![c_path(mods_dir), c_path(mappings_dir), c(host_name), c(game_version()), c(platform_tag())];
         // Mode 2 plans only trusted code without writing disabled preferences during a read.
         let opt = Options {
             mods_dir: strings[0].as_ptr(),
@@ -707,6 +720,13 @@ pub fn version_compare(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mods_are_planned_for_the_dump_build() {
+        assert_eq!(game_version_of("201"), "2.0.1");
+        assert_eq!(game_version_of("300"), "3.0.0");
+        assert_eq!(game_version_of(""), "3.0.0", "no dump saved, or one that cannot be told: the main version");
+    }
 
     #[test]
     fn builtin_core_reports_version_and_missing_dynamic_keeps_fallback() {

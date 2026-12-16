@@ -2,7 +2,7 @@
 // releases.
 import './home.css';
 import { brandImg } from '../branding.js';
-import { gameOf, gamesOf } from '../games.js';
+import { gameOf, gamesOf, hasPage } from '../games.js';
 import { api } from '../api.js';
 import { num, t } from '../i18n.js';
 import { fromBackend } from '../backend-text.js';
@@ -227,7 +227,7 @@ export function render(el, ctx) {
   drawChips();
   readAccount().then(drawAccount);
   api.readSettings().then((data) => {
-    linkChip = `<button class="chip on-art" id="link-chip">${icon('link')}${esc(t('Link Play: {mode}', { mode: LINK_PLAY_LABEL[viewOf(readIni(data.pkp))] }))}</button>`;
+    if (hasPage(ctx.game, 'linkplay')) linkChip = `<button class="chip on-art" id="link-chip">${icon('link')}${esc(t('Link Play: {mode}', { mode: LINK_PLAY_LABEL[viewOf(readIni(data.pkp))] }))}</button>`;
     online = onlineOn(data.pkp);
     drawOnline(online);
   }).catch((e) => console.warn('read_settings', e));

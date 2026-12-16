@@ -32,7 +32,7 @@ object FakeBuilderImpl {
             echo "fake builder: nothing here is real"
             echo "@@STEP 1/5 check"
             for i in 1 2 3 4 5; do echo "@@PROGRESS ${'$'}i/5 exefs/file${'$'}i"; sleep 0.4; done
-            echo "@@LOG Game files match version 2.0.1 (fake)"
+            echo "@@LOG Game files match 3.0.0 (fake)"
             echo "@@STEP 2/5 lift"
             for i in ${'$'}(seq 1 4); do echo "@@PROGRESS ${'$'}i/4 module${'$'}i"; echo "lifting module${'$'}i"; sleep 1.5; done
             echo "@@STEP 3/5 compile"

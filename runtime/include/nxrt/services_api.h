@@ -44,6 +44,27 @@ void set_save_commit_listener(void (*fn)());
 // commit itself succeeds, so the game sees its save done. For a game module that owns some files of its save and writes them itself.
 // One filter; null: none. Any thread; fn runs on the committing thread and must not block.
 void set_save_commit_hold(bool (*fn)(const std::string& root, const std::string& rel));
+// A save served from memory (fs_save_overlay.cpp; the in-memory form of [fs] save_snapshot): fn fills the image of a save whose key
+// starts with [fs] save_snapshot_key (default "account/"), once, at its first mount, on the mounting thread (the game's). It may block
+// until the bytes are there (a download). Paths are "/DIR/FILE". The image's files are served from memory, paths under a folder named
+// in `keep` (e.g. "/S00") go to the disk as usual, and every other change (write, create, delete, rename) is dropped and logged. False
+// with *why: the save shows no files but the kept ones. Set before the game mounts the save; one provider; null: none.
+struct SaveImageFile {
+    std::string path;
+    std::vector<uint8_t> bytes;
+};
+using SaveImageProvider = bool (*)(const std::string& key, std::vector<SaveImageFile>* files, std::string* why);
+void set_save_image_provider(SaveImageProvider fn, const std::vector<std::string>& keep);
+// Every save served from an image (provider or [fs] save_snapshot) goes back to its disk volume for good: later reads, listings and
+// writes of all its paths reach the disk, even on a volume the game keeps mounted. Returns how many saves were released. Any thread.
+int release_save_images();
+// Every save still served from an image gets these files added or, where it has them, replaced (paths "/DIR/FILE"): later opens and
+// listings see the new bytes, a file already open keeps the bytes it opened. Returns how many saves took them. Any thread.
+int update_save_images(const std::vector<SaveImageFile>& files);
+// fn sees every write to a disk file of a save data volume: the save's key, the file's path ("/DIR/FILE"), the offset and the bytes, on
+// the writing thread, before the write goes to the file. Not called for writes a save image drops. One tap; null: none. Must not block.
+using SaveWriteTap = void (*)(const std::string& key, const std::string& path, int64_t offset, const void* data, uint64_t n);
+void set_save_write_tap(SaveWriteTap fn);
 }  // namespace fsapi
 
 // ---- am (am.cpp): console state changes from the host --------------------------------------------------------------------------------

@@ -69,6 +69,8 @@ add_subdirectory("${PKP_RUNTIME_DIR}" runtime)
 # The module list (names, bases, load order) is recomp/games/pkp/config.py: the imported libraries below and the header
 # src/pkp_main.cpp includes come from it (the player build writes the same header for src/pkp_stub.cpp).
 include("${PKP_ROOT}/recomp/cmake/NxRecomp.cmake")
+# the dump the exe defaults to picks its build's site lists, so pkp_lift_check compares the libraries with the right list (3.0.0 or 2.0.1a)
+nxrecomp_nso_build_id("${PKP_EXEFS_DEFAULT}/main" NX_GAME_BUILD_ID)
 nxrecomp_build_info(pkp PKP_MOD)
 nxrecomp_module_header(pkp "${CMAKE_CURRENT_BINARY_DIR}/gen/nx_modules.gen.h")
 set(PKP_GEN_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/gen")
@@ -92,19 +94,31 @@ if(PKP_RT_DLL AND NOT WIN32 AND NOT APPLE AND NOT ANDROID AND NOT CMAKE_SYSTEM_N
     message(FATAL_ERROR "PKP_RT_DLL is the Windows, macOS, Linux and Android release model (b)")
 endif()
 if(PKP_RT_DLL)
+    # The file name says which game build the runtime is for (PKP_GAME_BUILD, core/pkp_game_version.h): pkp_rt for 3.0.0, pkp_rt201
+    # for 2.0.1a. Both ship side by side; pkp_build.py links a 2.0.1a dump's exe against pkp_rt201, so the exe imports that one by name.
+    if(PKP_GAME_BUILD STREQUAL "201")
+        set(PKP_RT_NAME pkp_rt201)
+    else()
+        set(PKP_RT_NAME pkp_rt)
+    endif()
     if(WIN32)
-        add_library(pkp_rt SHARED src/pkp_main.cpp src/pkp_rt.def)
+        # the .def's LIBRARY line names the DLL the import library points at: written with this build's name
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/pkp_rt.def" _pkp_rt_def)
+        string(REGEX REPLACE "\nLIBRARY pkp_rt\n" "\nLIBRARY ${PKP_RT_NAME}\n" _pkp_rt_def "${_pkp_rt_def}")
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pkp_rt.def" CONTENT "${_pkp_rt_def}" @ONLY)
+        add_library(pkp_rt SHARED src/pkp_main.cpp "${CMAKE_CURRENT_BINARY_DIR}/pkp_rt.def")
+        set_target_properties(pkp_rt PROPERTIES OUTPUT_NAME ${PKP_RT_NAME})
     else()
         # A Mach-O dylib exports its global symbols by default, so pkp_rt.def has no counterpart here; ELF exports nothing it is
         # not told to, so Linux gets a version script made from the same list (below).
         add_library(pkp_rt SHARED src/pkp_main.cpp)
         if(APPLE)
-            set_target_properties(pkp_rt PROPERTIES OUTPUT_NAME pkp_rt INSTALL_NAME_DIR "@rpath")
+            set_target_properties(pkp_rt PROPERTIES OUTPUT_NAME ${PKP_RT_NAME} INSTALL_NAME_DIR "@rpath")
             # The dylib counterpart of pkp_rt.def: exporting a symbol also makes the linker include the static object that defines
             # it, which is how the lifted code's imports (call_indirect, host_import, stx_diag, ...) reach the dylib.
             target_link_options(pkp_rt PRIVATE "-Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/pkp_rt.exports")
         else()
-            set_target_properties(pkp_rt PROPERTIES OUTPUT_NAME pkp_rt)
+            set_target_properties(pkp_rt PROPERTIES OUTPUT_NAME ${PKP_RT_NAME})
             # The same list as an ELF version script: `global:` is pkp_rt.def's EXPORTS, `local: *` hides the rest (the C++ runtime
             # symbols a shared object would otherwise publish). --no-undefined would be wrong here: the lifted code's imports are
             # resolved from the executable, exactly as on Windows.

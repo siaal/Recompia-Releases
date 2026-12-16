@@ -4,7 +4,6 @@
 
 #include "nxrt/tt_script.h"
 #include "nxrt/text.h"
-#include "nxrt/tt_coop.h"
 
 #include <cctype>
 #include <cmath>
@@ -645,15 +644,6 @@ bool parse_stmt(const std::string& body, const std::vector<std::string>& t, cons
         return true;
     }
 
-    if (kw.rfind("@coop_", 0) == 0) {
-        Step s = make(StepKind::Coop);
-        s.text = body.substr(1);
-        std::string why;
-        if (!coop::check_step(s.text, &why)) return fail_with(msg, why);
-        out.push_back(s);
-        return true;
-    }
-
     if (kw == "@timeout") {
         if (n != 2) return usage(msg, "@timeout <n>");
         Step s = make(StepKind::Timeout);
@@ -888,7 +878,7 @@ bool parse_script(const std::string& text_in, const std::string& path, const Reg
             switch (s.kind) {
                 case StepKind::Poke: case StepKind::Peek: case StepKind::Give: case StepKind::Grant: case StepKind::Warp:
                 case StepKind::Call: case StepKind::Objs: case StepKind::Probe: case StepKind::Rays: case StepKind::Watch:
-                case StepKind::Coop: case StepKind::Rate:
+                case StepKind::Rate:
                     set_err(err, path + ":" + std::to_string(lineno) + ": '" + first_word(body) + "' is not in this build (scripted runs only)");
                     return false;
                 default: break;

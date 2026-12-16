@@ -3,6 +3,7 @@
 // Render thread only (the replay and the present both run there).
 #include "nvn_replay_internal.h"
 #include "nxrt/ui_layer.h"
+#include "extras/dlssg.h"
 
 namespace nxrt::nvn::be::gpu {
 
@@ -33,6 +34,16 @@ static bool into_presented() {
     for (const Ref<Texture>& r : g_presented.tex)
         if (shares_image(target, r.get())) return true;
     return false;
+}
+
+void capture_before_ui(const ShaderInfo* vs) {
+    if (!extras::dlssg::needs_capture() || !vs || vs->refl.vertex_inputs().empty() || g_xfb.active || !into_presented()) return;
+    auto* t = S.color_tex[0].get();
+    end_pass_full_barrier();
+    const auto old = tex_layout(t);
+    tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    extras::dlssg::capture(device(), F->cb, tex_image(t), tex_present_format(t), tex_image_extent(t));
+    tex_transition(t, *F, old);
 }
 
 bool ui_skip_draw(const ShaderInfo* vs) {

@@ -564,6 +564,7 @@ static bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopolo
             if (g_su.skip_draw) { g_su.skip_draw = false; return false; }   // the scene upscale wrote this draw's target
     }
     if (g_copies.fb_seen || (g_cmd.dirty & (kDesc | kPipe))) feedback_prepare(*pl);
+    capture_before_ui(vs);
     bool pass_ok;
     // [nvn] depth_ro_keep: a draw that writes neither depth nor stencil runs in an open pass whose depth is read-only instead of ending
     // it for the writable layout. Draws that sample depth (read-only) alternating with draws that only test it otherwise cost a pass

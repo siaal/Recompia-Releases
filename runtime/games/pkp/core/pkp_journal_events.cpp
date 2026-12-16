@@ -43,7 +43,7 @@ namespace {
 constexpr Area kArea = Area::Event;
 constexpr double kRepeat = 5.0;          // a key's repeats are counted this long, then written as one line
 constexpr double kLostWindow = 2.0;      // a record removal this soon after a refused content offer is flagged
-constexpr uint64_t kTextEnd = 0x2749480; // main's code ends here (text.bin): a return address below it is main's
+constexpr uint64_t kTextEnd = V300(0x288f600ull, 0x2749480ull); // main's code ends here (text.bin): a return address below it is main's
 
 // ---- the event queue (0x45d5a0; per slot kSlotSize from Q) ----
 // The queue and runner layout as pkp_coop_trace.cpp / pkp_coop_talk.cpp have it (anonymous there), plus this pass's 0x45d5a0 read.
@@ -56,16 +56,17 @@ constexpr uint32_t kChainMax = 0x20, kPendingMax = 0x30;
 constexpr uint64_t kNodeRec = 8, kNodeChildCount = 0x10, kNodeChildren = 0x18, kNodeStarted = 0x128;
 // record (0x708): u16 +0 id, u16 / u32 +0x30, u32 +0x68 / +0x110, u16 +0x1b4 / +0x1b8 sub ids, u32 +0x3f0 (merged for 0x107c),
 // u16 +0x660 subject actor, u32 +0x664 kind, u32 +0x6ec mode, u16 +0x704 | u8 +0x706 << 16 flags
-constexpr uint64_t kRecId = 0, kRec30 = 0x30, kRec68 = 0x68, kRec110 = 0x110, kRecSub1 = 0x1b4, kRecSub2 = 0x1b8, kRecSubject = 0x660,
+constexpr uint64_t kRecId = 0, kRec30 = 0x30, kRec68 = 0x68, kRec110 = 0x110, kRecSub1 = V300(0x1ccull, 0x1b4ull),
+                   kRecSub2 = V300(0x1d0ull, 0x1b8ull), kRecSubject = 0x660,
                    kRecKind = 0x664, kRecMode = 0x6ec, kRecFlags = 0x704;
 constexpr uint32_t kIdCount = 0x18ff, kKindFree = 0xd1, kMergedId = 0x107c, kNoValue = 0x80000000u;
 constexpr uint32_t kBitNoDup = 1u << 1, kBitOne = 1u << 2, kBitAnyStage = 1u << 4, kBitChain = 1u << 10, kBitPlayer = 1u << 13;
 
 // ---- the runners (ER + slot * kRunnerSize) ----
-constexpr uint64_t kRunners = 0x35650f8, kRunnerSize = 0x2010;
+constexpr uint64_t kRunners = M(0x36e7ff8), kRunnerSize = V300(0x2030ull, 0x2010ull);
 constexpr uint64_t kRunNow = 8, kRunNext = 0xc;   // u32: the state 0x475fb8 runs this frame (copied from +0xc first), the state asked for
-constexpr uint64_t kRunEvent = 0x10, kRunCmd = 0x14, kRunSub1 = 0x15ec, kRunSub2 = 0x15f0, kRunScene = 0x1468, kRunSubject = 0x1a86;
-constexpr uint64_t kRunSlot = 0x2000, kRunChainA = 0x2008, kRunChainB = 0x2009;   // u8 each
+constexpr uint64_t kRunEvent = 0x10, kRunCmd = 0x14, kRunSub1 = V300(0x1604ull, 0x15ecull), kRunSub2 = V300(0x1608ull, 0x15f0ull), kRunScene = 0x1468, kRunSubject = 0x1a86;
+constexpr uint64_t kRunSlot = 0x2000, kRunChainA = V300(0x201eull, 0x2008ull), kRunChainB = V300(0x201full, 0x2009ull);   // u8 each
 constexpr uint32_t kRunIdle = 9;   // +8 and +0xc both >= 9 (0xffffffff after the reset 0x47b9c0): idle
 constexpr uint32_t kRunScript = 3;
 // The "new habitat" events 0x45f2a0 offers (0xe7b, 0x106a when the box is outside the map limits): its offer record holds u32 +0xc0
@@ -81,15 +82,15 @@ constexpr const char* kStateNames[] = {"start", "wait", "setup", "script", "end-
 
 // ---- game state, players, save ----
 // kTripRequest and kPlayedFlags as pkp_coop_contents.cpp / pkp_coop_trace.cpp have them (anonymous there).
-constexpr uint64_t kTripRequest = 0x3bb600;   // GM: u32 phase, u32 kind (0x92210(this, slot): phase <= 4 and (slot != 0 or kind != 0xf))
+constexpr uint64_t kTripRequest = V300(0x43c3e0ull, 0x3bb600ull);   // GM: u32 phase, u32 kind (0x92210(this, slot): phase <= 4 and (slot != 0 or kind != 0xf))
 constexpr uint64_t kBusBusy = 0x688;          // *(GM + layout::kStateEvent): u8, 0x117624's answer
-constexpr uint64_t kStoryOn = 0x8c;           // GM: u8 bit 0, the contents gate of 0x1353a0
-constexpr uint64_t kPlayedFlags = 0x4a2cec;   // save root: the played-scene bits (0x117650)
+constexpr uint64_t kStoryOn = V300(0xacull, 0x8cull);          // GM: u8 bit 0, the contents gate of 0x1353a0
+constexpr uint64_t kPlayedFlags = V300(0x4af1f0ull, 0x4a2cecull);   // save root: the played-scene bits (0x117650)
 constexpr uint32_t kSceneCount = 0xbb7;       // scenes 1..0xbb7 (0x12b544, 0x47e140)
-constexpr uint64_t kSecondPlayer = 0x38, kActorIdOf = 0x27fe;   // player manager +0x38 the second player; player: u16 actor id
-constexpr uint64_t kBusyDefault = 0x3567e50, kBusyPart = 0x3778, kBusyByte = 0x15;   // bit 13: the busy part's byte (default record)
-constexpr uint64_t kVtHasPart = 0x1e0, kVtPart = 0x3f0;   // actor vtable slots 0x45d5a0 calls (leaves: pkp_journal_actor.h)
-constexpr uint64_t kUiBusy = 0xa89bd8;        // (slot) -> bool: a leaf (loads only, no call, no store)
+constexpr uint64_t kSecondPlayer = V300(0x40ull, 0x38ull), kActorIdOf = V300(0x2a10ull, 0x27feull);   // player manager +0x38 the second player; player: u16 actor id
+constexpr uint64_t kBusyDefault = M(0x36eade8), kBusyPart = V300(0x3998ull, 0x3778ull), kBusyByte = 0x15;   // bit 13: the busy part's byte (default record)
+constexpr uint64_t kVtHasPart = 0x1e0, kVtPart = V300(0x408ull, 0x3f0ull);   // actor vtable slots 0x45d5a0 calls (leaves: pkp_journal_actor.h)
+constexpr uint64_t kUiBusy = M(0xb6cef8);       // (slot) -> bool: a leaf (loads only, no call, no store)
 
 // ---- contents scheduler (SC) ----
 constexpr uint32_t kListCount = 39;
@@ -97,7 +98,7 @@ constexpr uint32_t kListCount = 39;
 // +0x22 u16 times run, +0x2c u16 bits, +0x48 its progress in the saved record (+0xc u8 state 1 running 2 done)
 constexpr uint64_t kCrScript = 8, kCrBits = 0xc, kCrMode = 0x10, kCrRuns = 0x22, kCrFlags = 0x2c,
                    kCrProgress = 0x48, kProgState = 0xc;
-constexpr uint64_t kNoticeKind = 0x11aae0;
+constexpr uint64_t kNoticeKind = V300(0x11f970ull, 0x11aae0ull);
 
 // ---- functions (for the caller's name; ranges from the lift's function list) ----
 struct Fn {
@@ -105,11 +106,11 @@ struct Fn {
     const char* name;
 };
 constexpr Fn kBuilders[] = {
-    {0x2e6ce0, 0x2e7058, "scene"},    {0x4bf7c0, 0x4c024c, "talk"},    {0x243820, 0x243b60, "callback"},
-    {0x2400e0, 0x2402a0, "generic"},  {0x4628e0, 0x462ac0, "item-get"}, {0x3b9060, 0x3b91c0, "dex"},
-    {0x45f2a0, 0x45f580, "habitat"},
+    {M(0x3156c0), M(0x315bec), "scene"},    {M(0x51fe20), M(0x5208cc), "talk"},    {M(0x25fd40), M(0x260080), "callback"},
+    {M(0x25c620), M(0x25c7c0), "generic"},  {M(0x4b1280), M(0x4b1460), "item-get"}, {M(0x3f5e60), M(0x3f6140), "dex"},
+    {M(0x4add60), M(0x4ae040), "habitat"},
 };
-constexpr Fn kPlaySceneFn = {0x12b544, 0x12b634, "content 2000"};
+constexpr Fn kPlaySceneFn = {M(0x13d808), M(0x13d904), "content 2000"};
 
 // ---- helpers ----
 uint64_t main_at(uint64_t off) { return base() + off; }
@@ -574,46 +575,47 @@ struct Notice {
     const char* name;
     Field f[5];
 };
-constexpr Field kBlock{0x11aae4, 2, "block"}, kObj{0x11aae6, 2, "obj"}, kPos{0x11aafc, 12, "pos"}, kItem{0x11aad0, 2, "item"},
-    kData{0x11aaea, 2, "data"}, kMove{0x11ab0c, 1, "move"};
+constexpr Field kBlock{V300(0x11f974u, 0x11aae4u), 2, "block"}, kObj{V300(0x11f976u, 0x11aae6u), 2, "obj"},
+    kPos{V300(0x11f98cu, 0x11aafcu), 12, "pos"}, kItem{V300(0x11f960u, 0x11aad0u), 2, "item"},
+    kData{V300(0x11f97au, 0x11aaeau), 2, "data"}, kMove{V300(0x11f99cu, 0x11ab0cu), 1, "move"};
 constexpr Notice kNotices[] = {
-    {0, "stage-entered", {{0x11ab38, 1, "type"}}},
-    {1, "talked-to", {{0x11aaa0, 2, "data"}}},
-    {2, "ended", {{0x11aaf2, 2, "scene"}, {0x11aaf4, 2, "id"}, {0x11aaf6, 1, "n"}}},
-    {3, nullptr, {{0x11aaf2, 2, "scene"}, {0x11aaf8, 2, "c"}}},
-    {4, nullptr, {{0x11aafa, 2, "n"}}},
-    {5, "placed", {kBlock, kObj, kPos, {0x11ab15, 1, "result"}}},
+    {0, "stage-entered", {{V300(0x11f9c8u, 0x11ab38u), 1, "type"}}},
+    {1, "talked-to", {{V300(0x11f930u, 0x11aaa0u), 2, "data"}}},
+    {2, "ended", {{V300(0x11f982u, 0x11aaf2u), 2, "scene"}, {V300(0x11f984u, 0x11aaf4u), 2, "id"}, {V300(0x11f986u, 0x11aaf6u), 1, "n"}}},
+    {3, nullptr, {{V300(0x11f982u, 0x11aaf2u), 2, "scene"}, {V300(0x11f988u, 0x11aaf8u), 2, "c"}}},
+    {4, nullptr, {{V300(0x11f98au, 0x11aafau), 2, "n"}}},
+    {5, "placed", {kBlock, kObj, kPos, {V300(0x11f9a5u, 0x11ab15u), 1, "result"}}},
     {6, nullptr, {kObj}},
     {7, "broken", {kBlock, kObj, kPos, kMove}},
     {8, nullptr, {}},
     {9, nullptr, {kObj, kPos}},
     {10, "item-got", {kItem}},
     {11, "item-used", {kItem}},
-    {12, nullptr, {{0x11aad6, 2, "a"}, {0x11aad4, 2, "b"}, kPos}},
-    {14, nullptr, {{0x11aad6, 2, "a"}, {0x11aad4, 2, "b"}, {0x11aad8, 1, "mode"}}},
-    {15, "memory-piece", {{0x11ab12, 2, "n"}}},
-    {17, "new-day", {{0x11ab16, 1, "v"}}},
+    {12, nullptr, {{V300(0x11f966u, 0x11aad6u), 2, "a"}, {V300(0x11f964u, 0x11aad4u), 2, "b"}, kPos}},
+    {14, nullptr, {{V300(0x11f966u, 0x11aad6u), 2, "a"}, {V300(0x11f964u, 0x11aad4u), 2, "b"}, {V300(0x11f968u, 0x11aad8u), 1, "mode"}}},
+    {15, "memory-piece", {{V300(0x11f9a2u, 0x11ab12u), 2, "n"}}},
+    {17, "new-day", {{V300(0x11f9a6u, 0x11ab16u), 1, "v"}}},
     {18, "move-used", {kMove}},
-    {19, "move-hit", {kMove, kData, {0x11ab17, 1, "flag"}, kObj, kBlock}},
+    {19, "move-hit", {kMove, kData, {V300(0x11f9a7u, 0x11ab17u), 1, "flag"}, kObj, kBlock}},
     {20, nullptr, {kBlock}},
-    {21, "habitat", {{0x11ab0e, 2, "habitat"}}},
+    {21, "habitat", {{V300(0x11f99eu, 0x11ab0eu), 2, "habitat"}}},
     {22, nullptr, {kObj}},
-    {23, nullptr, {{0x11ab10, 1, "n"}}},
-    {25, nullptr, {{0x11ab11, 1, "n"}}},
+    {23, nullptr, {{V300(0x11f9a0u, 0x11ab10u), 1, "n"}}},
+    {25, nullptr, {{V300(0x11f9a1u, 0x11ab11u), 1, "n"}}},
     {26, nullptr, {kData}},
     {27, nullptr, {}},
-    {28, nullptr, {{0x11aade, 1, "n"}}},
-    {29, nullptr, {{0x11aad2, 2, "data"}, kItem}},
+    {28, nullptr, {{V300(0x11f96eu, 0x11aadeu), 1, "n"}}},
+    {29, nullptr, {{V300(0x11f962u, 0x11aad2u), 2, "data"}, kItem}},
     {30, nullptr, {kData}},
-    {31, nullptr, {kData, {0x11aadd, 1, "n"}}},
-    {35, "time-period", {{0x11aaec, 1, "period"}}},
+    {31, nullptr, {kData, {V300(0x11f96du, 0x11aaddu), 1, "n"}}},
+    {35, "time-period", {{V300(0x11f97cu, 0x11aaecu), 1, "period"}}},
 };
 
 void on_notice(::Ctx* c) {
     State& s = st();
     const uint64_t sc = c->x[0], list = c->x[1];
     uint32_t kind = 0;
-    if (!guest::read(sc + kNoticeKind, kind) || !guest::ok(sc + 0x11aaa0, 0xa0)) return;
+    if (!guest::read(sc + kNoticeKind, kind) || !guest::ok(sc + V300(0x11f930ull, 0x11aaa0ull), 0xa0)) return;
     const Notice* n = nullptr;
     for (const Notice& k : kNotices)
         if (k.kind == kind) n = &k;
@@ -629,7 +631,7 @@ void on_notice(::Ctx* c) {
             }
         }
     } else {
-        pay = ids = fmt(" +aaf2=%u +aaf4=%u", guest::rd<uint16_t>(sc + 0x11aaf2), guest::rd<uint16_t>(sc + 0x11aaf4));
+        pay = ids = fmt(" +aaf2=%u +aaf4=%u", guest::rd<uint16_t>(sc + V300(0x11f982ull, 0x11aaf2ull)), guest::rd<uint16_t>(sc + V300(0x11f984ull, 0x11aaf4ull)));
     }
     const uint64_t gm = game_state();
     const bool story = gm && (at<uint8_t>(gm + kStoryOn) & 1);
@@ -756,13 +758,13 @@ void on_unknown_condition(::Ctx* c) {   // mid 0x125e7c
 }
 
 constexpr WatchSite kSites[] = {
-    {{0x45d5a0, kPacibsp, true}, &on_offer, "event queue enqueue 0x45d5a0"},
-    {{0x125e7c, 0xb9400268u, false}, &on_unknown_condition, "content condition default 0x125e7c"},   // ldr w8, [x19]
-    {{0x12b544, 0xb9400408u, true}, &on_play_scene, "content play scene 0x12b544"},      // ldr w8, [x0, #4]
-    {{0x132f00, 0x39403028u, true}, &on_record_removal, "content record removal 0x132f00"},   // ldrb w8, [x1, #0xc]
-    {{0x1353a0, kPacibsp, true}, &on_notice, "contents notifier 0x1353a0"},
-    {{0x47e140, kPacibsp, true}, &on_end_writes, "runner state 4 0x47e140"},
-    {{0x47bd00, kPacibsp, true}, &on_chain_end, "runner chain end 0x47bd00"},
+    {{M(0x4ac100), kPacibsp, true}, &on_offer, "event queue enqueue 0x4ac100"},
+    {{M(0x137f94), 0xb9400268u, false}, &on_unknown_condition, "content condition default 0x137f94"},   // ldr w8, [x19]
+    {{M(0x13d808), 0xb9400408u, true}, &on_play_scene, "content play scene 0x13d808"},      // ldr w8, [x0, #4]
+    {{M(0x145560), 0x39403028u, true}, &on_record_removal, "content record removal 0x145560"},   // ldrb w8, [x1, #0xc]
+    {{M(0x147a20), kPacibsp, true}, &on_notice, "contents notifier 0x147a20"},
+    {{M(0x4d05c0), kPacibsp, true}, &on_end_writes, "runner state 4 0x4d05c0"},
+    {{M(0x4cdee0), kPacibsp, true}, &on_chain_end, "runner chain end 0x4cdee0"},
 };
 
 }  // namespace

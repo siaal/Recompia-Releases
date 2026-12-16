@@ -18,12 +18,12 @@
 .mod-vote.on { color: var(--color-accent); }
 
 .mod { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-5); }
-.mod-head { display: flex; align-items: flex-start; gap: var(--space-4); }
+.mod-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3) var(--space-4); }
 /* an installed mod's name line: the button that opens and closes it */
-.mod-fold { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-xs); }
+.mod-fold { display: flex; align-items: flex-start; gap: var(--space-2); flex: 1 1 240px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-xs); }
 .mod-fold > .grow { display: flex; flex-direction: column; min-width: 0; }
 .mod-fold > .icon { flex: none; margin-top: 3px; color: var(--color-text-2); }
-.mod-name { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; font-size: var(--text-lg); font-weight: var(--weight-semi); }
+.mod-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-width: 0; font-size: var(--text-lg); font-weight: var(--weight-semi); }
 .mod-by { color: var(--color-text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .mod-desc { color: var(--color-text-2); font-size: var(--text-sm); }
 .mod-msg { align-items: flex-start; }

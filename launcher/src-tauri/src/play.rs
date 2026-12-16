@@ -2,12 +2,10 @@
 //! The window's game thread, status events and window handling.
 
 use std::path::Path;
-use std::process::{Child, Command};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 
 use crate::config::Config;
-use crate::coop_launch::{Group, Launch};
 use crate::play_run::Run;
 use crate::states::States;
 
@@ -21,8 +19,7 @@ fn set_status(app: &AppHandle, s: Status) {
     let _ = app.emit("game-status", s);
 }
 
-/// The first process owns status and the other co-op windows end with it.
-pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool, coop: Option<Group>) -> Result<(), String> {
+pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool) -> Result<(), String> {
     if app.play().0.lock().unwrap().state == GameState::Running {
         return Err("The game is already running.".into());
     }
@@ -33,9 +30,7 @@ pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool, coop
     let minimize = cfg.minimize_on_play;
     std::thread::spawn(move || {
         let result = run.run(
-            coop.as_ref().map(|g| &g.first),
             |status| set_status(&app, status),
-            |command| start_other_windows(coop.as_ref(), command),
             || {
                 crate::window::minimize_for_play(&app, minimize);
                 let online = crate::online::Watch::start(&app, &dir);
@@ -51,18 +46,6 @@ pub fn start(app: &AppHandle, dir: &Path, cfg: &Config, without_mods: bool, coop
         }
     });
     Ok(())
-}
-
-fn start_other_windows(coop: Option<&Group>, command: &dyn Fn(&Launch) -> Command) -> (Vec<Child>, String) {
-    let mut children = Vec::new();
-    let mut notes = String::new();
-    for (i, window) in coop.into_iter().flat_map(|group| &group.others).enumerate() {
-        match command(window).spawn() {
-            Ok(child) => children.push(child),
-            Err(e) => notes.push_str(&format!(" Window {} did not start: {}.", i + 2, e)),
-        }
-    }
-    (children, notes)
 }
 
 pub fn open_with_shell(path: &Path) -> Result<(), String> {

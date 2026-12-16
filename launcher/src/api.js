@@ -44,6 +44,7 @@ export const api = {
   pickNsp: () => invoke('pick_nsp'),
   validateDump: (args) => invoke('validate_dump', args),   // { path }
   saveDump: (args) => invoke('save_dump', args),   // { path }
+  savedGameBuild: () => invoke('saved_game_build'),   // the saved dump's build id: '300', '201' or '' (none / unknown)
   importPackage: (args) => invoke('import_package', args),   // { path }
   importDlc: (args) => invoke('import_dlc', args),   // { path }
   cancelUnpack: () => invoke('cancel_unpack'),
@@ -71,9 +72,8 @@ export const api = {
   backupList: () => invoke('backup_list'),
   backupNow: () => invoke('backup_now'),
   backupRestore: (args) => invoke('backup_restore', args),   // { name }
-  saveEditCoopTargets: () => invoke('save_edit_coop_targets'),   // [{ id, name, host, host_name }]: co-op saves; only their host edits one
-  saveEditRead: (args) => invoke('save_edit_read', args),   // { coop? } -> { files: [{ path, data (base64) }], bags: [{ path, name }] }: G00 and S00 (+ a co-op save's bag records)
-  saveEditWrite: (args) => invoke('save_edit_write', args),   // { files: [{ path, data }], coop? }
+  saveEditRead: () => invoke('save_edit_read'),   // -> { files: [{ path, data (base64) }], bags: [{ path, name }] }: G00 and S00
+  saveEditWrite: (args) => invoke('save_edit_write', args),   // { files: [{ path, data }] }
   saveEditDataReady: () => invoke('save_edit_data_ready'),   // the editor's game data (names, pictures) is made and current
   saveEditPrepare: () => invoke('save_edit_prepare'),   // makes it from the game files; "save-edit-data-progress" { done, total }
   repairPlan: (args) => invoke('repair_plan', args),   // { actions, groups }
@@ -87,21 +87,7 @@ export const api = {
   profileRemove: (args) => invoke('profile_remove', args),   // { id }
   profileSelect: (args) => invoke('profile_select', args),   // { id }
 
-  // Co-op saves: each view is { profile: { id, name, members: [{ id, name }], me, split, ... }, host: { host, role }, folder }
-  coopList: () => invoke('coop_list'),
-  coopCreate: (args) => invoke('coop_create', args),   // { name, myName, relay }; resolves the list
-  coopSetRelay: (args) => invoke('coop_set_relay', args),   // { id, relay }; resolves the list
-  coopRelayState: (args) => invoke('coop_relay_state', args),   // { relay }: 'here' | 'up' | 'down'
-  coopCreateSplit: (args) => invoke('coop_create_split', args),   // { name, players }; resolves the list
-  coopAddMember: (args) => invoke('coop_add_member', args),   // { id, name }
-  coopRemoveMember: (args) => invoke('coop_remove_member', args),   // { id, member }
-  coopInvite: (args) => invoke('coop_invite', args),   // { id, relay }: { long, short }; short ('XXX-XXX') is null when that relay keeps none
-  coopResolveInvite: (args) => invoke('coop_resolve_invite', args),   // { text, relay }: the long invite for a short code; other text as it is; rejects { code: 'invite_not_found' } when no invite has it
-  coopInviteMembers: (args) => invoke('coop_invite_members', args),   // { invite }: { id, members: [{ id, name }] }, null when it is not an invite
-  coopAccept: (args) => invoke('coop_accept', args),   // { invite, member }
-  coopPlay: (args) => invoke('coop_play', args),   // { id, startAs: 'auto' | 'host' | 'visit', split: { side, screens, pads, sound } }; options may be omitted
-  coopDelete: (args) => invoke('coop_delete', args),   // { id, relay }: relay = the one coop_invite was given; resolves the list
-  coopLastRun: (args) => invoke('coop_last_run', args),   // { since }: unix seconds; { mismatch: 'build' | 'mods', own_mods } or null
+  // Co-op save scopes (used by Mods page)
 
   // Steam
   steamStatus: () => invoke('steam_status'),
@@ -165,4 +151,19 @@ export const api = {
 
   // Achievements (the community tracker)
   achievementsView: (args) => invoke('achievements_view', args),   // { refresh }
+
+  // World Server (co-op v3)
+  worldServerStatus: (args = {}) => invoke('world_server_status', args),   // { tailLines }
+  worldServerWorlds: () => invoke('world_server_worlds'),
+  worldServerCreateFromSave: (args) => invoke('world_server_create_from_save', args),   // { name, sourceDir }
+  worldServerHasStarter: () => invoke('world_server_has_starter'),
+  worldServerCreateNew: (args) => invoke('world_server_create_new', args),              // { name }
+  worldServerInitWorld: (args) => invoke('world_server_init_world', args),              // { worldDir }
+  worldServerStart: (args) => invoke('world_server_start', args),   // { opts }
+  worldServerStop: () => invoke('world_server_stop'),
+  worldServerSend: (args) => invoke('world_server_send', args),   // { command }
+  worldServerJoin: (args) => invoke('world_server_join', args),   // { address, port, password, relay, serverId }
+  worldServerOpenDir: (args = {}) => invoke('world_server_open_dir', args),   // { path }
+  worldServerBackups: (args) => invoke('world_server_backups', args),   // { worldDir }
+  worldServerBackupNow: (args) => invoke('world_server_backup_now', args),   // { worldDir }
 };

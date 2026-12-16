@@ -341,7 +341,7 @@ button.chip:hover { background: var(--surface-3); }
 }
 .row-item + .row-item { border-top: 1px solid var(--line); }
 .row-label { flex: 1; min-width: 0; font-weight: var(--weight-medium); }
-.row-control { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: var(--space-2); max-width: 62%; min-width: 0; }
+.row-control { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); max-width: 66%; min-width: 0; }
 
 /* text field */
 .input {
@@ -559,6 +559,11 @@ dialog.modal::backdrop { background: var(--backdrop); animation: backdrop-in var
 .toast.error { color: var(--color-danger); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(var(--rise)); } }
 
+/* medium-narrow windows (1024px–1120px, Steam Deck): tighten top-bar tabs so all Recompia pages fit cleanly */
+@media (max-width: 1120px) {
+  .nav-tab { padding-inline: 10px; }
+}
+
 /* narrow windows: the page tabs keep their words, the task pill becomes a ring */
 @media (max-width: 999.98px) {
   .nav-tab { padding-inline: var(--space-2); }
@@ -570,6 +575,11 @@ dialog.modal::backdrop { background: var(--backdrop); animation: backdrop-in var
   .task-pill .icon { position: relative; }
   .task-pill[data-indeterminate] { background: var(--surface-2); }
   .task-name, .task-pct, .task-track { display: none; }
+}
+
+@media (max-width: 720px) {
+  .row-item { flex-direction: column; align-items: stretch; gap: var(--space-2); padding-block: var(--space-3); }
+  .row-control { max-width: none; justify-content: flex-start; }
 }
 
 /* Larger hit areas only where the primary pointer is a finger. */

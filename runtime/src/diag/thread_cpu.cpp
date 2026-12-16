@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/log.h"
 #include "nxrt/qpc.h"
 
@@ -34,6 +35,8 @@ namespace {
 constexpr const char* kTag = "tcpu";
 constexpr size_t kRows = 16;
 constexpr double kListMs = 0.5;      // an entry with less than this many ms/s is not listed (it goes into "more")
+constexpr double kPeggedMs = 950.0;  // >= 95% of one core across consecutive intervals triggers a stack sample (#1297)
+constexpr double kPeggedMinSecs = 5.0;
 
 uint64_t ft64(const FILETIME& f) { return static_cast<uint64_t>(f.dwHighDateTime) << 32 | f.dwLowDateTime; }
 
@@ -41,6 +44,7 @@ struct Tracked {
     HANDLE h = nullptr;
     uint64_t created = 0;
     uint64_t cpu = 0;                // kernel + user time at the previous sample, 100 ns units
+    uint32_t hot_streak = 0;         // consecutive sample intervals at >= kPeggedMs
     bool fresh = true;               // opened in this sample: `created` and `cpu` are not read yet
     bool listed = true;              // in this sample's thread list
 };
@@ -114,6 +118,14 @@ void thread_cpu_tick() {
         &names);
 
     const bool have_prev = s.at_ticks != 0;
+    const double secs = have_prev ? static_cast<double>(now_ticks - s.at_ticks) / static_cast<double>(qpc::freq()) : 0;
+    struct Pegged {
+        uint32_t tid = 0;
+        std::string label;
+        double pct = 0;
+        uint32_t streak = 0;
+    };
+    std::vector<Pegged> pegged;
     std::unordered_map<std::string, size_t> by_label;
     std::vector<Row> rows;
     uint64_t threads_cpu = 0;
@@ -138,6 +150,16 @@ void thread_cpu_tick() {
             if (added) rows.push_back(Row{label, 0, 0});
             rows[slot->second].count++;
             rows[slot->second].cpu += used;
+            if (t.listed && secs >= kPeggedMinSecs) {
+                const double ms = static_cast<double>(used) / 10000.0 / secs;
+                if (ms >= kPeggedMs) {
+                    t.hot_streak++;
+                    if (t.hot_streak == 2 || t.hot_streak == 3)
+                        pegged.push_back(Pegged{it->first, label, ms / 10.0, t.hot_streak});
+                } else {
+                    t.hot_streak = 0;
+                }
+            }
         }
         if (!t.listed) {             // ended: its last interval is counted above
             CloseHandle(t.h);
@@ -147,7 +169,6 @@ void thread_cpu_tick() {
         }
     }
 
-    const double secs = have_prev ? static_cast<double>(now_ticks - s.at_ticks) / static_cast<double>(qpc::freq()) : 0;
     const uint64_t proc_used = proc_cpu > s.proc_cpu ? proc_cpu - s.proc_cpu : 0;
     s.at_ticks = now_ticks;
     s.at_time = now_time;
@@ -183,6 +204,21 @@ void thread_cpu_tick() {
     std::snprintf(b, sizeof b, "; ended %.0f (%.1f%%)", ms_s(ended), ms_s(ended) / 10.0);
     line += b;
     NXLOG_I(kTag, "%s", line.c_str());
+
+    for (const Pegged& p : pegged) {
+        const std::string dump = diag_dump_thread(p.tid);
+        if (dump.empty()) continue;  // not a registered thread
+        NXLOG_W(kTag, "thread %.60s (tid %u) pegged at %.1f%% for %u consecutive intervals (~%.0f s); stack sample:",
+                p.label.c_str(), p.tid, p.pct, p.streak, p.streak * secs);
+        size_t pos = 0;
+        while (pos < dump.size()) {
+            size_t eol = dump.find('\n', pos);
+            if (eol == std::string::npos) eol = dump.size();
+            const std::string dl = dump.substr(pos, eol - pos);
+            if (!dl.empty()) NXLOG_W(kTag, "  %s", dl.c_str());
+            pos = eol + 1;
+        }
+    }
 }
 
 }  // namespace nxrt::diag

@@ -2,6 +2,7 @@
 // Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the
 // backend call (temporal.h).
 #include "extras/temporal.h"
+#include "extras/dlssg.h"
 #include "extras/fsr1_spatial.h"
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include "nxrt/game_render.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
+#include "nxrt/motion_trace.h"
 
 namespace nxrt::extras {
 namespace {
@@ -525,15 +527,18 @@ VkImageView temporal_evaluate(void* gfx_device, VkCommandBuffer cb, VkImageView 
                  out.width != s.last_out.width || out.height != s.last_out.height;
     const auto now = std::chrono::steady_clock::now();
     double ms = s.evaluations ? std::chrono::duration<double, std::milli>(now - s.last_eval).count() : 16.7;
+    const bool setup_reset = reset;
+    double camera_dot = 1.0, distance_sq = 0.0, cut_limit = 0.0;
     if (ms > 250.0) reset = true;   // the scene was not drawn for a while (menus, loading)
     if (s.have_prev) {
-        const double dot = cur.fwd[0] * s.prev.fwd[0] + cur.fwd[1] * s.prev.fwd[1] + cur.fwd[2] * s.prev.fwd[2];
+        camera_dot = cur.fwd[0] * s.prev.fwd[0] + cur.fwd[1] * s.prev.fwd[1] + cur.fwd[2] * s.prev.fwd[2];
         const double dx = cur.pos[0] - s.prev.pos[0], dy = cur.pos[1] - s.prev.pos[1], dz = cur.pos[2] - s.prev.pos[2];
         // A teleport can keep the same facing. Ordinary movement must not cut: the game names the camera speed that is a cut
         // (game::CameraBlock::cut_per_ms, at least cut_min world units).
         const game::CameraBlock& block = *temporal_camera_block();   // non-null: a camera was kept
-        const double jump = std::max(block.cut_min, ms * block.cut_per_ms);
-        if (dot < 0.9 || dx * dx + dy * dy + dz * dz > jump * jump) reset = true;
+        cut_limit = std::max(block.cut_min, ms * block.cut_per_ms);
+        distance_sq = dx * dx + dy * dy + dz * dz;
+        if (camera_dot < 0.9 || distance_sq > cut_limit * cut_limit) reset = true;
     }
     const Camera& prev = reset ? cur : s.prev;
     M4 inv_cur_j, inv_cur_u, inv_prev_u, inv_proj;
@@ -639,7 +644,16 @@ VkImageView temporal_evaluate(void* gfx_device, VkCommandBuffer cb, VkImageView 
                 be->name(), render.width, render.height, out.width, out.height, hdr ? "HDR scene at the tone map" : "display-referred scene at its enlargement",
                 inverted ? "reversed" : "forward", static_cast<double>(f.near_z),
                 static_cast<double>(f.far_z), static_cast<double>(f.fov_y) * 57.29578);
-    if (!be->evaluate(cb, f)) return VK_NULL_HANDLE;
+    const bool evaluated = be->evaluate(cb, f);
+    if (motion::active()) {
+        motion::record(dlssg::ready() ? dlssg::render_id() : 0,
+                       "camera frame=%llu ms=%.4f pos=%.5f,%.5f,%.5f fwd=%.6f,%.6f,%.6f distance=%.5f limit=%.5f dot=%.6f "
+                       "reset=%d setup=%d gap=%d turn=%d move=%d ok=%d",
+                       static_cast<unsigned long long>(s.evaluations + 1), ms, cur.pos[0], cur.pos[1], cur.pos[2],
+                       cur.fwd[0], cur.fwd[1], cur.fwd[2], std::sqrt(distance_sq), cut_limit, camera_dot,
+                       reset, setup_reset, ms > 250.0, camera_dot < 0.9, distance_sq > cut_limit * cut_limit, evaluated);
+    }
+    if (!evaluated) return VK_NULL_HANDLE;
     barrier(cb, s.output.img.image, VK_IMAGE_LAYOUT_GENERAL, any, VK_ACCESS_2_MEMORY_WRITE_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
 

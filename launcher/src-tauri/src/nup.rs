@@ -250,10 +250,10 @@ impl Nup {
                 // record is not a base game: an update whose own RomFS holds the whole game needs nothing under it, so ask
                 // for the base only when the update's own RomFS is short of what the supported version has.
                 None => {
-                    let whole = crate::dump::supported_romfs().map_or(false, |need| {
+                    let whole = {
                         let (n, b) = files.values().fold((0u64, 0u64), |(n, b), &fi| (n + 1, b + self.files[fi].size));
-                        n >= need.files && b >= need.bytes
-                    });
+                        crate::dump::supported_romfs().iter().any(|need| n >= need.files && b >= need.bytes)
+                    };
                     if !whole {
                         return Err("This update only holds the files it changes and needs the base game, which is not in this .nup. Use a .nup that contains the base game too.".into());
                     }

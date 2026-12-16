@@ -59,9 +59,10 @@ file(GLOB NX_LIFTER_SOURCES CONFIGURE_DEPENDS
 include("${CMAKE_CURRENT_LIST_DIR}/../../runtime/cmake/guest_layout.cmake")   # NX_GUEST_BASE, when the target sets a guest base
 set(_nx_guest_layout_py "${CMAKE_CURRENT_LIST_DIR}/../../game-build/release_b/guest_layout.py")
 
-# one `build-info` run per game and configure: its JSON text, kept in the global property NXRECOMP_INFO_<game>
+# one `build-info` run per game, build and configure: its JSON text, kept in the global property NXRECOMP_INFO_<game>_<build id>
 function(_nxrecomp_info game out)
-  get_property(json GLOBAL PROPERTY NXRECOMP_INFO_${game})
+  set(_nx_key "NXRECOMP_INFO_${game}_${NX_GAME_BUILD_ID}")
+  get_property(json GLOBAL PROPERTY ${_nx_key})
   if(NOT json)
     # The target architecture decides the lifted code's x86-only flags (-mcx16). CMAKE_SYSTEM_PROCESSOR is empty when the
     # toolchain file sets CMAKE_SYSTEM_NAME without it (recomp/cmake/clang-cl.cmake on Windows does exactly that), so fall
@@ -70,20 +71,25 @@ function(_nxrecomp_info game out)
     if(NOT _nx_arch)
       set(_nx_arch "${CMAKE_HOST_SYSTEM_PROCESSOR}")
     endif()
+    if(DEFINED NX_GAME_BUILD_ID AND NOT NX_GAME_BUILD_ID STREQUAL "")
+      set(_nx_build_arg --build-id ${NX_GAME_BUILD_ID})
+    else()
+      set(_nx_build_arg "")
+    endif()
     if(DEFINED NX_GUEST_BASE AND NOT game STREQUAL "generic")
-      execute_process(COMMAND "${NX_PYTHON}" "${_nx_guest_layout_py}" build-info --game ${game} --arch "${_nx_arch}"
+      execute_process(COMMAND "${NX_PYTHON}" "${_nx_guest_layout_py}" build-info --game ${game} --arch "${_nx_arch}" ${_nx_build_arg}
                               --guest-base ${NX_GUEST_BASE} --out-dir "${CMAKE_BINARY_DIR}/guest_layout"
                       WORKING_DIRECTORY "${NXRECOMP_ROOT}" OUTPUT_VARIABLE json RESULT_VARIABLE rc ERROR_VARIABLE err)
       file(GLOB _nx_sites "${NXRECOMP_ROOT}/games/${game}/*.sites")   # the moved copies are written at configure time
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_nx_guest_layout_py}" ${_nx_sites})
     else()
-      execute_process(COMMAND "${NX_PYTHON}" -m nxrecomp build-info --game ${game} --arch "${_nx_arch}" WORKING_DIRECTORY "${NXRECOMP_ROOT}"
+      execute_process(COMMAND "${NX_PYTHON}" -m nxrecomp build-info --game ${game} --arch "${_nx_arch}" ${_nx_build_arg} WORKING_DIRECTORY "${NXRECOMP_ROOT}"
                       OUTPUT_VARIABLE json RESULT_VARIABLE rc ERROR_VARIABLE err)
     endif()
     if(NOT rc EQUAL 0)
       message(FATAL_ERROR "nxrecomp build-info --game ${game} failed (${NX_PYTHON}): ${err}")
     endif()
-    set_property(GLOBAL PROPERTY NXRECOMP_INFO_${game} "${json}")
+    set_property(GLOBAL PROPERTY ${_nx_key} "${json}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NXRECOMP_ROOT}/nxrecomp/compile_flags.py"
                  "${NXRECOMP_ROOT}/nxrecomp/config.py" "${NXRECOMP_ROOT}/nxrecomp/__main__.py")
     if(NOT game STREQUAL "generic")
@@ -91,6 +97,20 @@ function(_nxrecomp_info game out)
     endif()
   endif()
   set(${out} "${json}" PARENT_SCOPE)
+endfunction()
+
+# nxrecomp_nso_build_id(<nso> <out>): the NSO's build id (module id, 32 bytes at header offset 0x40) as lower-case hex, or empty
+# when the file is missing or no NSO. Set NX_GAME_BUILD_ID to it before nxrecomp_build_info so a game config that supports several
+# builds of main gives that build's values (GameConfig.for_build: its site lists).
+function(nxrecomp_nso_build_id nso out)
+  set(id "")
+  if(EXISTS "${nso}" AND NOT IS_DIRECTORY "${nso}")
+    file(READ "${nso}" magic LIMIT 4 HEX)   # as hex: a text read of the first bytes does not compare equal to "NSO0"
+    if(magic STREQUAL "4e534f30")
+      file(READ "${nso}" id OFFSET 64 LIMIT 32 HEX)
+    endif()
+  endif()
+  set(${out} "${id}" PARENT_SCOPE)
 endfunction()
 
 # the JSON array <key> of `build-info` as a CMake list

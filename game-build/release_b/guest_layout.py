@@ -81,6 +81,7 @@ def main(argv=None):
         if name == 'build-info':
             p.add_argument('--arch', default='')
             p.add_argument('--out-dir', required=True)
+            p.add_argument('--build-id', default='')
         else:
             p.add_argument('--out', required=True)
     a = ap.parse_args(argv)
@@ -89,7 +90,7 @@ def main(argv=None):
     if a.cmd == 'module-header':
         modheader.write(placed(cfg, by).modules, a.out)
         return 0
-    info = build_info(a.game, a.arch)
+    info = build_info(a.game, a.arch, a.build_id)
     for m in info['modules']:
         m['base'] = '0x%x' % (int(m['base'], 16) + by)
         if m['sites']:

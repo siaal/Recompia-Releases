@@ -21,6 +21,7 @@
 //  * The key guide shows the hold as key guide 126 "Hold to Sort" (the second X prompt, next to "Swap", in every browsing set of
 //    these screens and in no holding set). Its part's layout goes to the menu pointer (pkp_key_guide.h), so a left click on it sorts.
 #include "ui/pkp_sort.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 #include "ui/pkp_key_guide.h"
 #include "core/pkp_settings.h"
@@ -36,12 +37,12 @@ namespace nxrt::games::pkp {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kScreenFrame = 0xfeee78;      // bag / container screen virtual +0x48 (per frame), x0 = the screen
-constexpr uint64_t kScreenVtable = 0x333ba70;     // the vtable pointer the object holds (vtable 0x333ba60 + 0x10)
-constexpr uint64_t kCanAct = 0xfef220;           // (screen) -> bit 0: the container is still there
-constexpr uint64_t kGameSort = 0xe70130;         // (player, kind, type, id): the game's sort of one panel
-constexpr uint64_t kRefresh = 0xff12e8;          // (screen): panels re-read their arrays
-constexpr uint64_t kPlayerOf = 0xa6fd58;         // (screen + 0x30) -> player index
+constexpr uint64_t kScreenFrame = M(0x11081f8);      // bag / container screen virtual +0x48 (per frame), x0 = the screen
+constexpr uint64_t kScreenVtable = M(0x34b2138);     // the vtable pointer the object holds (vtable 0x333ba60 + 0x10)
+constexpr uint64_t kCanAct = M(0x11085a0);           // (screen) -> bit 0: the container is still there
+constexpr uint64_t kGameSort = M(0xf64ad0);         // (player, kind, type, id): the game's sort of one panel
+constexpr uint64_t kRefresh = M(0x110a668);          // (screen): panels re-read their arrays
+constexpr uint64_t kPlayerOf = M(0xb52398);         // (screen + 0x30) -> player index
 constexpr uint64_t kPlayerHelper = 0x30, kType = 0x148, kId = 0x154, kState = 0x160, kScreenKind = 0x168, kCursorKind = 0x169;
 constexpr uint8_t kBrowsing = 1;
 constexpr auto kReopenGap = std::chrono::milliseconds(300);   // no screen frame for this long = the screen was closed

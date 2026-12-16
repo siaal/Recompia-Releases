@@ -40,13 +40,18 @@ pub struct Updated {
 /// The list's entries to install over what is installed: a version newer than the installed one, made for this game and core, with a
 /// download the launcher takes, for a mod whose installed file is allowed or data-only. Nothing while the list is the kept copy (offline).
 pub fn plan<'a>(catalog: &'a Catalog, offline: bool, installed: &'a [Installed]) -> Vec<(&'a Entry, &'a Installed)> {
+    plan_for(catalog, offline, installed, ffi::game_version())
+}
+
+/// `plan` for the game version `game`.
+pub fn plan_for<'a>(catalog: &'a Catalog, offline: bool, installed: &'a [Installed], game: &str) -> Vec<(&'a Entry, &'a Installed)> {
     if offline {
         return Vec::new();
     }
     let mut out = Vec::new();
     for entry in &catalog.mods {
         let Some(have) = installed.iter().find(|m| m.id == entry.id) else { continue };
-        if have.allowed && mods_catalog::download_ok(entry) && mods_catalog::fits(entry) && ffi::version_compare(&entry.version, &have.version) == std::cmp::Ordering::Greater {
+        if have.allowed && mods_catalog::download_ok(entry) && mods_catalog::fits(entry, game) && ffi::version_compare(&entry.version, &have.version) == std::cmp::Ordering::Greater {
             out.push((entry, have));
         }
     }
@@ -84,7 +89,7 @@ mod tests {
     }
 
     fn ids(c: &Catalog, offline: bool, installed: &[Installed]) -> Vec<String> {
-        plan(c, offline, installed).iter().map(|(e, _)| e.id.clone()).collect()
+        plan_for(c, offline, installed, "2.0.1").iter().map(|(e, _)| e.id.clone()).collect()
     }
 
     #[test]
@@ -92,7 +97,7 @@ mod tests {
         let c = list(&[entry("a", "1.1.0", ""), entry("b", "1.0.0", ""), entry("c", "0.9.0", ""), entry("d", "2.0.0", "")]);
         let installed = [have("a", "1.0.0", true), have("b", "1.0.0", true), have("c", "1.0.0", true)];
         assert_eq!(ids(&c, false, &installed), ["a"], "same or older version, and a mod that is not installed, stay as they are");
-        assert_eq!(plan(&c, false, &installed)[0].1.version, "1.0.0");
+        assert_eq!(plan_for(&c, false, &installed, "2.0.1")[0].1.version, "1.0.0");
     }
 
     #[test]
@@ -103,7 +108,7 @@ mod tests {
         let c = list(&[old]);
         assert!(mods_catalog::download_ok(&c.mods[0]), "the legacy record itself is fine");
         assert!(ids(&c, false, &[have(id, "0.4.3", true)]).is_empty(), "an older version is never put over a newer one");
-        let card = &mods_catalog::view(&c, false, &[(id.to_string(), "0.4.3".to_string())]).mods[0];
+        let card = &mods_catalog::view_for(&c, false, &[(id.to_string(), "0.4.3".to_string())], "2.0.1").mods[0];
         assert!(!card.newer && card.installed == "0.4.3", "nor offered as an update");
     }
 

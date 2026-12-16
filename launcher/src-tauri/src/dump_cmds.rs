@@ -86,3 +86,10 @@ pub fn save_dump(app: AppHandle, path: String) -> Result<dump::DumpReport, Strin
     let mut cfg = load_config(&app);
     dump::save_choice(&game_dir_of(&cfg), &mut cfg, &path)
 }
+
+/// The id of the supported game build the saved dump is ("300", "201"); empty when none is saved or it cannot be told.
+#[tauri::command]
+pub async fn saved_game_build(app: AppHandle) -> String {
+    let dir = load_config(&app).dump_dir;
+    tauri::async_runtime::spawn_blocking(move || dump::saved_build(&dir)).await.unwrap_or_default()
+}

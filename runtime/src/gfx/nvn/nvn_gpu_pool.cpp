@@ -261,6 +261,7 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
             import_ptr = static_cast<uint8_t*>(v) + delta;
         }
     }
+    if (import_ptr == reinterpret_cast<uint8_t*>(start)) mem::heap_materialize(start, size);   // the driver takes no fault ([memory] lazy_commit)
 
     VkMemoryHostPointerPropertiesEXT hp = {VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     VkResult r;

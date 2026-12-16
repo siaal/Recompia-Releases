@@ -17,6 +17,7 @@
 #include "nxrt/audio_sink.h"
 #include "nxrt/extras.h"
 #include "extras/temporal.h"
+#include "extras/dlssg.h"
 #include "nxrt/frame_limiter.h"
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/host_device.h"
@@ -173,7 +174,14 @@ void upscale_group(Page& p) {
         }
         ImGui::EndCombo();
     }
-    if ((u.mode == extras::UpscaleMode::Dlss || u.mode == extras::UpscaleMode::Dlaa) && !extras::temporal_dlss_started()) restart_badge();
+    if (u.mode == extras::UpscaleMode::Dlss || u.mode == extras::UpscaleMode::Dlaa) {
+        if (!extras::temporal_dlss_started()) restart_badge();
+        constexpr const char* modes[] = {"Off", "2x", "3x"};
+        if (ImGui::Combo("DLSS Frame Generation", &u.frame_generation, modes, 3)) mark(p);
+        tip("Restart to apply. 3x requires multi-frame support and falls back to 2x when unavailable.");
+        restart_badge();
+        if (extras::dlssg::ready()) ImGui::TextDisabled("Current session: %dx", extras::dlssg::multiplier());
+    }
 
     {   // anti-aliasing of the 3D scene: SMAA on the HDR scene before the tone map, so the HUD and the menus stay sharp. Applies with Apply and save.
         const int aa = static_cast<int>(u.aa);
@@ -392,6 +400,23 @@ void framerate_group(UiHost& host, const LiveStatus& live, Page& p) {
         ImGui::EndCombo();
     }
     tip("Refresh rate follows the display. With vsync on, a limit only counts when it is below the refresh rate.");
+    const auto& u = p.edit.extras.upscale;
+    const int multiplier = (u.mode == extras::UpscaleMode::Dlss || u.mode == extras::UpscaleMode::Dlaa) ? 1 + u.frame_generation : 1;
+    if (!nxrt::host_is_phone()) {
+        if (int_field("Custom max FPS", &d.fps_cap, -1, 1000, 1, 10)) {
+            quality_preset_edited(d, QualityField::FrameLimit);
+            mark(p);
+        }
+        tip("Enter the rendered FPS limit (1 to 1000). Use 0 for Unlimited or -1 for Refresh rate.");
+        if (multiplier > 1 && live.refresh_hz > 0 && d.fps_cap < 0)
+            ImGui::TextDisabled("Auto with %dx generation targets %.1f rendered FPS", multiplier, nxrt::suggest_vrr_cap(live.refresh_hz) / multiplier);
+        if (multiplier > 1 && d.fps_cap > 0 && d.fps_cap <= 1000) {
+            ImGui::TextDisabled("With %dx frame generation: up to %d FPS", multiplier, multiplier * d.fps_cap);
+            if (live.refresh_hz > 0 && multiplier * d.fps_cap > live.refresh_hz)
+                ImGui::TextColored(kOrange, "Above %.1f Hz. Try %d rendered FPS for smoother motion.", live.refresh_hz,
+                                   static_cast<int>(std::floor(nxrt::suggest_vrr_cap(live.refresh_hz) / multiplier)));
+        }
+    }
     {   // [display] fps_snap: on by default on a detected Steam Deck only (auto); this box writes true / false
         const bool deck = nxrt::host_is_steam_deck();
         bool snap = d.fps_snap == "true" || (d.fps_snap == "auto" && deck);
@@ -417,11 +442,13 @@ void framerate_group(UiHost& host, const LiveStatus& live, Page& p) {
     if (ImGui::Button("Just under the refresh rate (G-Sync / FreeSync)")) {
         // Below 100 Hz suggest_vrr_cap is the refresh rate itself: round it (59.94 -> 60, 89.98 -> 90) so the cap is not a frame short.
         const double cap = nxrt::suggest_vrr_cap(live.refresh_hz);
-        d.fps_cap = static_cast<int>(live.refresh_hz < 100.0f ? std::lround(cap) : std::floor(cap));
+        d.fps_cap = multiplier > 1 ? std::max(1, static_cast<int>(std::floor(cap / multiplier)))
+                                   : static_cast<int>(live.refresh_hz < 100.0f ? std::lround(cap) : std::floor(cap));
         quality_preset_edited(d, QualityField::FrameLimit);
         mark(p);
     }
-    tip("For G-Sync / FreeSync screens: sets the limit a few fps under the refresh rate (116 at 120 Hz, 138 at 144 Hz) so the screen "
+    if (multiplier > 1) tip("Divides the suggested display rate by the selected frame generation multiplier.");
+    else tip("For G-Sync / FreeSync screens: sets the limit a few fps under the refresh rate (116 at 120 Hz, 138 at 144 Hz) so the screen "
         "keeps following the game instead of tearing or stuttering at the top. Below 100 Hz it sets the refresh rate itself (60, 90): "
         "a lower limit there only makes the game less smooth. On a screen without G-Sync / FreeSync, use vsync instead.");
     ImGui::EndDisabled();

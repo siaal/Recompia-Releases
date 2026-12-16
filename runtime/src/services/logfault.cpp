@@ -24,7 +24,6 @@
 #include <vector>
 
 #include "nxrt/config.h"
-#include "nxrt/coop_flight.h"
 #include "nxrt/diag.h"
 #include "nxrt/ipc.h"
 #include "nxrt/log.h"
@@ -385,7 +384,6 @@ uint32_t throw_fatal(uint64_t code, uint32_t policy, uint64_t pid, const uint8_t
         write_file(path, report);
         NXLOG_E("fatal", "report written to %s", path.c_str());
     }
-    coop_flight::dump_crash();
     {
         State& g = state();
         g.fatal_event.signal();

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nvn_impl.h"
-#include "nvn_shaders.h"
 
 #include <mutex>
 
@@ -22,9 +21,6 @@ void register_all_impls() {
         register_api_memory();
         register_api_texture();
         register_api_program();
-        // Open the shader cache now, at backend install: its recorded-order preload starts reading on background threads
-        // before the game builds its first program.
-        be::shader_cache();
     });
 }
 

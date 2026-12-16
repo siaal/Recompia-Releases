@@ -299,14 +299,14 @@ void list_bag_in_use(const char* what) {
 // ---- chests and storage boxes ----
 
 // The screen
-constexpr uint64_t kScreenVtable = 0x333ba70;   // ui/pkp_box_tabs.cpp
+constexpr uint64_t kScreenVtable = M(0x34b2138);   // ui/pkp_box_tabs.cpp
 constexpr uint64_t kScreenSize = 0x1a8;
 constexpr uint64_t kType = 0x148, kId = 0x154, kState = 0x160, kKind = 0x168, kPhysical = 0xc8, kScreenCell = 0x140;
 constexpr uint8_t kNoContainer = 0, kPasscodeKind = 0xa;
 constexpr double kCloseGap = 0.3;   // as box tabs' reopen gap
 
 // Slices and stores
-constexpr uint64_t kStoreKinds = 0x2808bcc, kStoreKindStride = 12;
+constexpr uint64_t kStoreKinds = M(0x294ff00), kStoreKindStride = 12;
 constexpr uint32_t kNoStore = 0xffffffffu;
 constexpr uint64_t kCommonStore = layout::kSaveCommon + 0x1050;   // R+0x13d5970
 constexpr uint32_t kCommonSlots = 1509, kStageSlots = 30633;
@@ -662,13 +662,13 @@ void poll_boxes(double now, bool in_game) {
 void reset_boxes() { gb = {}; }
 
 constexpr WatchSite kSites[] = {
-    {{0xfeee78, kPacibsp, true}, &on_screen_frame, "bag/container screen frame"},
-    {{0x776540, kPacibsp, true}, &on_cabinet_alloc, "cabinet allocator"},
-    {{0x9cdba0, 0xb40045e1u, true}, &on_pickup, "world item pickup"},   // cbz x1 (before its pacibsp)
-    {{0x9cb680, kPacibsp, true}, &on_removal, "world item removal"},
-    {{0x3bcbc0, 0xaa0203e8u, true}, &on_reward_give, "reward list give"},   // mov x8, x2
-    {{0x12c734, 0x79400808u, true}, &on_script_give, "script give 0xbea"},   // ldrh w8, [x0, #4]
-    {{0x5728b4, 0xf9400660u, false}, &on_join_bag, "join bag piece"},       // ldr x0, [x19, #8]
+    {{M(0x11081f8), kPacibsp, true}, &on_screen_frame, "bag/container screen frame"},
+    {{M(0x801220), kPacibsp, true}, &on_cabinet_alloc, "cabinet allocator"},
+    {{M(0xaac460), V300(0xb4004621u, 0xb40045e1u), true}, &on_pickup, "world item pickup"},   // cbz x1 (before its pacibsp)
+    {{M(0xaa9f40), kPacibsp, true}, &on_removal, "world item removal"},
+    {{M(0x3f9ba0), 0xaa0203e8u, true}, &on_reward_give, "reward list give"},   // mov x8, x2
+    {{M(0x13ea14), 0x79400808u, true}, &on_script_give, "script give 0xbea"},   // ldrh w8, [x0, #4]
+    {{M(0x5d9134), 0xf9400660u, false}, &on_join_bag, "join bag piece"},       // ldr x0, [x19, #8]
 };
 
 void game_frame(::Ctx*, bool in_game) {

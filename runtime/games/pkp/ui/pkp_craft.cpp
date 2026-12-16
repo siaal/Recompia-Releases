@@ -63,19 +63,19 @@ namespace nxrt::games::pkp {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kScreenOpen = 0xeeae14;       // entry: crafting screen virtual +0x38 (opens), x0 = the screen
-constexpr uint64_t kScreenFrame = 0xeec660;      // entry: crafting screen virtual +0x48 (per frame), x0 = the screen
-constexpr uint64_t kFillIds = 0xef0c38;          // inline in the grid fill 0x7100ef0b80, after the ids came
-constexpr uint64_t kScreenVtable = 0x333cf28;    // the vtable pointer the screen holds
+constexpr uint64_t kScreenOpen = M(0xfe6c94);       // entry: crafting screen virtual +0x38 (opens), x0 = the screen
+constexpr uint64_t kScreenFrame = M(0xfe84e0);      // entry: crafting screen virtual +0x48 (per frame), x0 = the screen
+constexpr uint64_t kFillIds = M(0xfecab8);          // inline in the grid fill 0x7100ef0b80, after the ids came
+constexpr uint64_t kScreenVtable = M(0x34b3800);    // the vtable pointer the screen holds
 using layout::kChildOf;
-constexpr uint64_t kGridFill = 0xef0734;         // (grid, list, tab, cursor, scroll)
-constexpr uint64_t kGridShow = 0xe75028;         // (grid)
-constexpr uint64_t kDetailShow = 0xeed680;       // (detail pane, recipe id)
-constexpr uint64_t kAsk = 0x1131700;             // (mode, char* buf, size, options*) -> bit 0: OK
-constexpr uint64_t kAlloc = 0x1121ee8;           // (allocator, 3, size, align, tag*)
-constexpr uint64_t kAllocator = 0x3483d58;
+constexpr uint64_t kGridFill = M(0xfec5b4);         // (grid, list, tab, cursor, scroll)
+constexpr uint64_t kGridShow = M(0xf69a68);         // (grid)
+constexpr uint64_t kDetailShow = M(0xfe9500);       // (detail pane, recipe id)
+constexpr uint64_t kAsk = M(0x1277be0);             // (mode, char* buf, size, options*) -> bit 0: OK
+constexpr uint64_t kAlloc = M(0x1267d68);           // (allocator, 3, size, align, tag*)
+constexpr uint64_t kAllocator = M(0x35fa780);
 using layout::kOnline;
-constexpr uint64_t kRecipeTable = 0x330;
+constexpr uint64_t kRecipeTable = V300(0x398ull, 0x330ull);
 constexpr uint64_t kChildren = 0x48, kState = 0xa8;
 constexpr uint32_t kGridElem = 0x1fd, kDetailElem = 0x1ff;
 constexpr uint16_t kGridClass = 0xe4, kDetailClass = 0xe5;

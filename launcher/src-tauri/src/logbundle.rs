@@ -18,16 +18,12 @@
 //! passed through it (binary): the game stores the messages that carry names, member keys or save bytes as type and size only
 //! (nxrt/coop_flight.h redact_types), so what is left is ids, hashes and state bytes.
 
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::coop::{self, Profile};
-use crate::logbundle_flight;
 use crate::zipout::ZipOut;
-use crate::{coop_save, profiles, saveimport};
+use crate::{profiles, saveimport};
 
 /// The most of one file that goes in: its end, where the failure is.
 pub const MAX_FILE: u64 = 8 << 20;
@@ -58,16 +54,9 @@ pub struct Private {
     pub words: Vec<(String, String)>,
 }
 
-/// The hash coop-saves.json shows for group id `id`; the logs show the same one in its place.
-pub fn group_tag(id: &str) -> String {
-    let h = Sha256::digest(format!("recompia log bundle group\0{}", id).as_bytes());
-    format!("group-{}", h[..4].iter().map(|b| format!("{:02x}", b)).collect::<String>())
-}
-
 impl Private {
-    /// Everything this PC knows that a public bug report must not show: the co-op saves of `coop_root`, the profiles of `game_dir` and the
-    /// OS user.
-    pub fn of(game_dir: &Path, coop_root: &Path) -> Private {
+    /// Everything this PC knows that a public bug report must not show: the profiles of `game_dir` and the OS user.
+    pub fn of(game_dir: &Path) -> Private {
         let mut p = Private::default();
         let uid = |p: &mut Private, u: &str| {
             p.swap.push((u.to_string(), UID.into()));
@@ -75,21 +64,6 @@ impl Private {
                 p.swap.push((k, UID.into())); // the account folder name the runtime makes from it
             }
         };
-        for s in coop::list(coop_root) {
-            p.swap.push((s.room_code.clone(), REDACTED.into()));
-            p.swap.push((s.id.clone(), group_tag(&s.id)));
-            uid(&mut p, &s.account_uid);
-            for m in &s.members {
-                uid(&mut p, &m.id);
-                p.words.push((m.name.clone(), PLAYER.into()));
-                if s.split {
-                    let nickname = profiles::nickname_of(&m.name);
-                    if nickname != m.name {
-                        p.words.push((nickname, PLAYER.into()));
-                    }
-                }
-            }
-        }
         for prof in profiles::load(game_dir).profiles {
             // an added profile's id is "p" and the start of its uid, and pkp.ini names its files by it ([play] player_controls)
             if prof.id != profiles::DEFAULT_ID {
@@ -306,40 +280,9 @@ pub fn redact_ini(text: &str) -> String {
 }
 
 /// "public" when `relay` is the launcher's public relay (`public_relay`, the address the page uses), else "custom".
-fn relay_kind(relay: &str, public_relay: &str) -> &'static str {
-    let addr = crate::relay::invite_client::addr;
-    if addr(relay).is_some() && addr(relay) == addr(public_relay) {
-        "public"
-    } else {
-        "custom"
-    }
-}
-
-/// One co-op save as coop-saves.json shows it. Its name is the one free text, redacted on its own (not the whole file: a name like `true`
-/// or `name` would rewrite its JSON).
-fn save_card(root: &Path, p: &Profile, public_relay: &str, private: &Private) -> Value {
-    let host = coop_save::host_of(root, p);
-    let slot_of = |id: &str| p.members.iter().position(|m| m.id == id).map(|i| i + 1);
-    // In split screen, this_pc_role and own_copy describe window 1.
-    json!({
-        "group": group_tag(&p.id),
-        "name": redact(&p.name, private),
-        "relay": if p.split { "none" } else { relay_kind(&p.relay, public_relay) },
-        "players": p.members.iter().enumerate().map(|(i, m)| json!({ "slot": i + 1, "name": format!("Player {}", i + 1), "creator": i == 0, "this_pc": p.split || m.id == p.me })).collect::<Vec<_>>(),
-        "host_choice": { "host_slot": slot_of(&host.host), "this_pc_role": host.role.word(), "peers_known": host.peers_known },
-        "own_copy": { "seq": host.own.seq, "saved_at": host.own.saved_at },
-    })
-}
-
-/// Everything about the co-op saves of `root` that is safe to share.
-pub fn coop_cards(root: &Path, public_relay: &str, private: &Private) -> Value {
-    Value::Array(coop::list(root).iter().map(|p| save_card(root, p, public_relay, private)).collect())
-}
-
-/// The finished zip. `system` is the text of system.txt; `public_relay` the launcher's public relay. Fails only when nothing at all could
-/// be gathered.
-pub fn build(game_dir: &Path, coop_root: &Path, system: &str, public_relay: &str) -> Result<Vec<u8>, String> {
-    let private = Private::of(game_dir, coop_root);
+/// The finished zip. `system` is the text of system.txt. Fails only when nothing at all could be gathered.
+pub fn build(game_dir: &Path, system: &str) -> Result<Vec<u8>, String> {
+    let private = Private::of(game_dir);
     let mut zip = ZipOut::new();
     let mut count = 0;
     for name in LOGS.iter().copied().chain(std::iter::once(crate::setuplog::FILE)) {
@@ -348,21 +291,8 @@ pub fn build(game_dir: &Path, coop_root: &Path, system: &str, public_relay: &str
             count += 1;
         }
     }
-    // binary: added whole, redacted by the game when written (see the top of this file); one that cannot be read is skipped like a missing log
-    for path in logbundle_flight::pick(game_dir, std::time::SystemTime::now()) {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if let Ok(bytes) = std::fs::read(&path) {
-            zip.add(&format!("{}/{}", logbundle_flight::DIR, name), &bytes)?;
-            count += 1;
-        }
-    }
     if let Some(text) = tail_of(&game_dir.join(crate::settings::PKP_INI)) {
         zip.add("settings/pkp.ini", redact(&redact_ini(&text), &private).as_bytes())?;
-        count += 1;
-    }
-    let cards = coop_cards(coop_root, public_relay, &private);
-    if cards.as_array().is_some_and(|a| !a.is_empty()) {
-        zip.add("coop-saves.json", serde_json::to_string_pretty(&cards).map_err(|e| e.to_string())?.as_bytes())?;
         count += 1;
     }
     zip.add("system.txt", redact(system, &private).as_bytes())?;
@@ -387,7 +317,7 @@ mod tests {
 
     fn private() -> Private {
         Private {
-            swap: vec![("9999-8888-7777-6666".into(), REDACTED.into()), ("0123456789abcdef0123456789abcdef".into(), UID.into()), ("fedcba9876543210".into(), group_tag("fedcba9876543210"))],
+            swap: vec![("9999-8888-7777-6666".into(), REDACTED.into()), ("0123456789abcdef0123456789abcdef".into(), UID.into())],
             homes: vec!["C:\\Users\\Testuser".into(), "/home/testuser".into()],
             words: vec![("Testuser".into(), USER.into()), ("Misty".into(), PLAYER.into()), ("Al".into(), PLAYER.into())],
         }
@@ -425,9 +355,8 @@ mod tests {
             &private(),
         );
         assert_eq!(t, "save ~\\Saves and ~/x; json \"~\\\\a\"; Z:~\\g; /mnt/c/Users/[user]/p");
-        let t = redact("uid 0123456789ABCDEF0123456789ABCDEF group fedcba9876543210 player Misty joined; Mistyland, flash, Al, also", &private());
-        assert_eq!(t, format!("uid [uid] group {} player [player] joined; Mistyland, flash, Al, also", group_tag("fedcba9876543210")));
-        assert!(group_tag("fedcba9876543210").starts_with("group-") && group_tag("x") != group_tag("y"));
+        let t = redact("uid 0123456789ABCDEF0123456789ABCDEF player Misty joined; Mistyland, flash, Al, also", &private());
+        assert_eq!(t, "uid [uid] player [player] joined; Mistyland, flash, Al, also");
     }
 
     #[test]
@@ -444,86 +373,37 @@ mod tests {
     #[test]
     fn the_bundle_has_the_logs_and_no_secrets_or_saves() {
         let game = temp("game");
-        let root = temp("root");
-        let p = coop::create(&root, "Island", "Misty", "192.0.2.10").unwrap();
-        let q = coop::create(&root, "Cave", "Misty", "192.0.2.11:47610").unwrap();
-        let member = &p.members[0].id;
         let own = "00112233445566778899aabbccddeeff"; // the profile's [account] uid, and the account folder the runtime names after it
         let folder = saveimport::uid_key(own).unwrap();
-        fs::write(game.join("pkp.log"), format!("boot\nroom ABCD-EFGH-JKMN-PQRS\nplayer Misty uid {} group {} acct {}\nsave {} {}\n", member, p.id, p.account_uid, own, folder)).unwrap();
+        fs::write(game.join("pkp.log"), format!("boot\nroom ABCD-EFGH-JKMN-PQRS\nsave {} {}\n", own, folder)).unwrap();
         fs::write(game.join("pkp.ini"), format!("[net]\nroom_code = ABCD-EFGH-JKMN-PQRS\nrelay = 192.0.2.1\n[account]\nuid = {}\n", own)).unwrap();
         fs::create_dir_all(game.join("saves")).unwrap();
         fs::write(game.join("saves").join("slot.dat"), "SAVEDATA").unwrap();
-        let zip = build(&game, &root, "launcher 1.0\n", "192.0.2.10:47610").unwrap();
+        let zip = build(&game, "launcher 1.0\n").unwrap();
         let files = read_all(&zip);
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["logs/pkp.log", "settings/pkp.ini", "coop-saves.json", "system.txt"]);
+        assert_eq!(names, ["logs/pkp.log", "settings/pkp.ini", "system.txt"]);
         let all: String = files.iter().map(|(_, d)| String::from_utf8_lossy(d).into_owned()).collect();
-        for secret in ["ABCD-EFGH-JKMN-PQRS", &p.room_code, "SAVEDATA", "Misty", &p.id, member, &p.account_uid, "192.0.2.", own, &folder] {
+        for secret in ["ABCD-EFGH-JKMN-PQRS", "SAVEDATA", "192.0.2.", own, &folder] {
             assert!(!all.contains(secret), "{}", secret);
         }
-        let log = String::from_utf8_lossy(&files[0].1).into_owned();
-        assert!(log.contains(&format!("player [player] uid [uid] group {} acct [uid]\nsave [uid] [uid]", group_tag(&p.id))), "{}", log);
-        let cards: Value = serde_json::from_slice(&files[2].1).unwrap();
-        let card = |id: &str| cards.as_array().unwrap().iter().find(|c| c["group"] == group_tag(id)).unwrap().clone();
-        assert_eq!(card(&p.id)["relay"], "public");
-        assert_eq!(card(&q.id)["relay"], "custom");
-        assert_eq!(card(&p.id)["players"][0]["name"], "Player 1");
-        let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
-    }
-
-    #[test]
-    fn flight_recordings_go_in_as_they_are() {
-        let game = temp("flight");
-        fs::create_dir_all(game.join("flight")).unwrap();
-        let bytes: Vec<u8> = (0..=255u8).chain(*b"Misty 192.0.2.1").collect();
-        fs::write(game.join("flight").join("a.cofr"), &bytes).unwrap();
-        fs::write(game.join("flight").join("note.txt"), "x").unwrap();
-        let files = read_all(&build(&game, &game, "s", "192.0.2.10").unwrap());
-        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["flight/a.cofr", "system.txt"]);
-        assert_eq!(files[0].1, bytes);
         let _ = fs::remove_dir_all(&game);
-    }
-
-    #[test]
-    fn a_split_save_card_reports_local_players_and_the_host_slot() {
-        let game = temp("split-game");
-        let root = temp("split-root");
-        let p = coop::create_split(&root, "Local world", &["Alpha".into(), "Beta".into()]).unwrap();
-        coop_save::ensure_split_folders(&root, &p).unwrap();
-        let second = &p.members[1].id;
-        let copy = coop_save::split_folder_of(&root, &p.id, second);
-        fs::write(copy.join(coop_save::STAMP), r#"{"seq":2,"saved_at":42}"#).unwrap();
-        let private = Private::of(&game, &root);
-        let cards = coop_cards(&root, "192.0.2.10", &private);
-        let card = &cards[0];
-        assert_eq!(card["relay"], "none");
-        assert_eq!(card["host_choice"]["host_slot"], 1, "player 1 hosts a split save, a newer copy or not");
-        assert_eq!(card["players"][0]["this_pc"], true);
-        assert_eq!(card["players"][1]["this_pc"], true);
-        for secret in [&p.room_code, &p.account_uid, &p.id, second, &p.members[0].name, &p.members[1].name] {
-            assert!(!card.to_string().contains(secret));
-            assert!(!redact(secret, &private).contains(secret));
-        }
-        let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
     }
 
     #[test]
     fn a_profiles_id_and_uids_are_cut_out() {
         let game = temp("profile-ids");
-        let root = temp("profile-ids-root");
         let jake = profiles::add(&game, "Jake").unwrap().profiles.last().unwrap().clone();
         profiles::select(&game, &jake.id).unwrap();
         let ini = fs::read_to_string(game.join("pkp.ini")).unwrap();
         assert!(ini.contains(&jake.id));
-        let private = Private::of(&game, &root);
+        let private = Private::of(&game);
         let out = redact(&ini, &private);
         for secret in [jake.id.as_str(), &jake.uid, &jake.net_uid, &jake.uid[..8]] {
             assert!(!out.contains(secret), "{secret}: {out}");
         }
         assert!(out.contains("profiles/[profile]/controls.ini"), "{out}");
-        let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&root));
+        let _ = fs::remove_dir_all(&game);
     }
 
     #[test]
@@ -534,7 +414,7 @@ mod tests {
         let t = tail_of(&game.join("pkp.log")).unwrap();
         assert!(t.starts_with("[earlier lines left out]\n0123") && t.ends_with("LAST\n") && t.len() <= MAX_FILE as usize + 64);
         let empty = temp("none");
-        assert!(build(&empty, &empty, "x", "192.0.2.10").is_err());
+        assert!(build(&empty, "x").is_err());
         let _ = (fs::remove_dir_all(&game), fs::remove_dir_all(&empty));
     }
 }

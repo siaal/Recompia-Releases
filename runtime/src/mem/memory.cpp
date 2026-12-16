@@ -13,6 +13,7 @@
 #include "nxrt/log.h"
 #include "nxrt/platform_facts.h"
 #include "nxrt/write_watch.h"
+#include "lazy_commit.h"
 
 #include <windows.h>
 #if defined(__linux__)
@@ -305,6 +306,7 @@ void shutdown() {
         }
         if (g_section) CloseHandle(g_section);
         g_section = nullptr;
+        lazy::stop();
         g_heap_size = 0;
         g_commit_bits.clear();
         g_heap_cls.clear();
@@ -424,6 +426,7 @@ bool protect(uint64_t addr, uint64_t size, Prot p) {
     if (start == end) return true;
     const DWORD np = protect_of(p);
     if (in_heap_range(start, end)) g_ctr_protects.add(1);
+    lazy::materialize(reinterpret_cast<void*>(start), end - start);   // lazy pages have no host page to protect (lazy_commit.h)
     const ww::OsWriteScope wws(reinterpret_cast<void*>(start), end - start);   // pages the write tracker armed get this protection, not its own
     {   // heap: the page table says whether every page is committed, so one VirtualProtect does it (no VirtualQuery over the view)
         std::lock_guard hk(g_heap_mu);
@@ -599,6 +602,7 @@ bool heap_create(uint64_t reserve_bytes) {
     g_committed = 0;
     NXLOG_I(kTag, "heap: section of %llu MiB, primary view at %llx", static_cast<unsigned long long>(size >> 20),
             static_cast<unsigned long long>(kHeapBase));
+    lazy::start(kHeapBase, size / kPage);   // a process with no GPU: pages charged on first touch (lazy_commit.h)
     return true;
 }
 
@@ -640,14 +644,29 @@ bool heap_commit(uint64_t offset, uint64_t size) {
     const uint64_t start = offset & ~(kPage - 1);
     const uint64_t end = align_up(offset + size, kPage);
     const ww::OsWriteScope wws(reinterpret_cast<void*>(kHeapBase + start), end - start);   // MEM_COMMIT makes committed pages read-write again
-    if (!VirtualAlloc(reinterpret_cast<void*>(kHeapBase + start), static_cast<SIZE_T>(end - start), MEM_COMMIT,
-                      PAGE_READWRITE)) {
+    auto host_commit = [&](uint64_t a, uint64_t b) {   // section offsets [a, b)
+        if (VirtualAlloc(reinterpret_cast<void*>(kHeapBase + a), static_cast<SIZE_T>(b - a), MEM_COMMIT, PAGE_READWRITE)) return true;
         DWORD e = GetLastError();
         g_heap_commit_error = e;
         NXLOG_E(kTag, "heap_commit [0x%llx, +0x%llx) (%.2f GiB): VirtualAlloc failed, error %lu%s",
-                static_cast<unsigned long long>(start), static_cast<unsigned long long>(end - start),
-                static_cast<double>(end - start) / (1024.0 * 1024.0 * 1024.0), static_cast<unsigned long>(e),
+                static_cast<unsigned long long>(a), static_cast<unsigned long long>(b - a),
+                static_cast<double>(b - a) / (1024.0 * 1024.0 * 1024.0), static_cast<unsigned long>(e),
                 e == ERROR_COMMITMENT_LIMIT ? " (Windows' commit limit: RAM plus page file is used up; the page file is likely off or too small)" : "");
+        return false;
+    };
+    if (lazy::on()) {
+        // pages committed for real before (a later shrink left them no-access) are committed again as before: read-write; the rest
+        // only become lazy (charged at their first touch, lazy_commit.h)
+        for (uint64_t p = start / kPage; p < end / kPage;) {
+            if (!lazy::host(p)) { ++p; continue; }
+            uint64_t e = p;
+            while (e < end / kPage && lazy::host(e)) ++e;
+            if (!host_commit(p * kPage, e * kPage)) return false;
+            p = e;
+        }
+        lazy::mark(start / kPage, end / kPage);
+        NXLOG_D(kTag, "heap_commit [0x%llx, +0x%llx): lazy", static_cast<unsigned long long>(start), static_cast<unsigned long long>(end - start));
+    } else if (!host_commit(start, end)) {
         return false;
     }
     for (uint64_t p = start / kPage; p < end / kPage; p++) {
@@ -675,6 +694,15 @@ bool heap_decommit(uint64_t offset, uint64_t size) {
     // (as in smo-recomp's SetMemoryHeapSize), and the alias views still show the section's contents.
     const uint64_t start = offset & ~(kPage - 1);
     const uint64_t end = align_up(offset + size, kPage);
+    if (lazy::on()) {   // lazy pages have no host page: they just stop being committed (before the scope below, which would commit them)
+        for (uint64_t p = start / kPage; p < end / kPage; ++p) {
+            if (!lazy::lazy(p)) continue;
+            lazy::forget(p, p + 1);
+            bit_clear(p);
+            g_committed -= kPage;
+            g_heap_cls[p] = 1;
+        }
+    }
     const ww::OsWriteScope wws(reinterpret_cast<void*>(kHeapBase + start), end - start);
     for (uint64_t p = start / kPage; p < end / kPage;) {
         if (!bit_test(p)) {
@@ -741,6 +769,7 @@ uint64_t heap_alias(uint64_t offset, uint64_t size, uint64_t at, Prot p) {
     const DWORD off_lo = static_cast<DWORD>(offset & 0xFFFFFFFFu);
 
     ww::ban_section(offset, size);   // before the view exists: writes through it would not fault in the primary view
+    if (!lazy::materialize_pages(offset / kPage, (offset + size) / kPage)) return 0;   // a fault in an alias view is never ours to fix
     if (at != 0) {
         void* v = MapViewOfFileEx(g_section, access, off_hi, off_lo, static_cast<SIZE_T>(size), reinterpret_cast<void*>(at));
         if (!v) {
@@ -786,10 +815,13 @@ uint64_t heap_alias(uint64_t offset, uint64_t size, uint64_t at, Prot p) {
 void* heap_private_view(uint64_t offset, uint64_t size) {
     std::lock_guard lk(g_heap_mu);
     if (!g_section || size == 0 || offset % kAllocGranularity || offset > g_heap_size || size > g_heap_size - offset) return nullptr;
+    if (!lazy::materialize_pages(offset / kPage, (offset + size) / kPage)) return nullptr;   // as heap_alias
     return MapViewOfFile(g_section, FILE_MAP_ALL_ACCESS, static_cast<DWORD>(offset >> 32), static_cast<DWORD>(offset & 0xFFFFFFFFu), static_cast<SIZE_T>(size));
 }
 
 bool heap_private_view_unmap(void* view) { return view && UnmapViewOfFile(view) != 0; }
+
+void heap_materialize(uint64_t addr, uint64_t size) { lazy::materialize(reinterpret_cast<const void*>(addr), size); }
 
 bool heap_alias_unmap(uint64_t view_addr) {
     std::lock_guard lk(g_heap_mu);

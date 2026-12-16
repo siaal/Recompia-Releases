@@ -264,8 +264,64 @@ pub fn run_native(
     line: impl FnMut(&str),
 ) -> Result<bool, String> {
     if cancel.load(std::sync::atomic::Ordering::SeqCst) { return Ok(false); }
+    let dll = runnable_dll(dll, log)?;
     let settings = resources::Settings::detect(gentle)?;
-    run_native_with(dll, input, stage, cancel, gentle, log, settings, || resources::Settings::detect(true), line)
+    run_native_with(&dll, input, stage, cancel, gentle, log, settings, || resources::Settings::detect(true), line)
+}
+
+/// .NET on Linux and macOS lists the translator's own files in one ':'-separated list (TRUSTED_PLATFORM_ASSEMBLIES), so a
+/// translator in a folder whose path has a ':' never starts: "Failed to create CoreCLR, HRESULT: 0x80070057", the same on the
+/// safe retry. A Steam Deck SD card labelled "D:" mounts at /run/media/deck/D:, which is how players get one. A symlink does not
+/// help (the apphost resolves its own path), so the translator runs from a copy of its folder in the launcher's data folder.
+fn runnable_dll(dll: &Path, log: Option<&LogFn>) -> Result<PathBuf, String> {
+    if cfg!(windows) || !dll.to_string_lossy().contains(':') {
+        return Ok(dll.to_path_buf());
+    }
+    let base = crate::paths::local_data_dir()
+        .ok_or("The shader translator's folder has a ':' in its path, which it cannot run from, and the launcher has no data folder to run a copy from. Move the game folder to a path without ':' (or rename the drive), then Set up again.")?
+        .join("harness");
+    if base.to_string_lossy().contains(':') {
+        return Err(format!(
+            "The shader translator cannot run from a path with ':' in it: {} and {}. Move the game folder to a path without ':' (or rename the drive), then Set up again.",
+            dll.display(),
+            base.display()
+        ));
+    }
+    let copy = copy_out(dll, &base)?;
+    if let Some(log) = log {
+        log(&format!("The shader translator's path has a ':' ({}), which .NET cannot run from: running a copy from {}", dll.display(), copy.display()));
+    }
+    Ok(copy)
+}
+
+/// The translator's folder (that of `dll`) copied to `base/<stamp>`, made once per translator build (the .dll's size and time)
+/// and kept for later runs; older copies are removed. Returns the copy's `dll`.
+fn copy_out(dll: &Path, base: &Path) -> Result<PathBuf, String> {
+    let (Some(src), Some(name)) = (dll.parent(), dll.file_name()) else {
+        return Err(format!("{} is not a file in a folder", dll.display()));
+    };
+    let meta = fs::metadata(dll).map_err(|e| format!("Cannot read {}: {}", dll.display(), e))?;
+    let time = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let stamp = format!("{}-{}", meta.len(), time);
+    let dst = base.join(&stamp);
+    if dst.join(name).is_file() {
+        return Ok(dst.join(name));
+    }
+    if let Ok(entries) = fs::read_dir(base) {
+        for e in entries.flatten() {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    // into a temporary folder first, so a copy cut short is never taken for a finished one
+    let tmp = base.join(format!(".tmp-{}", stamp));
+    let _ = fs::remove_dir_all(&tmp);
+    crate::fsutil::copy_tree(src, &tmp)
+        .and_then(|()| fs::rename(&tmp, &dst))
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp);
+            format!("Cannot copy the shader translator from {} to {}: {}", src.display(), dst.display(), e)
+        })?;
+    Ok(dst.join(name))
 }
 
 fn native_command(dll: &Path, input: &Path, stage: &Path, settings: resources::Settings) -> Command {
@@ -337,6 +393,50 @@ fn run_native_with(
         }
     }
     unreachable!("the second attempt always returns")
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn copy_out_copies_once_and_again_for_a_new_build() {
+        let root = std::env::temp_dir().join(format!("harness-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("tools").join("harness");
+        fs::create_dir_all(src.join("runtimes")).unwrap();
+        fs::write(src.join("spirv_harness.dll"), b"one").unwrap();
+        fs::write(src.join("spirv_harness"), b"apphost").unwrap();
+        fs::write(src.join("runtimes").join("lib.so"), b"lib").unwrap();
+        let base = root.join("data").join("harness");
+
+        let first = copy_out(&src.join("spirv_harness.dll"), &base).unwrap();
+        assert!(first.starts_with(&base) && first.file_name().unwrap() == "spirv_harness.dll");
+        let dir = first.parent().unwrap().to_path_buf();
+        assert_eq!(fs::read(dir.join("spirv_harness")).unwrap(), b"apphost");
+        assert_eq!(fs::read(dir.join("runtimes").join("lib.so")).unwrap(), b"lib");
+        // the same build: the copy is reused
+        fs::write(dir.join("marker"), b"kept").unwrap();
+        assert_eq!(copy_out(&src.join("spirv_harness.dll"), &base).unwrap(), first);
+        assert!(dir.join("marker").is_file());
+        // a new build (another size): a fresh copy, the old one removed, no temporary folder left
+        fs::write(src.join("spirv_harness.dll"), b"two, longer").unwrap();
+        let second = copy_out(&src.join("spirv_harness.dll"), &base).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(fs::read(&second).unwrap(), b"two, longer");
+        assert!(!dir.exists());
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_path_without_a_colon_runs_where_it_is() {
+        if cfg!(windows) {
+            return;
+        }
+        let dll = Path::new("/home/deck/Games/Recompia/tools/harness/spirv_harness.dll");
+        assert_eq!(runnable_dll(dll, None).unwrap(), dll);
+    }
 }
 
 #[cfg(all(test, unix))]

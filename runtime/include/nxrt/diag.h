@@ -104,5 +104,6 @@ void diag_add_report(std::string (*fn)(), bool in_crash_report = true);
 // The registered sections that go into the crash report, in registration order (crash.cpp). Never blocks: "" while a section is being registered.
 std::string diag_crash_extra_reports();
 std::string diag_thread_dump();        // the dump text the watchdog produces, on demand (also used by the SIGUSR-style "dump_threads" file)
+std::string diag_dump_thread(uint32_t host_tid);   // single registered thread's stack and guest context ("" if not registered)
 
 }  // namespace nxrt

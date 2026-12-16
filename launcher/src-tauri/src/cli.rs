@@ -293,7 +293,7 @@ fn play(options: InstallArgs) -> Result<i32, String> {
     }
     let run = play_run::Run::new(&dir, &cfg, false)?;
     println!("{}", run.initial_status().message);
-    let end = run.run(None, |status| println!("{}", status.message), |_| (Vec::new(), String::new()), || || {})?;
+    let end = run.run(|status| println!("{}", status.message), || || {})?;
     println!("{}", end.message);
     Ok(end.code.unwrap_or(1))
 }

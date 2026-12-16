@@ -13,12 +13,6 @@ mod cli;
 mod cli_progress;
 mod components;
 mod config;
-mod coop;
-mod coop_cmds;
-mod coop_code;
-mod coop_diag;
-mod coop_launch;
-mod coop_save;
 mod crest;
 mod crest_cmds;
 mod crest_host;
@@ -49,7 +43,6 @@ mod ini;
 mod lan;
 mod logbundle;
 mod logbundle_cmds;
-mod logbundle_flight;
 mod machine_id;
 mod managed;
 #[cfg(test)]
@@ -102,7 +95,6 @@ mod runtime_api;
 mod savebackup;
 mod saveedit;
 mod saveedit_cmds;
-mod saveedit_coop;
 mod saveedit_data;
 mod saveimport;
 mod saves;
@@ -133,6 +125,8 @@ mod update_apply;
 mod update_game;
 mod update_cmds;
 mod window;
+mod world_server;
+mod world_server_cmds;
 mod writecheck;
 mod zipin;
 mod zipout;
@@ -195,9 +189,6 @@ fn main() {
                     branding::on_start(&load_config(&handle));
                 });
             }
-            // a co-op save on this PC's own relay: the relay runs while the launcher is open, whoever in the group starts first (#1071)
-            let handle = app.handle().clone();
-            std::thread::spawn(move || coop_cmds::start_own_relays(&handle));
             // controllers read natively, for a webview without the Gamepad API (pad.rs)
             pad::start(app.handle().clone());
             // Modular background components (currently Modtopia shared core & mappings): activate cached copy, then check `latest`.
@@ -236,6 +227,7 @@ fn main() {
             dump_cmds::import_package,
             dump_cmds::cancel_unpack,
             dump_cmds::save_dump,
+            dump_cmds::saved_game_build,
             settings_cmds::read_settings,
             settings_cmds::write_settings,
             settings_cmds::prompt_icon_pack,
@@ -261,20 +253,6 @@ fn main() {
             profile_cmds::profile_rename,
             profile_cmds::profile_remove,
             profile_cmds::profile_select,
-            coop_cmds::coop_list,
-            coop_cmds::coop_create,
-            coop_cmds::coop_set_relay,
-            coop_cmds::coop_relay_state,
-            coop_cmds::coop_create_split,
-            coop_cmds::coop_add_member,
-            coop_cmds::coop_remove_member,
-            coop_cmds::coop_invite,
-            coop_cmds::coop_resolve_invite,
-            coop_cmds::coop_invite_members,
-            coop_cmds::coop_accept,
-            coop_cmds::coop_play,
-            coop_cmds::coop_delete,
-            coop_cmds::coop_last_run,
             repair_cmds::repair_plan,
             repair_cmds::repair_apply,
             repair_cmds::repair_undo,
@@ -284,7 +262,6 @@ fn main() {
             backup_cmds::backup_now,
             backup_cmds::backup_restore,
             backup_cmds::open_backup_dir,
-            saveedit_cmds::save_edit_coop_targets,
             saveedit_cmds::save_edit_read,
             saveedit_cmds::save_edit_write,
             saveedit_cmds::save_edit_data_ready,
@@ -343,6 +320,19 @@ fn main() {
             crest_cmds::crest_settings,
             crest_cmds::crest_write_settings,
             pad::pad_poll,
+            world_server_cmds::world_server_status,
+            world_server_cmds::world_server_worlds,
+            world_server_cmds::world_server_create_from_save,
+            world_server_cmds::world_server_has_starter,
+            world_server_cmds::world_server_create_new,
+            world_server_cmds::world_server_init_world,
+            world_server_cmds::world_server_start,
+            world_server_cmds::world_server_stop,
+            world_server_cmds::world_server_send,
+            world_server_cmds::world_server_join,
+            world_server_cmds::world_server_open_dir,
+            world_server_cmds::world_server_backups,
+            world_server_cmds::world_server_backup_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the launcher");

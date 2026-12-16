@@ -161,6 +161,18 @@ struct TimingSettings {
     int double_ms = 300;           // the second press of a double tap must come within this of the first release
     int pulse_ms = 80;             // how long a tap / wheel notch stays pressed on the Switch side
 };
+// Graphics memory cache limits shared by both settings screens. Zero leaves the renderer's automatic budget in effect.
+inline constexpr int kGpuCacheMiB[] = {0, 512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, 4608, 5120, 5632, 6144, 6656, 7168, 7680, 8192};
+inline constexpr const char* kGpuCacheNames[] = {
+    "Auto", "512 MiB", "1 GiB", "1.5 GiB", "2 GiB", "2.5 GiB", "3 GiB", "3.5 GiB", "4 GiB",
+    "4.5 GiB", "5 GiB", "5.5 GiB", "6 GiB", "6.5 GiB", "7 GiB", "7.5 GiB", "8 GiB"};
+inline constexpr int kGpuCacheCount = sizeof(kGpuCacheMiB) / sizeof(kGpuCacheMiB[0]);
+static_assert(kGpuCacheCount == sizeof(kGpuCacheNames) / sizeof(kGpuCacheNames[0]));
+inline int gpu_cache_index(int mib) {
+    for (int i = 0; i < kGpuCacheCount; ++i) if (mib == kGpuCacheMiB[i]) return i;
+    return 0;
+}
+
 struct DisplaySettings {
     std::string window_mode = "windowed";   // "windowed" "borderless" "exclusive"
     bool vsync = false;            // false: no forced vsync (immediate / mailbox, VRR friendly) with the frame cap below
@@ -195,7 +207,8 @@ struct DisplaySettings {
     // (switch2, high, ultra, steamdeck, legion_go_s, laptop, desktop; custom after a single change, quality_presets() below).
     std::string quality_preset = "switch2";
     // ---- S38 GPU paths, at the next start; [nvn] pool_mirror and pass_barriers in the game's ini or the environment win over these.
-    bool fast_gpu_memory = true;   // device-local copies of the pools draws read ([nvn] pool_mirror = on); costs up to 2 GiB of video memory
+    bool fast_gpu_memory = true;   // device-local copies of the pools draws read ([nvn] pool_mirror = on)
+    int gpu_cache_mb = 0;          // maximum in MiB, 0 = automatic. Applied on next start.
     bool fewer_gpu_waits = true;   // no full barrier after passes that only wrote their attachments ([nvn] pass_barriers = tracked)
     bool shader_prewarm = true;    // build the pipelines recorded by earlier runs ahead of the draws ([nvn] prewarm); at the next start, [nvn] prewarm in the ini wins
     // Uniform blocks from video memory: auto (discrete GPUs under 7 GiB or without resizable BAR), on or off; becomes [nvn] uniform_snapshot at the next start unless the ini or the environment set it
@@ -371,7 +384,7 @@ const char* key_wheel_cycles();
 //              controller (all, or the one pad's player number, 1 = the first)
 //   [timing]   tap_ms hold_ms double_ms pulse_ms
 //   [display]  window_mode vsync fps_limit (number, 0 = unlimited, auto = refresh rate; fps_cap is read too) width height keep_aspect render_scale render_width render_height aspect fov_offset
-//              dynamic_resolution anisotropy lod_bias bloom chromatic_aberration fast_gpu_memory fewer_gpu_waits shader_prewarm uniform_snapshot (auto on off) shadow_half (auto on off)
+//              dynamic_resolution anisotropy lod_bias bloom chromatic_aberration fast_gpu_memory gpu_cache_mb fewer_gpu_waits shader_prewarm uniform_snapshot (auto on off) shadow_half (auto on off)
 //              astc_quality (fast high uncompressed)
 //              monitor (auto or the display's number, 1 = the first)
 //   [hdr]      mode (off auto on) format (auto hdr10 scrgb) peak_nits (0 = auto, else 200..10000) paper_white_nits (0 = auto, else

@@ -162,10 +162,6 @@ export async function render(el, ctx) {
   function installedHtml() {
     const folder = `<div class="cluster"><button class="btn sm" data-act="folder">${icon('folder-open')}${esc(t('Open mods folder'))}</button></div>`;
     if (listError) return `<div class="banner danger">${icon('circle-x')}<div class="grow selectable">${esc(listError)}</div><button class="btn sm" data-act="reload">${esc(t('Try again'))}</button></div>${folder}`;
-    if (coop && scopes && !scopes.length) {
-      return `<div class="empty glass">${icon('users')}<strong>${esc(t('No co-op saves yet'))}</strong>
-        <span>${esc(t('Make a co-op save on Home: each one has its own mods.'))}</span></div>`;
-    }
     if (!view) return `<div class="empty">${icon('loader-circle', 'spin')}</div>`;
     if (!view.mods.length) {
       return `<div class="empty glass">${icon('puzzle')}<strong>${esc(t('No mods yet'))}</strong>
@@ -281,9 +277,15 @@ export async function render(el, ctx) {
 
   async function loadList() {
     try {
-      scopes = coop ? (await api.coopList()).map((v) => v.profile) : (await api.profilesList()).profiles;
-      scope = keepScope(kind, scopes, scope);
-      view = coop && !scope ? null : await api.modsList(scopeArgs(kind, scope));
+      if (coop) {
+        scopes = null;
+        scope = null;
+        view = await api.modsList({});
+      } else {
+        scopes = (await api.profilesList()).profiles;
+        scope = keepScope(kind, scopes, scope);
+        view = await api.modsList(scopeArgs(kind, scope));
+      }
       listError = '';
     } catch (e) {
       listError = errText(e);

@@ -90,6 +90,10 @@ struct Info {
     uint64_t program_id = 0;                // the Switch title id
     const char* version = "";               // the game version the hooks were found in: "2.0.1"
     uint64_t main_base = mem::kMainBase;    // where main is mapped (the lifter's base for it): hook offsets are relative to this
+    // The build of main the game layer's addresses are for: the start of its NSO build id in lower-case hex (empty: not checked). Main of
+    // another build stops the boot with a message (its hooks would land on the wrong code); main_build_name names this one in it.
+    const char* main_build = "";
+    const char* main_build_name = "";
     uint32_t languages = 0;                 // control.nacp SupportedLanguage: bit n = services::Language n (0: American English only)
     Platform platform = Platform::Switch1;  // the console the game targets
 

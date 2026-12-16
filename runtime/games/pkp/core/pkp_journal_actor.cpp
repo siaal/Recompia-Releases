@@ -18,16 +18,19 @@ namespace nxrt::games::pkp::journal::actor {
 
 namespace {
 
-constexpr uint64_t kActorsGot = 0x3483bd0;                 // main + : -> the actor manager (= the player manager)
-constexpr uint64_t kVtNetSlot = 0x4a8;                     // a player's net slot getter (0x66725c: u8 +0x5a38)
-constexpr uint64_t kVtIsResident = 0x1d8, kVtResident = 0x410, kVtIsOther = 0x1f0, kVtOther = 0x420;
-constexpr uint64_t kDataId = 0x39f0, kIdx = 0x39f2, kTalkKey = 0x398e, kOtherDataId = 0x2ba4;
+constexpr uint64_t kActorsGot = M(0x35fa5d8);                 // main + : -> the actor manager (= the player manager)
+constexpr uint64_t kVtNetSlot = V300(0x4d0ull, 0x4a8ull);                    // a player's net slot getter (0x66725c: u8 +0x5a38)
+constexpr uint64_t kVtIsResident = 0x1d8, kVtResident = V300(0x428ull, 0x410ull), kVtIsOther = V300(0x1f8ull, 0x1f0ull),
+                   kVtOther = V300(0x438ull, 0x420ull);
+constexpr uint64_t kDataId = V300(0x3c68ull, 0x39f0ull), kIdx = V300(0x3c6aull, 0x39f2ull), kTalkKey = V300(0x3bfeull, 0x398eull),
+                   kOtherDataId = V300(0x2de4ull, 0x2ba4ull);
 constexpr uint32_t kDataIds = 0x3ff, kOtherKey = 0x80000000u;
-constexpr uint64_t kCharaTable = 0x270, kCharaDefaultGot = 0x3483b40, kSpecies = 0x12;
-constexpr uint64_t kRowsGetter = 0xae9d9c, kRowGetter = 0xa343b4;   // the two table getters this reads (anything else: unread)
+constexpr uint64_t kCharaTable = V300(0x298ull, 0x270ull), kCharaDefaultGot = M(0x35fa548), kSpecies = 0x12;
+constexpr uint64_t kRowsGetter = M(0xbc5c1c), kRowGetter = M(0xb14534);   // the two table getters this reads (anything else: unread)
 // The talk component (0x618490): resident vt+0x408 + 0x29c0, other vt+0x418 + 0x2800. Three balloon lists (u32 count, up to 4
 // entries of 0x14 B: u16 event, u16 scene, i32 kind +8, u8 shown +0x10), the replication list +0x178 (u32 count, 0x18-B entries).
-constexpr uint64_t kVtTalkResident = 0x408, kVtTalkOther = 0x418, kTalkCompResident = 0x29c0, kTalkCompOther = 0x2800;
+constexpr uint64_t kVtTalkResident = V300(0x420ull, 0x408ull), kVtTalkOther = V300(0x430ull, 0x418ull), kTalkCompResident = 0x29c0,
+                   kTalkCompOther = V300(0x2a18ull, 0x2800ull);
 constexpr uint64_t kTalkLists[3] = {0x28, 0x98, 0x108};
 constexpr uint64_t kTalkEntrySize = 0x14, kTalkRep = 0x178;
 constexpr uint32_t kTalkListMax = 4, kTalkRepMax = 4;
@@ -62,11 +65,11 @@ std::optional<uint64_t> find(uint64_t pm, uint16_t id) {
     const uint32_t type = id >> 12;
     if (type - 1 > 3) return 0;
     const uint32_t idx = id & 0xfff;
-    if (type == 2) return guest::deref(pm + idx * 8 + 0x50);
-    if (type == 3) return idx > 1 ? 0 : guest::deref(pm + idx * 8 + 0x250);
-    if (type == 4) return idx > 4 ? 0 : guest::deref(pm + idx * 8 + 0x260);
+    if (type == 2) return guest::deref(pm + idx * 8 + V300(0x58ull, 0x50ull));
+    if (type == 3) return idx > 1 ? 0 : guest::deref(pm + idx * 8 + V300(0x458ull, 0x250ull));
+    if (type == 4) return idx > 4 ? 0 : guest::deref(pm + idx * 8 + V300(0x468ull, 0x260ull));
     if ((id & 0xff) > 4) return 0;
-    for (uint64_t off = 0x30; off <= 0x48; off += 8) {
+    for (uint64_t off = V300(0x38ull, 0x30ull); off <= V300(0x50ull, 0x48ull); off += 8) {
         const uint64_t p = guest::deref(pm + off);
         if (!p) continue;
         const auto net = leaf(p, kVtNetSlot);

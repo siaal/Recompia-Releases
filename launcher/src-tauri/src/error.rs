@@ -9,8 +9,6 @@ use serde::Serialize;
 pub const UPDATE_CANCELLED: &str = "update_cancelled";
 /// The player stopped the unpack of a game package.
 pub const UNPACK_CANCELLED: &str = "unpack_cancelled";
-/// No co-op invite is kept under the short code typed (coop_code::NOT_FOUND).
-pub const INVITE_NOT_FOUND: &str = "invite_not_found";
 
 #[derive(Debug, Serialize)]
 pub struct CmdError {

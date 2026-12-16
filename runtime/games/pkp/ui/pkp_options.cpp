@@ -43,37 +43,37 @@ namespace options_detail {
 
 namespace {
 
-constexpr uint64_t kOpen = 0x1006628;         // Options screen, open (vtable +0x38)
-constexpr uint64_t kOption = 0xe81b3c;        // option get/set
-constexpr uint64_t kValueNames = 0x100fce0;   // choice widget: value names
-constexpr uint64_t kRowDrawn = 0x100b294;     // inline, after the row's draw called its value widget (x19 = the row)
-constexpr uint64_t kSliderText = 0x100f1b4;   // inline, in the slider's update after its number was drawn (x19 = the row, w20 = the value)
-constexpr uint64_t kTextById = 0xeba100;      // (widget, slot, text id): sets the description
-constexpr uint64_t kStore = 0x100b920;        // (screen, id, value, flag): a row's value changed
-constexpr uint64_t kCommit = 0x10092a0;       // (screen, commit): commit or revert the value vector
-constexpr uint64_t kTabPrev = 0x100de9c, kTabNext = 0x100e084;   // the screen's tab change
-constexpr uint64_t kRebuildList = 0x10070e0;  // (screen) row list for the current tab
-constexpr uint64_t kRedraw = 0x1007380;       // (screen, 1, 1, 0) as the game's tab change calls it
-constexpr uint64_t kCursor = 0x1008728;       // (screen, 1) as the game's tab change calls it
-constexpr uint64_t kListCap = 0x1012a60;      // inline at the bl that sizes the tab list (w1 = capacity)
-constexpr uint64_t kBarList = 0x10132a4;      // inline in the tab bar build: the three tabs are in the list (x0/x22 = list, w24 = mode)
-constexpr uint64_t kBarState = 0x10132d0;     // inline at the bl that picks the bar's layout for its tab count (x21 = bar, x9 = the table, w1 = the entry)
-constexpr uint64_t kBarIcons = 0x101334c;     // inline before the bar's icons are set (x21 = bar)
-constexpr uint64_t kClockText = 0xead978;     // (hour, minute, out): the time of day as text, in the layout of the game language (out holds 0x1000 bytes)
-constexpr uint64_t kBarTitle = 0xeb1b40;      // (bar, title byte): the title under the bar
-constexpr uint64_t kBarTitleBuild = 0x10134e8, kBarTitleChange = 0x1013f54, kBarTitleChangeAlt = 0x1014004;   // its return addresses in the Options bar (x19 = the bar's holder)
+constexpr uint64_t kOpen = M(0x111fae8);         // Options screen, open (vtable +0x38)
+constexpr uint64_t kOption = M(0xf7713c);        // option get/set
+constexpr uint64_t kValueNames = M(0x1129780);   // choice widget: value names
+constexpr uint64_t kRowDrawn = M(0x1124a74);     // inline, after the row's draw called its value widget (x19 = the row)
+constexpr uint64_t kSliderText = M(0x1128c54);   // inline, in the slider's update after its number was drawn (x19 = the row, w20 = the value)
+constexpr uint64_t kTextById = M(0xfb5100);      // (widget, slot, text id): sets the description
+constexpr uint64_t kStore = M(0x1125100);        // (screen, id, value, flag): a row's value changed
+constexpr uint64_t kCommit = M(0x11227e0);       // (screen, commit): commit or revert the value vector
+constexpr uint64_t kTabPrev = M(0x112773c), kTabNext = M(0x1127924);   // the screen's tab change
+constexpr uint64_t kRebuildList = M(0x11205a0);  // (screen) row list for the current tab
+constexpr uint64_t kRedraw = M(0x11208c0);       // (screen, 1, 1, 0) as the game's tab change calls it
+constexpr uint64_t kCursor = M(0x1121c68);       // (screen, 1) as the game's tab change calls it
+constexpr uint64_t kListCap = M(0x112c500);      // inline at the bl that sizes the tab list (w1 = capacity)
+constexpr uint64_t kBarList = M(0x112ce14);      // inline in the tab bar build: the three tabs are in the list (x0/x22 = list, w24 = mode)
+constexpr uint64_t kBarState = M(0x112ce3c);     // inline at the bl that picks the bar's layout for its tab count (x21 = bar, x9 = the table, w1 = the entry)
+constexpr uint64_t kBarIcons = M(0x112cef0);     // inline before the bar's icons are set (x21 = bar)
+constexpr uint64_t kClockText = M(0xfa44f8);     // (hour, minute, out): the time of day as text, in the layout of the game language (out holds 0x1000 bytes)
+constexpr uint64_t kBarTitle = M(0xfa9780);      // (bar, title byte): the title under the bar
+constexpr uint64_t kBarTitleBuild = M(0x112cfc8), kBarTitleChange = M(0x112da34), kBarTitleChangeAlt = M(0x112dae4);   // its return addresses in the Options bar (x19 = the bar's holder)
 using layout::kChildOf;
 using layout::kTables;
-constexpr uint64_t kOptionTable = 0x10 + 0x828, kRowId = 0x420, kItemValue = 0x358;
+constexpr uint64_t kOptionTable = 0x10 + V300(0x910ull, 0x828ull), kRowId = 0x420, kItemValue = 0x358;
 constexpr uint64_t kScreenState = 0x90;
-constexpr uint64_t kVecPtr = 0xa8, kVecCount = 0xb0, kMode = 0x358, kCategory = 0x360, kGroup = 0x361, kTabIndex = 0x364, kDirty = 0x383;
+constexpr uint64_t kVecPtr = 0xa8, kVecCount = 0xb0, kMode = 0x358, kCategory = 0x360, kGroup = 0x361, kTabIndex = 0x364, kDirty = V300(0x385ull, 0x383ull);
 constexpr uint32_t kCustomText = 801;         // past the game's guards (1..800): text id 801 + slot is that slot's description
 constexpr uint32_t kFirstValueSlot = 7;       // text slots of the value names
 constexpr uint32_t kSliderSlot = 0x14, kLabelSlot = 4, kTitleSlot = 0x19;
 using layout::kLayoutOf;
 using layout::kPaneKind;
 using layout::kTextPane;
-constexpr uint64_t kPaneIndex = 0xa72644;     // the slot to pane lookup (with layout::kLayoutOf)
+constexpr uint64_t kPaneIndex = M(0xb54c84);     // the slot to pane lookup (with layout::kLayoutOf)
 constexpr uint32_t kPaneWidth = 0xf0;         // int16, text pane
 constexpr int16_t kSliderTextWidth = 420;     // room for the longest value name above the slider
 constexpr uint8_t kFirstId = 0x25;
@@ -316,7 +316,7 @@ int hook_store(::Ctx* c, uint64_t, void*) {
 int change_tab(::Ctx* c, int dir) {
     const uint64_t child = c->x[0];
     if (!g.active || child != g.child) return 0;
-    if (rd<uint32_t>(child + kScreenState) - 1u > 1 || rd<int>(child + 0x350) != 0 || rd<uint8_t>(child + 0x385) != 0) {
+    if (rd<uint32_t>(child + kScreenState) - 1u > 1 || rd<int>(child + 0x350) != 0 || rd<uint8_t>(child + V300(0x387ull, 0x385ull)) != 0) {
         c->x[0] = 0;
         return 1;
     }

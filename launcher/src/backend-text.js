@@ -94,7 +94,7 @@ const TEXTS = [
   msg('version {1}'),
   msg('No folder chosen yet.'),
   msg('That folder does not exist or cannot be read.'),
-  msg('This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v2.0.1a).'),
+  msg('This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v3.0.0).'),
   msg('Some game files are shorter than they should be: the dump was copied in text mode, which damages them. Copy the exefs and romfs folders again in binary mode (FileZilla: Transfer > Transfer type > Binary).'),
   msg('Update the game on your Switch 2 to {1}, then dump again.'),
   msg('These game files are from an older version. {1}'),

@@ -181,7 +181,8 @@ void fail(::Ctx* c, const char* what, uint32_t rc, uint64_t a, uint64_t b, uint6
                   game::info().title, static_cast<double>(want) / (1024.0 * 1024.0 * 1024.0));
     NXLOG_E(kTag, "%s", msg);
     log_flush();
-    const bool quiet = config_get_str("boot", "gfx", "") == "headless" || config_get_bool("gfx", "headless", false) ||
+    const std::string gfx = config_get_str("boot", "gfx", "");
+    const bool quiet = gfx == "headless" || gfx == "null" || config_get_bool("gfx", "headless", false) ||
                        config_get_bool("gfx", "hidden", false);
     if (!quiet) MessageBoxA(nullptr, msg, game::info().title, MB_OK | MB_ICONERROR);
     TerminateProcess(GetCurrentProcess(), 6);

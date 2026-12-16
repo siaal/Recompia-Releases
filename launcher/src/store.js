@@ -8,6 +8,7 @@ import { confirm, errCode, errText, esc, icon, toast } from './ui.js';
 import { keptLine, updatedLine } from './mods-model.js';
 import { canInstall, canUpdate, gamePhase, needsFinish, taskOf } from './action.js';
 import { askOnlineOnce } from './online.js';
+import { offer300 } from './update-300.js';
 import { feedNativePad } from './gamepad-nav.js';
 import { productOf } from './games.js';
 import { fromReply, playable, updateAction } from './zonith-model.js';
@@ -150,7 +151,8 @@ export const store = {
     api.padPoll().then(feedNativePad, () => {});   // a pad already connected before the first pad-state
     afterUpdate().catch((e) => console.error(e));
     afterProfileStart();
-    store.refreshStorage().then(offerCompact);
+    // one question at a time: the 3.0.0 notice follows the shader-space one
+    store.refreshStorage().then(offerCompact).catch((e) => console.warn(e)).then(() => questionsFree()).then(() => offer300(store));
     // Recompia's mods and their notes wait like its questions while another product's game is shown (main.js holdQuestions)
     questionsFree().then(() => store.keepLockedMods()).then(() => store.updateMods());
   },

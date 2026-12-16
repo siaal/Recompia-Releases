@@ -46,6 +46,15 @@ the change, do it and write in the PR which rule was overridden, by whom and why
 8. **A bug that can't be settled ships with new log lines (PROJECT.md 6.8).** If a bug can't be fixed yet, needs more
    information, or is fixed with its cause not fully proven, add log lines in the same PR that would settle it from the next
    tester log. Log generously, even if it seems like overkill; rate-limit only lines that would flood.
+9. **Never run headless client tests unless the repo owner explicitly says so (PROJECT.md 6.9).** Every verification test must
+   run the real rendered client the same way a player plays — controlling the character, moving through the world, triggering the
+   actual UI/gameplay path, and inspecting real rendered output. Never substitute headless (`NXRT_BOOT_GFX=null`) client runs or
+   log-only sanity checks for real in-game verification.
+10. **ABSOLUTE RULE: Test every build yourself the exact way a non-technical user uses it — never via CLI commands or shortcuts —
+    before handing it to the repo owner, testers, or users (PROJECT.md 6.10).** Before any build reaches the repo owner, a tester,
+    or players, you must test it yourself end-to-end through the real launcher and rendered game UI (moving the mouse/gamepad and
+    clicking through the launcher and game, never launching binaries from the terminal or using CLI shortcuts). Always ask:
+    *"Is this how a user with ZERO technical knowledge would use, play, or test this?"* If the answer is no, do not test it that way.
 
 If a request goes against one of these rules and the person has not said they are overriding it, name the rule and ask whether
 they want to. If yes, do it and note the override in the PR. Don't quietly look for a workaround that has the same effect.
@@ -58,4 +67,4 @@ they want to. If yes, do it and note the override in the PR. Don't quietly look 
 - Record everything you reverse-engineer, whatever the task and even if the task does not use it, in `modding-docs\` (a clone of
   the repo owner's private mappings repository), then commit and push it there directly in the same session. Never in public docs.
 - Game-specific code only in `recomp/games/pkp/` and `runtime/games/pkp/`. Shared code (nxrecomp, nxrt) must know no game.
-- Don't start the game or move the real mouse or keyboard unless the person running you says so. Don't add runtime unit tests.
+- Don't add runtime unit tests. When testing a build before handing it off, follow Rule 10 (real launcher and in-game UI flow, never CLI shortcuts).

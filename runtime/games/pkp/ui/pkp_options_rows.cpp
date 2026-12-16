@@ -45,9 +45,23 @@ int index_of(const double* values, int n, double v, int otherwise) {
     return otherwise;
 }
 
-constexpr int kFpsValues[] = {-1, 30, 40, 45, 60, 90, 120, 144, 165, 240, 0};
-constexpr int kFpsCount = static_cast<int>(std::size(kFpsValues));
-constexpr const char* kFpsNames[kFpsCount + 1] = {"Match Display", "30", "40", "45", "60", "90", "120", "144", "165", "240", "Unlimited", "Custom"};
+// The game's slider positions are bytes. Keep any higher cap entered through F1 as a final position.
+constexpr int kSliderFpsMax = 240;
+int desktop_fps_max() { return kSliderFpsMax + 1 + (play::current_settings().display.fps_cap > kSliderFpsMax); }
+int desktop_fps_get(const S& s) { return std::clamp(s.display.fps_cap + 1, 0, kSliderFpsMax + 2); }
+const char* desktop_fps_text(int pos, char* out, size_t n) {
+    if (pos == 0) return "Match Display";
+    if (pos == 1) return "Unlimited";
+    const int fps = pos <= kSliderFpsMax + 1 ? pos - 1 : play::current_settings().display.fps_cap;
+    std::snprintf(out, n, "%d fps", fps);
+    return out;
+}
+void desktop_fps_set(S& s, int pos) {
+    if (pos <= kSliderFpsMax + 1) {
+        s.display.fps_cap = pos - 1;
+        play::quality_preset_edited(s.display, play::QualityField::FrameLimit);
+    }
+}
 // A phone's frame limits: Match Display, the limits its refresh modes show evenly, highest first (frame_limiter phone_frame_limits, the
 // same list as the F1 page and the app's Settings; a saved limit outside them stays, marked), Unlimited.
 std::vector<int> fps_limits(int* uneven) {
@@ -245,9 +259,8 @@ constexpr Row kDisplay[] = {
           [](S& s, int v) { if (v < kAspectCount) s.display.aspect = kAspectValues[v]; }, true),
     choice("Letterbox", "Black bars keep the picture's shape when it does not fit the window, instead of stretching it.", kOffOn, 2, ROW_BOOL(display.keep_aspect)),
     when(choice("VSync", "Wait for the display between frames: no tearing, a little more delay.", kOffOn, 2, ROW_BOOL(display.vsync)), not_phone),
-    when(names("Frame Rate Limit", "The highest frame rate. 60 is the console's rate; above it the game can show bugs it does not have at 60. Match Display follows the refresh rate.", kFpsNames, kFpsCount + 1,
-          [](const S& s) { return index_of(kFpsValues, kFpsCount, s.display.fps_cap, kFpsCount); },
-          [](S& s, int v) { if (v < kFpsCount) { s.display.fps_cap = kFpsValues[v]; play::quality_preset_edited(s.display, play::QualityField::FrameLimit); } }), not_phone),
+    when(dynamic("Frame Rate Limit", "Choose the maximum rendered FPS in steps of one. With DLSS Frame Generation, 60 rendered FPS gives up to 120 FPS at 2x or 180 FPS at 3x. F1 accepts values up to 1000.",
+                 desktop_fps_text, desktop_fps_max, desktop_fps_get, desktop_fps_set), not_phone),
     when(dynamic("Frame Rate Limit", "The highest frame rate, each a whole number of the screen's refreshes (even frames). Lower keeps a hot phone running evenly.",
                  fps_text, fps_max, fps_get, fps_set), nxrt::host_is_phone),
     choice("Even Frame Pacing", "With VSync, run at an even divisor of the refresh rate (Steam Deck: 30 instead of 40).", kOffOn, 2,
@@ -266,9 +279,11 @@ constexpr Row kDisplay[] = {
                 [](S&, int v) { settings::set_str(settings::Key::DynamicResolutionMode, v ? "thermal" : "gpu"); }), nxrt::host_is_phone),
 };
 
-const Row kPerformance[] = {
+constexpr Row kPerformance[] = {
     when(dynamic("Upscaler", "How the picture is enlarged from a lower resolution. FSR 3, DLSS and SGSR 2 build a sharper picture from several frames (DLSS and DLAA apply after a restart).",
                  upscaler_text, upscaler_max, upscaler_get, upscaler_set), not_phone),
+    when(choice("DLSS Frame Generation", "With DLSS or DLAA, 2x adds one frame per render and 3x adds two. Falls back to 2x if multi-frame generation is unavailable. Restart to apply.",
+                {"Off", "2x", "3x"}, 3, ROW_INT(extras.upscale.frame_generation), true), not_phone),
     when(number("Sharpness", "How much FSR 1, FSR 3 or SGSR 2 sharpens the picture.", 0, 20, "%.2f", 0, 0.05, ROW_STEP(extras.upscale.sharpness, 0.0, 0.05)), not_phone),
     // a phone's Upscaler and its Sharpness sit here too, at the same place as the desktop's (the Display tab keeps Resolution)
     when(with_choices(choice("Upscaler", "Sharpens the enlarged 3D picture. SGSR is recommended: cheaper and steadier. SGSR 2 builds more detail over several "
@@ -313,6 +328,10 @@ const Row kGraphics[] = {
     choice("Texture Compression", "Fast loads quickest; Uncompressed uses a lot of video memory.", {"Fast", "High", "Uncompressed"}, 3,
            [](const S& s) { return key_index(kAstcKeys, 3, s.display.astc_quality); }, [](S& s, int v) { s.display.astc_quality = kAstcKeys[v]; }, true),
     choice("Faster GPU Memory", "Uses more video memory for smoother drawing.", kOffOn, 2, ROW_BOOL(display.fast_gpu_memory), true),
+    names("GPU Cache Size", "Limits video memory used by Faster GPU Memory. Auto chooses a limit for your GPU. Requires Faster GPU Memory and a restart.",
+          play::kGpuCacheNames, play::kGpuCacheCount,
+          [](const S& s) { return play::gpu_cache_index(s.display.gpu_cache_mb); },
+          [](S& s, int v) { s.display.gpu_cache_mb = play::kGpuCacheMiB[v]; }, true),
     choice("Constants in Video Memory", "Auto helps graphics cards under 8 GB. Off: read them from system memory as before.", {"Auto", "On", "Off"}, 3,
            [](const S& s) { return key_index(kUniformSnapshotKeys, 3, s.display.uniform_snapshot); },
            [](S& s, int v) { s.display.uniform_snapshot = kUniformSnapshotKeys[v]; }, true),
@@ -450,8 +469,6 @@ constexpr Row kGameplay[] = {
     key_row("Search in the crafting screen", "A Search button in the key guide of the crafting screen.", Key::CraftSearch),
     key_row("Save button in the pause menu", "Enables the Save prompt and the Quick Save Key. Both save your progress and keep you in the world.", Key::SaveNow),
     key_row("Item editor (experimental)", "Adds an Items tab to this screen that changes how many of an item you hold. Not during Link Play.", Key::ItemEditor),
-    key_row("More creatures in town", "Experimental: more creatures can live in your town than the game's 25.", Key::PokemonCap),
-    key_row("Creatures in town", "With More creatures in town: how many can live there, 25 to 50. Visitors and spawns share the game's 50 drawn creatures, so a high number leaves them less room.", Key::PokemonCapLimit, 1, "%.0f"),
     key_row("Shoulder camera: side", "Moves the camera to the side so your character no longer blocks the view, in blocks. Right is positive, left negative; 0 is the game's own camera.", Key::CameraShoulderSide, 0.1, "%+.1f"),
     key_row("Shoulder camera: height", "Moves the camera up, in blocks. 0 is the game's own camera.", Key::CameraShoulderHeight, 0.1, "%+.1f"),
 };
@@ -482,9 +499,10 @@ constexpr size_t most_shown(const Row (&r)[N]) {
 // clang and MSVC can, so every other build still checks this.
 #if defined(__clang__) || !defined(__GNUC__) || __GNUC__ >= 12
 static_assert(most_shown(kDisplay) <= static_cast<size_t>(kDirtySlot), "no machine shows more Display rows than a tab has slots");
+static_assert(most_shown(kPerformance) <= static_cast<size_t>(kDirtySlot), "the visible Performance rows fit the tab");
 #endif
 
-constinit const RowList kSoundRows = rows_of(kSound), kDisplayRows{kDisplay, static_cast<int>(std::size(kDisplay))}, kPerformanceRows = rows_of(kPerformance),
+constinit const RowList kSoundRows = rows_of(kSound), kDisplayRows{kDisplay, static_cast<int>(std::size(kDisplay))}, kPerformanceRows{kPerformance, static_cast<int>(std::size(kPerformance))},
                         kGraphicsRows = rows_of(kGraphics), kPictureRows = rows_of(kPicture), kMouseRows = rows_of(kMouse),
                         kControllerRows = rows_of(kController), kGameplayRows = rows_of(kGameplay),
                         kInventoryRows = rows_of(kInventory);

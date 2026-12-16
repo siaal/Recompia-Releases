@@ -33,6 +33,9 @@ pkg="$out/$name"
 
 rt="$repo/build/rtdll/libpkp_rt.so"
 [ -f "$rt" ] || { echo "no runtime at $rt (cmake -DPKP_RT_DLL=ON, target pkp_rt)" >&2; exit 1; }
+# the 2.0.1a twin (PKP_GAME_BUILD=201), built into its own dir by the same workflow
+rt201="$repo/build/rtdll201/libpkp_rt201.so"
+[ -f "$rt201" ] || { echo "no 2.0.1a runtime at $rt201 (cmake -DPKP_RT_DLL=ON -DPKP_GAME_BUILD=201, target pkp_rt)" >&2; exit 1; }
 appimage=$(ls "$repo"/launcher/src-tauri/target/release/bundle/appimage/*.AppImage 2>/dev/null | head -1)
 [ -n "$appimage" ] || { echo "no AppImage (npm run tauri build -- --bundles appimage)" >&2; exit 1; }
 harness="$repo/build/harness"
@@ -48,6 +51,8 @@ install -m 755 "$appimage" "$pkg/Recompia.AppImage"
 install -m 755 "$repo/launcher/stub/old-name.sh" "$pkg/PokopiaLauncher.AppImage"
 install -m 755 "$rt" "$pkg/libpkp_rt.so"
 install -m 755 "$rt" "$pkg/tools/build/sdk/libpkp_rt.so"
+install -m 755 "$rt201" "$pkg/libpkp_rt201.so"
+install -m 755 "$rt201" "$pkg/tools/build/sdk/libpkp_rt201.so"
 
 # the build kit: what pkp_build.py runs from tools/build
 for f in pkp_build.py dump_hashes.json fetch_dlss.py; do
@@ -101,14 +106,9 @@ cp "$repo/LICENSE" "$pkg/LICENSE.txt"
 # what RecompLauncher reads at the top of a release (its docs/DEVELOPERS.md): which launcher file to start, the saves to back up
 cp "$repo/game-build/release_b/recomplauncher.json" "$pkg/recomplauncher.json"
 cp "$repo/CHANGELOG.md" "$pkg/CHANGELOG.txt"
-# the READMEs name the launcher file of their archive
+# the README names the launcher file of its archive
 readmes() {
     sed -e "s/@VERSION@/$version/g" -e "s/@LAUNCHER@/$2/g" "$repo/game-build/release_b/README.linux.txt" > "$1/README.txt"
-    for t in "$repo"/game-build/release_b/README.linux.*.txt; do
-        [ -f "$t" ] || continue
-        lang=${t##*/README.linux.}
-        sed -e "s/@VERSION@/$version/g" -e "s/@LAUNCHER@/$2/g" "$t" > "$1/README.${lang%.txt}.txt"
-    done
 }
 readmes "$pkg" Recompia.AppImage
 

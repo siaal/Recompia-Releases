@@ -345,12 +345,16 @@ VkImageLayout tex_sampled_layout(Texture* t) {
     return (t && t->fmt && t->fmt->aspect != kAspectColor) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
 
+VkFormat tex_present_format(Texture* t) {
+    const TexGpu* g = tex_or_null(t);
+    return !g ? VK_FORMAT_UNDEFINED : g->mutable_fmt && is_srgb(g->format) ? srgb_partner(g->format) : g->format;
+}
+
 VkImageView tex_present_view(Texture* t) {
     TexGpu* g = tex_or_null(t);
     if (!g) return VK_NULL_HANDLE;
     // The UNORM alias of an sRGB image; the plain view when the image cannot be viewed as UNORM.
-    const VkFormat fmt = (g->mutable_fmt && is_srgb(g->format)) ? srgb_partner(g->format) : g->format;
-    return view_for(*g, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, fmt, g->aspect, kIdentity);
+    return view_for(*g, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, tex_present_format(t), g->aspect, kIdentity);
 }
 
 VkImageView dummy_view(VkImageViewType type, bool depth_compare) {

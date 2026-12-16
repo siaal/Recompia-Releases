@@ -19,13 +19,15 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-std::atomic<uint64_t> g_misread{0};      // one bit per key used through the wrong getter or setter, logged once
+// one bit per key used through the wrong getter or setter, logged once
+std::atomic<uint64_t> g_misread[(static_cast<size_t>(Key::Count) + 63) / 64] = {};
 std::atomic<uint32_t> g_generation{0};   // generation(): every set_* that put a value in force
 
 bool typed(const Spec& sp, Type t) {
     if (sp.type == t) return true;
-    const uint64_t bit = uint64_t{1} << static_cast<unsigned>(sp.key);
-    if (!(g_misread.fetch_or(bit, std::memory_order_relaxed) & bit)) NXLOG_W(kTag, "settings: [pkp] %s used as the wrong type", sp.name);
+    const unsigned k = static_cast<unsigned>(sp.key);
+    const uint64_t bit = uint64_t{1} << (k % 64);
+    if (!(g_misread[k / 64].fetch_or(bit, std::memory_order_relaxed) & bit)) NXLOG_W(kTag, "settings: [pkp] %s used as the wrong type", sp.name);
     return false;
 }
 
@@ -63,8 +65,6 @@ bool store(const Spec& sp, const std::string& text) {
 }
 
 }  // namespace
-
-static_assert(static_cast<size_t>(Key::Count) <= 64, "g_misread holds one bit per key");
 
 bool get_bool(Key k) {
     const Spec& sp = spec(k);

@@ -6,9 +6,9 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your own dump of the game for Nintendo Switch 2, version 2.0.1a (update 655360), as one decrypted .nup file.",
+      "label": "Your own dump of the game for Nintendo Switch 2, version 3.0.0 (2.0.1a also works), as one decrypted .nup file.",
       "formats": [{ "type": "file", "extensions": ["nup"] }],
-      "check": { "nup_build_id": "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e" }
+      "check": { "nup_build_id": "24b7f2793553d9d274609fdd0db4b90f032c50db" }
     },
     {
       "id": "dlc1",
@@ -285,50 +285,6 @@
       "help": "Adds an Items tab to the game's Settings screen. Off during Link Play. Back up your save first.",
       "choices": [{ "label": "Off", "set": { "pkp/item_editor": "0" } }, { "label": "On", "set": { "pkp/item_editor": "1" } }],
       "defaults": { "pkp/item_editor": "0" }
-    },
-    {
-      "id": "pokemon_cap_50",
-      "label": "More creatures in town",
-      "group": "Gameplay",
-      "in": "game",
-      "choices": [{ "label": "Off", "set": { "pkp/pokemon_cap_50": "0" } }, { "label": "On", "set": { "pkp/pokemon_cap_50": "1" } }],
-      "defaults": { "pkp/pokemon_cap_50": "1" }
-    },
-    {
-      "id": "pokemon_cap_limit",
-      "label": "Creatures in town",
-      "group": "Gameplay",
-      "in": "game",
-      "when": { "pkp/pokemon_cap_50": "1" },
-      "choices": [
-        { "label": "25", "set": { "pkp/pokemon_cap_limit": "25" } },
-        { "label": "26", "set": { "pkp/pokemon_cap_limit": "26" } },
-        { "label": "27", "set": { "pkp/pokemon_cap_limit": "27" } },
-        { "label": "28", "set": { "pkp/pokemon_cap_limit": "28" } },
-        { "label": "29", "set": { "pkp/pokemon_cap_limit": "29" } },
-        { "label": "30", "set": { "pkp/pokemon_cap_limit": "30" } },
-        { "label": "31", "set": { "pkp/pokemon_cap_limit": "31" } },
-        { "label": "32", "set": { "pkp/pokemon_cap_limit": "32" } },
-        { "label": "33", "set": { "pkp/pokemon_cap_limit": "33" } },
-        { "label": "34", "set": { "pkp/pokemon_cap_limit": "34" } },
-        { "label": "35", "set": { "pkp/pokemon_cap_limit": "35" } },
-        { "label": "36", "set": { "pkp/pokemon_cap_limit": "36" } },
-        { "label": "37", "set": { "pkp/pokemon_cap_limit": "37" } },
-        { "label": "38", "set": { "pkp/pokemon_cap_limit": "38" } },
-        { "label": "39", "set": { "pkp/pokemon_cap_limit": "39" } },
-        { "label": "40", "set": { "pkp/pokemon_cap_limit": "40" } },
-        { "label": "41", "set": { "pkp/pokemon_cap_limit": "41" } },
-        { "label": "42", "set": { "pkp/pokemon_cap_limit": "42" } },
-        { "label": "43", "set": { "pkp/pokemon_cap_limit": "43" } },
-        { "label": "44", "set": { "pkp/pokemon_cap_limit": "44" } },
-        { "label": "45", "set": { "pkp/pokemon_cap_limit": "45" } },
-        { "label": "46", "set": { "pkp/pokemon_cap_limit": "46" } },
-        { "label": "47", "set": { "pkp/pokemon_cap_limit": "47" } },
-        { "label": "48", "set": { "pkp/pokemon_cap_limit": "48" } },
-        { "label": "49", "set": { "pkp/pokemon_cap_limit": "49" } },
-        { "label": "50", "set": { "pkp/pokemon_cap_limit": "50" } }
-      ],
-      "defaults": { "pkp/pokemon_cap_limit": "31" }
     }
   ],
   "system": {

@@ -46,7 +46,7 @@ namespace nxrt::games::pkp::play_detail {
 //             stream, which no viewport hook sees), the 240x135 thumbnails (0xb3b60, 0x110d220 +0x178), the 80x45 terrain occlusion
 //             and 30x16 targets (sampled at UV, small by design), and the square shadow / cube / LUT targets (not screen-shaped).
 // A 1920x1080 request from any other caller is logged once per caller and kept. [pkp] target_fix = off leaves every target as authored.
-constexpr uint64_t kTextTargetCfg = 0x3d0a6b0;   // pointer to the game's dialogue text target settings (+0x37c on, +0x380 width, +0x384 height)
+constexpr uint64_t kTextTargetCfg = M(0x3e936b0);   // pointer to the game's dialogue text target settings (+0x37c on, +0x380 width, +0x384 height)
 enum class TargetClass : uint8_t { Screen, Fraction, Fixed, Canvas };
 struct TargetSite {
     uint32_t ret;          // return address of the call, offset in main
@@ -55,19 +55,19 @@ struct TargetSite {
     const char* what;
 };
 constexpr TargetSite kTargetSites[] = {
-    {0x10f4408, 1920, 1080, TargetClass::Screen, "local-light buffer"},
-    {0x10f4440, 1920, 1080, TargetClass::Screen, "local-light buffer twin"},
-    {0x10f4518, 1920, 1080, TargetClass::Screen, "frame copy, view 1"},
-    {0x10f4554, 1920, 1080, TargetClass::Screen, "frame copy, view 2"},
-    {0x110d330, 1920, 1080, TargetClass::Screen, "frame snapshot"},
-    {0x10f4204, 960, 540, TargetClass::Fraction, "half-size scene colour"},
-    {0x10f4228, 960, 540, TargetClass::Fraction, "half-size scene depth"},
-    {0x10f4320, 480, 270, TargetClass::Fraction, "quarter-size lighting input"},
-    {0x10f4358, 480, 270, TargetClass::Fraction, "quarter-size depth"},
-    {0x10fd930, 1920, 1080, TargetClass::Fixed, "photo capture"},
-    {0x10fd988, 1920, 1080, TargetClass::Fixed, "photo capture"},
-    {0x10fe210, 1920, 1080, TargetClass::Fixed, "capture scratch"},
-    {0x1fb35f8, 1400, 1024, TargetClass::Canvas, "dialogue text target"},
+    {M(0x1238068), 1920, 1080, TargetClass::Screen, "local-light buffer"},
+    {M(0x12380a0), 1920, 1080, TargetClass::Screen, "local-light buffer twin"},
+    {M(0x1238178), 1920, 1080, TargetClass::Screen, "frame copy, view 1"},
+    {M(0x12381b4), 1920, 1080, TargetClass::Screen, "frame copy, view 2"},
+    {M(0x1252ff0), 1920, 1080, TargetClass::Screen, "frame snapshot"},
+    {M(0x1237e64), 960, 540, TargetClass::Fraction, "half-size scene colour"},
+    {M(0x1237e88), 960, 540, TargetClass::Fraction, "half-size scene depth"},
+    {M(0x1237f80), 480, 270, TargetClass::Fraction, "quarter-size lighting input"},
+    {M(0x1237fb8), 480, 270, TargetClass::Fraction, "quarter-size depth"},
+    {M(0x1241830), 1920, 1080, TargetClass::Fixed, "photo capture"},
+    {M(0x124188c), 1920, 1080, TargetClass::Fixed, "photo capture"},
+    {M(0x1242204), 1920, 1080, TargetClass::Fixed, "capture scratch"},
+    {M(0x20f9898), 1400, 1024, TargetClass::Canvas, "dialogue text target"},
 };
 constexpr size_t kTargetSiteCount = sizeof(kTargetSites) / sizeof(kTargetSites[0]);
 static_assert(kTargetSiteCount <= 32, "one log bit per site");

@@ -8,7 +8,6 @@
 #include <memory>
 
 #include "nxrt/services.h"
-#include "../net/session_port.h"
 
 namespace nxrt::services::ldn_impl {
 
@@ -29,9 +28,6 @@ public:
     // Back to the state before the first service object: lobbies, relay clients, discovery cache, co-op node (whatever the backend made).
     // network_reset calls it on every backend, also the one not in use.
     virtual void reset() = 0;
-    // A host-side UDP port on the session this process is in now (null: in none, or it cannot be bound). Every port it opened is
-    // closed before reset() (ldn_reset closes the co-op channel first).
-    virtual std::unique_ptr<vnet::SessionPort> open_port(uint16_t port) = 0;
 };
 
 LdnBackend& linkplay_backend();   // ldn_linkplay.cpp

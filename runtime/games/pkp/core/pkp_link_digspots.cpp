@@ -26,12 +26,12 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 constexpr HookSite kSites[] = {
-    {0x97d1c4, 0x94000127u, false},   // bl 0x97d660
+    {M(0xa47404), 0x94000127u, false},   // bl 0x97d660
 };
-constexpr uint64_t kWorld = 0x34efc98, kNaturalTable = 0x3483c28;
-constexpr uint64_t kSpotCell = 0x94c8b4, kBlockId = 0x17d7c, kLocalBreaker = 0x2fc0bc, kEndSpot = 0x980ca0;
-constexpr uint64_t kSpots = 0x820, kSpotSize = 10, kSpotStage = 4, kSpotKey = 6, kSpotValid = 8;
-constexpr uint32_t kSpotCount = 19, kNaturalMax = 0x485;
+constexpr uint64_t kWorld = M(0x3671fd8), kNaturalTable = M(0x35fa640);
+constexpr uint64_t kBlockId = M(0x1840c), kLocalBreaker = M(0x2e325c), kEndSpot = layout::kDigSpotReward;
+using layout::kSpotCell, layout::kSpots, layout::kSpotSize, layout::kSpotStage, layout::kSpotKey, layout::kSpotValid, layout::kSpotCount;
+constexpr uint32_t kNaturalMax = 0x485;
 
 struct State {
     uint64_t base = 0;

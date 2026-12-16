@@ -70,12 +70,15 @@ const CACHE_FILES: [&str; 4] = ["pipeline_cache.bin", "pipeline_keys.bin", "shad
 const LAUNCHER_KEEP: [&str; 4] = ["dump_dir", "game_dir", "channel", "picked_version"];
 /// Files whose old copies updates set aside (`pkp_rt.dll.0.7.6`); the file with the plain name is the current one and is never listed.
 /// The launcher under both names of the release rename (release_names.rs).
-const VERSIONED: [&str; 10] = [
-    "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp.exe", "pkp",
+const VERSIONED: [&str; 13] = [
+    "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp_rt201.dll", "libpkp_rt201.so", "libpkp_rt201.dylib", "pkp.exe", "pkp",
     "Recompia.exe", "Recompia.AppImage", "Recompia", "PokopiaLauncher.exe", "PokopiaLauncher.AppImage",
 ];
 /// Never a target of any action (a unit test checks that no plan names one).
-pub const PROTECTED: [&str; 15] = ["save", "save-backups", "rollback-backups", "profiles.json", "profiles", "shader_cache", "build", "nup_dump", ".update", "tools", "pkp.exe", "pkp", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib"];
+pub const PROTECTED: [&str; 18] = [
+    "save", "save-backups", "rollback-backups", "profiles.json", "profiles", "shader_cache", "build", "nup_dump", ".update", "tools", "pkp.exe", "pkp",
+    "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp_rt201.dll", "libpkp_rt201.so", "libpkp_rt201.dylib",
+];
 
 /// One file the plan changes. `text` None removes it, Some rewrites it.
 struct Step {
@@ -459,7 +462,7 @@ mod tests {
         for f in CACHE_FILES {
             fs::write(game.join(f), b"cache").unwrap();
         }
-        for f in ["pkp_rt.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp.exe", "pkp", "PokopiaLauncher.AppImage", "pkp.log.prev", "pkp_rt.dll.bak"] {
+        for f in ["pkp_rt.dll.0.7.6", "pkp_rt201.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp_rt201.dll", "libpkp_rt201.so", "libpkp_rt201.dylib", "pkp.exe", "pkp", "PokopiaLauncher.AppImage", "pkp.log.prev", "pkp_rt.dll.bak"] {
             fs::write(game.join(f), f.as_bytes()).unwrap();
         }
         fs::write(game.join("profiles.json"), "{\"active\":\"default\"}").unwrap();
@@ -534,11 +537,11 @@ mouse = 1
 
     #[test]
     fn only_old_versioned_copies_count_as_leftovers() {
-        for yes in ["pkp_rt.dll.0.7.6", "libpkp_rt.so.0.7.6", "libpkp_rt.dylib.0.7.6", "PokopiaLauncher.AppImage.0.7.9", "pkp.exe.0.7.5", "pkp.0.7.5", "PokopiaLauncher.exe.1.0",
+        for yes in ["pkp_rt.dll.0.7.6", "libpkp_rt.so.0.7.6", "libpkp_rt.dylib.0.7.6", "pkp_rt201.dll.0.7.6", "libpkp_rt201.so.0.7.6", "libpkp_rt201.dylib.0.7.6", "PokopiaLauncher.AppImage.0.7.9", "pkp.exe.0.7.5", "pkp.0.7.5", "PokopiaLauncher.exe.1.0",
                     "Recompia.exe.0.15.0", "Recompia.AppImage.0.15.0", "Recompia.0.15.0"] {
             assert!(is_old_copy(yes), "{}", yes);
         }
-        for no in ["pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "PokopiaLauncher.AppImage", "pkp.exe", "pkp", "Recompia.exe", "Recompia.AppImage", "Recompia", "Recompia.exe.old", "pkp_rt.dll.bak", "pkp.log.prev", "pkp_rt.dll.", "save", "other.dll.0.7.6", ""] {
+        for no in ["pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp_rt201.dll", "libpkp_rt201.so", "libpkp_rt201.dylib", "PokopiaLauncher.AppImage", "pkp.exe", "pkp", "Recompia.exe", "Recompia.AppImage", "Recompia", "Recompia.exe.old", "pkp_rt.dll.bak", "pkp.log.prev", "pkp_rt.dll.", "save", "other.dll.0.7.6", ""] {
             assert!(!is_old_copy(no), "{}", no);
         }
     }
@@ -548,10 +551,10 @@ mouse = 1
         let (game, cfg) = install();
         let plan = plan(&game, &cfg, &all("")).unwrap();
         let files: Vec<&str> = plan.changes.iter().map(|c| c.file.as_str()).collect();
-        for want in ["pkp.ini", "controls.ini", "launcher.json", "pipeline_cache.bin", "pipeline_keys.bin", "shader_order.txt", "pkp_freeze.txt", "pkp_rt.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6"] {
+        for want in ["pkp.ini", "controls.ini", "launcher.json", "pipeline_cache.bin", "pipeline_keys.bin", "shader_order.txt", "pkp_freeze.txt", "pkp_rt.dll.0.7.6", "pkp_rt201.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6"] {
             assert!(files.contains(&want), "{} missing from {:?}", want, files);
         }
-        assert_eq!(files.len(), 9, "{:?}", files);
+        assert_eq!(files.len(), 10, "{:?}", files);
         for c in &plan.changes {
             assert!(!PROTECTED.contains(&c.file.as_str()), "{}", c.file);
         }
@@ -572,10 +575,10 @@ mouse = 1
             assert_eq!(snapshot(&game.join(d)), snap, "{} changed", d);
         }
         assert_eq!(fs::read(game.join("profiles.json")).unwrap(), profiles);
-        for keep in ["pkp.exe", "pkp", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "PokopiaLauncher.AppImage", "pkp.log.prev", "pkp_rt.dll.bak"] {
+        for keep in ["pkp.exe", "pkp", "pkp_rt.dll", "libpkp_rt.so", "libpkp_rt.dylib", "pkp_rt201.dll", "libpkp_rt201.so", "libpkp_rt201.dylib", "PokopiaLauncher.AppImage", "pkp.log.prev", "pkp_rt.dll.bak"] {
             assert!(game.join(keep).is_file(), "{} must stay", keep);
         }
-        for gone in ["controls.ini", "pipeline_cache.bin", "pkp_rt.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6"] {
+        for gone in ["controls.ini", "pipeline_cache.bin", "pkp_rt.dll.0.7.6", "pkp_rt201.dll.0.7.6", "PokopiaLauncher.AppImage.0.7.6"] {
             assert!(!game.join(gone).exists(), "{} should be gone", gone);
         }
         assert_eq!(fs::read_to_string(game.join("pkp.ini")).unwrap(), reset_ini_text(INI));

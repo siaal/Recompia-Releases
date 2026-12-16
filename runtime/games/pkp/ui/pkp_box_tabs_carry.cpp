@@ -16,18 +16,18 @@ namespace nxrt::games::pkp::box_carry {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kPlayerOf = 0xa6fd58;     // (screen + 0x30) -> player index
-constexpr uint64_t kSnapshot = 0xff359c;     // (screen) -> bit 0: the temp copies taken by the screen's type / id, flag and +0x1a0 bit 5 set
-constexpr uint64_t kWriteBack = 0xff3be8;    // (screen, 1 write back / 0 drop) -> bit 0; clears the flag and +0x1a0 bit 5
-constexpr uint64_t kEndHold = 0xff3708;      // (screen, 0): hides the held item, clears it, writes back (a no-op with no copies), state 1
-constexpr uint64_t kStagedSet = 0xe6df5c;    // (player, item*, kind, slot, type, id): puts the item into a slot of a temp copy
-constexpr uint64_t kStagedTake = 0xe6e828;   // (player, item*, kind, slot, type, id): takes the item's count out of a slot of a temp copy
-constexpr uint64_t kBagCapacity = 0x2e8dc4;  // () -> u8: the bag slots unlocked
+constexpr uint64_t kPlayerOf = M(0xb52398);     // (screen + 0x30) -> player index
+constexpr uint64_t kSnapshot = M(0x110c998);     // (screen) -> bit 0: the temp copies taken by the screen's type / id, flag and +0x1a0 bit 5 set
+constexpr uint64_t kWriteBack = M(0x110cfe4);    // (screen, 1 write back / 0 drop) -> bit 0; clears the flag and +0x1a0 bit 5
+constexpr uint64_t kEndHold = M(0x110cb04);      // (screen, 0): hides the held item, clears it, writes back (a no-op with no copies), state 1
+constexpr uint64_t kStagedSet = M(0xf628fc);    // (player, item*, kind, slot, type, id): puts the item into a slot of a temp copy
+constexpr uint64_t kStagedTake = M(0xf631c8);   // (player, item*, kind, slot, type, id): takes the item's count out of a slot of a temp copy
+constexpr uint64_t kBagCapacity = M(0x317ac8);  // () -> u8: the bag slots unlocked
 constexpr uint64_t kPlayerHelper = 0x30, kType = 0x148, kId = 0x154, kState = 0x160, kFlags = 0x1a0;
 constexpr uint32_t kOwnsCopies = 1u << 5;    // +0x1a0: the screen took the temp copies
 constexpr uint8_t kHolding = 3, kHoldingPart = 4;
 constexpr uint8_t kBagKind = 0;
-constexpr uint32_t kMaxItemId = 0x11f7;
+constexpr uint32_t kMaxItemId = V300(0x176fu, 0x11f7u);
 
 using guest::call;
 using guest::call_n;

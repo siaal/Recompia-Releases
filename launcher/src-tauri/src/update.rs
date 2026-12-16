@@ -196,7 +196,7 @@ pub fn clean_start(root: &Path, old: &[PathBuf]) {
 /// The `.old` files of `launcher`, of both schemes' launcher names beside it (an update across the release rename sets the other
 /// name aside) and of a custom game folder.
 pub fn old_files(launcher: &Path, game_dir: &Path) -> Vec<PathBuf> {
-    let mut old = vec![with_old(launcher), with_old(&crate::host::runtime_lib(game_dir))];
+    let mut old = vec![with_old(launcher), with_old(&crate::host::runtime_lib(game_dir)), with_old(&crate::host::runtime_twin(game_dir))];
     if let Some(root) = launcher.parent() {
         for p in release_names::launcher_files(root, Host::HERE).iter().map(|p| with_old(p)) {
             if !old.contains(&p) {
@@ -266,11 +266,13 @@ pub struct Paths {
     pub game_dir: PathBuf,
 }
 
-/// The game's pkp_rt.dll when the game folder is not the install.
-fn game_dll(p: &Paths) -> Option<PathBuf> {
+/// The game's runtime libraries (pkp_rt.dll and its 2.0.1a twin, whichever the folder has) when the game folder is not the install.
+fn game_dlls(p: &Paths) -> Vec<PathBuf> {
     let canon = |d: &Path| fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
-    let dll = crate::host::runtime_lib(&p.game_dir);
-    (canon(&p.game_dir) != canon(&p.install) && dll.is_file()).then_some(dll)
+    if canon(&p.game_dir) == canon(&p.install) {
+        return Vec::new();
+    }
+    [crate::host::runtime_lib(&p.game_dir), crate::host::runtime_twin(&p.game_dir)].into_iter().filter(|f| f.is_file()).collect()
 }
 
 /// The game code an update brings (release model b; update_game.rs builds it with the game build). Before the swap it is built with
@@ -441,7 +443,7 @@ fn put_in_place(package: &Path, name: &str, to: &Path, p: &Paths, st: &UpdateSta
     // the last moment to turn back: the game may run (it stayed playable), and Steam can start it without the launcher
     wait_idle(st, steps.busy, tell)?;
     (steps.ready)()?;
-    let job = Job { root: &p.install, package, work, launcher_name: name, launcher: &p.launcher, launcher_to: to, game_dll: game_dll(p) };
+    let job = Job { root: &p.install, package, work, launcher_name: name, launcher: &p.launcher, launcher_to: to, game_dlls: game_dlls(p) };
     let applied = apply(&job, &mut |phase, done, total| tell(Progress::of(phase, "", done, total)))?;
     let undone = |e: String, applied: Applied| {
         let failed = applied.undo();
@@ -486,13 +488,16 @@ fn wait_idle(st: &UpdateState, busy: &dyn Fn() -> Option<String>, tell: &mut dyn
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // type-checked on every host
 fn sync_runtime_lib(root: &Path) -> Result<(), String> {
     let Some(parent) = root.parent() else { return Ok(()) };
-    let src = root.join("tools").join("build").join("sdk").join("libpkp_rt.dylib");
-    if !src.is_file() {
-        return Ok(());
-    }
-    for dst in [root.join("libpkp_rt.dylib"), parent.join("Frameworks").join("libpkp_rt.dylib")] {
-        if dst.is_file() {
-            fs::copy(&src, &dst).map_err(|e| format!("Could not update the runtime library in {} ({e}).", dst.display()))?;
+    // the 2.0.1a twin travels the same way; a package without it has nothing to copy
+    for name in [crate::host::runtime_lib_name(), crate::host::runtime_twin_name()] {
+        let src = root.join("tools").join("build").join("sdk").join(name);
+        if !src.is_file() {
+            continue;
+        }
+        for dst in [root.join(name), parent.join("Frameworks").join(name)] {
+            if dst.is_file() {
+                fs::copy(&src, &dst).map_err(|e| format!("Could not update the runtime library in {} ({e}).", dst.display()))?;
+            }
         }
     }
     Ok(())
@@ -538,14 +543,18 @@ mod tests {
         let frameworks = tmp.join("Frameworks");
         fs::create_dir_all(root.join("tools").join("build").join("sdk")).unwrap();
         fs::create_dir_all(&frameworks).unwrap();
-        let (new, beside, in_frameworks) =
-            (root.join("tools/build/sdk/libpkp_rt.dylib"), root.join("libpkp_rt.dylib"), frameworks.join("libpkp_rt.dylib"));
-        fs::write(&new, b"new").unwrap();
-        fs::write(&beside, b"old").unwrap();
-        fs::write(&in_frameworks, b"old").unwrap();
+        // the host's names (dylib on macOS, where this runs for real), the 2.0.1a twin included
+        for name in [crate::host::runtime_lib_name(), crate::host::runtime_twin_name()] {
+            let (new, beside, in_frameworks) = (root.join("tools/build/sdk").join(name), root.join(name), frameworks.join(name));
+            fs::write(&new, b"new").unwrap();
+            fs::write(&beside, b"old").unwrap();
+            fs::write(&in_frameworks, b"old").unwrap();
+        }
         assert!(sync_runtime_lib(&root).is_ok());
-        assert_eq!(fs::read(&beside).unwrap(), b"new", "the copy beside the launcher is the updated one");
-        assert_eq!(fs::read(&in_frameworks).unwrap(), b"new", "and so is an older bundle install's copy");
+        for name in [crate::host::runtime_lib_name(), crate::host::runtime_twin_name()] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"new", "the copy beside the launcher is the updated one: {name}");
+            assert_eq!(fs::read(frameworks.join(name)).unwrap(), b"new", "and so is an older bundle install's copy: {name}");
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 

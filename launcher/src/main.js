@@ -5,7 +5,7 @@ import './components.css';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api } from './api.js';
 import { brandImg, setBrandGame } from './branding.js';
-import { GAMES, PRODUCTS, gameForPage, gameOf, gamesOf, hasPage, productOf, setsUp, stepGame, themed } from './games.js';
+import { GAMES, PRODUCTS, applyCoopShown, gameForPage, gameOf, gamesOf, hasPage, productOf, setsUp, stepGame, themed } from './games.js';
 import { t } from './i18n.js';
 import { errText, esc, icon } from './ui.js';
 import { store } from './store.js';
@@ -15,9 +15,9 @@ import { padGlyph, startGamepadNav } from './gamepad-nav.js';
 import { zonithBadge } from './zonith-model.js';
 import { channelOf } from './version-model.js';
 import { applyTheme, cycleTheme, setGameLook, syncThemes } from './themes.js';
-import * as coop from './pages/coop.js';
 import * as home from './pages/home.js';
 import * as linkplay from './pages/linkplay.js';
+import * as worldserver from './pages/worldserver.js';
 import * as achievements from './pages/achievements.js';
 import * as mods from './pages/mods.js';
 import * as news from './pages/news.js';
@@ -36,7 +36,7 @@ import { crestBadge, crestTask } from './crest-model.js';
 // nav: shown as a tab in the top bar. art: 'sharp' shows the game's picture, otherwise the blurred copy. Which game offers a page is games.js.
 const PAGES = {
   home: { mod: home, nav: t('Home'), art: 'sharp' },
-  coop: { mod: coop, nav: t('Home'), art: 'sharp' },   // Recompia: Co-op's Home opens on its own hero
+  coop: { mod: worldserver, nav: t('Home'), art: 'sharp' },   // Recompia: Co-op's Home is World Server (Co-op v3)
   zonith: { mod: zonith, nav: t('Home'), art: 'sharp' },
   crest: { mod: crest, nav: t('Home'), art: 'sharp' },
   linkplay: { mod: linkplay, nav: t('Link Play') },
@@ -377,7 +377,9 @@ async function start() {
     // Start presses the shown Home's main button only when it plays (data-hero-play="play"): never a download, a setup or a folder pick
     play: () => document.querySelector('#view [data-hero-play="play"]:not(:disabled)')?.click(),
   });
-  shown = gameOf(await api.getConfig().then((c) => c?.game, () => ''));
+  const startConfig = await api.getConfig().catch(() => null);
+  applyCoopShown(!!startConfig?.show_coop);   // a stable release hides co-op unless launcher.json shows it (games.js)
+  shown = gameOf(startConfig?.game ?? '');
   // what the launcher does by itself at start for the product it sets up (its questions, its mod notes, finishing its update: store.js)
   // waits while another product's game is shown, until one of its games is
   if (!setsUp(shown)) store.holdQuestions(new Promise((r) => { releaseQuestions = r; }));

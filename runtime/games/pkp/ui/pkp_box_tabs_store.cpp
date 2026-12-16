@@ -4,6 +4,7 @@
 // is left over, 0x1b (matching only) no item matched; into the bag with the handy bag unlocked 0x09 / 0x0b / 0x1a for the last three.
 // The game shows the message for the status it finds after the call.
 #include "ui/pkp_box_tabs_store.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <algorithm>
@@ -14,8 +15,8 @@ namespace nxrt::games::pkp::box_store {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kTransfer = 0xff6f80;   // (screen, from kind, to kind, matching only) -> bit 0: something moved; status at +0x170
-constexpr uint64_t kRefresh = 0xff12e8;    // (screen): paints the grids and the detail
+constexpr uint64_t kTransfer = M(0x1110380);   // (screen, from kind, to kind, matching only) -> bit 0: something moved; status at +0x170
+constexpr uint64_t kRefresh = M(0x110a668);    // (screen): paints the grids and the detail
 constexpr uint64_t kId = 0x154, kPanelId = 0xd4, kStatus = 0x170;
 constexpr uint32_t kMoved = 1, kNothing = 7, kFull = 0x0a, kPartly = 0x0c, kNoneMatch = 0x1b;
 constexpr uint8_t kBoxPanel = 1;

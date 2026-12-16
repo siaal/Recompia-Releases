@@ -133,6 +133,9 @@ bool load() {
     // S38 GPU paths: the file's choice becomes [nvn] pool_mirror / pass_barriers unless the game's ini or the environment set them. The replay
     // reads both once, at its first pool and its first submission, after this.
     if (!config_has("nvn", "pool_mirror")) config_set("nvn", "pool_mirror", st.settings.display.fast_gpu_memory ? "on" : "off");
+    // An explicit zero disables the renderer cache, so leave the key unset for Auto.
+    if (st.settings.display.gpu_cache_mb > 0 && !config_has("nvn", "pool_mirror_mb"))
+        config_set("nvn", "pool_mirror_mb", std::to_string(st.settings.display.gpu_cache_mb).c_str());
     if (!config_has("nvn", "pass_barriers")) config_set("nvn", "pass_barriers", st.settings.display.fewer_gpu_waits ? "tracked" : "full");
     // Uniform snapshots: the file's choice becomes [nvn] uniform_snapshot unless the ini or the environment set it (read once, at the first uniform bind).
     if (!config_has("nvn", "uniform_snapshot")) config_set("nvn", "uniform_snapshot", st.settings.display.uniform_snapshot.c_str());

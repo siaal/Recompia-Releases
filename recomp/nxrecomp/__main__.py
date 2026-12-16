@@ -22,12 +22,13 @@ def spec_from(a):
             'spin_yield': getattr(a, 'spin_yield', False) or None, 'locals': getattr(a, 'locals', None)}
 
 
-def build_info(game, arch=''):
-    """The module table of the game config and the compile flags (compile_flags.py) for the target architecture, as one JSON-ready dict."""
+def build_info(game, arch='', build_id=None):
+    """The module table of the game config and the compile flags (compile_flags.py) for the target architecture, as one JSON-ready dict.
+    build_id (hex, the main NSO's header; None: the config's default build) picks the build's values (GameConfig.for_build)."""
     from . import compile_flags as cf
     from .config import load_game
     mods = [{'name': m.name, 'file': m.source or m.name, 'base': '0x%x' % m.base, 'index': i, 'shards': m.shards,
-             'sites': m.sites or ''} for i, m in enumerate(load_game(game).modules)]
+             'sites': m.sites or ''} for i, m in enumerate(load_game(game).for_build(build_id or None).modules)]
     return {'modules': mods, 'clang_cl_opt': cf.CLANG_CL_OPT,
             'clang_cl': cf.for_arch(arch, 'clang_cl'), 'clang': cf.for_arch(arch, 'clang')}
 
@@ -45,6 +46,7 @@ def main(argv=None):
     p = sub.add_parser('build-info')
     p.add_argument('--game', default='generic')
     p.add_argument('--arch', default='', help='target processor (CMAKE_SYSTEM_PROCESSOR): -mcx16 is added for x86-64 only')
+    p.add_argument('--build-id', default='', help='main build id (hex) of the dump: the game config\'s values for that build')
     p = sub.add_parser('module-header')
     p.add_argument('--game', required=True)
     p.add_argument('--out', required=True)
@@ -71,7 +73,7 @@ def main(argv=None):
                             '(the launcher\'s bar; pkp_build.py reads it)')
     a = ap.parse_args(argv)
     if a.cmd == 'build-info':
-        print(json.dumps(build_info(a.game, a.arch)))
+        print(json.dumps(build_info(a.game, a.arch, a.build_id)))
         return 0
     if a.cmd == 'module-header':
         from . import modheader

@@ -36,6 +36,7 @@
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
+#include "lazy_commit.h"
 
 namespace nxrt::mem::ww {
 
@@ -50,6 +51,8 @@ struct Region {
     int slot = -1;
     SRWLOCK lock = SRWLOCK_INIT;
     std::unique_ptr<std::atomic<uint16_t>[]> releasing;   // per page: releasers that saw it armed and have not finished its VirtualProtect (release_page)
+    std::atomic<WriteFaultHandler> fault_fn{nullptr};
+    std::atomic<void*> fault_ctx{nullptr};
 };
 
 struct SharedLock {
@@ -338,19 +341,41 @@ LONG CALLBACK on_fault(EXCEPTION_POINTERS* ep) {
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    uint64_t host_rip = 0;
+    if (ep->ContextRecord) {
+#if defined(_WIN32)
+#if defined(_M_X64) || defined(__x86_64__)
+        host_rip = static_cast<uint64_t>(ep->ContextRecord->Rip);
+#elif defined(_M_ARM64) || defined(__aarch64__)
+        host_rip = static_cast<uint64_t>(ep->ContextRecord->Pc);
+#endif
+#elif defined(__aarch64__)
+        host_rip = static_cast<uint64_t>(ep->ContextRecord->pc);
+#endif
+    }
     bool ours = false;
+    bool abort = false;
     g_busy.fetch_add(1, std::memory_order_seq_cst);
     const int hi = g_hi.load(std::memory_order_seq_cst);
     for (int i = 0; i < hi; ++i) {
         Region* r = g_slots[i].load(std::memory_order_seq_cst);
         if (!r || addr < r->base || addr >= r->base + r->npages * kPage) continue;
         SharedLock lk(r);
-        const bool mine = release_page(r, (addr - r->base) / kPage);
+        const uint64_t page = (addr - r->base) / kPage;
+        if (WriteFaultHandler fn = r->fault_fn.load(std::memory_order_acquire)) {
+            if (test(r->prot.get(), page)) {
+                if (fn(addr, host_rip, r->fault_ctx.load(std::memory_order_acquire)) == FaultAction::Abort) {
+                    abort = true;
+                    continue;
+                }
+            }
+        }
+        const bool mine = release_page(r, page);
         if (mine) fault_stat(r, addr);
         ours |= mine;
     }
     g_busy.fetch_sub(1, std::memory_order_seq_cst);
-    if (!ours) return EXCEPTION_CONTINUE_SEARCH;
+    if (abort || !ours) return EXCEPTION_CONTINUE_SEARCH;
     g_faults.fetch_add(1, std::memory_order_relaxed);
     return EXCEPTION_CONTINUE_EXECUTION;
 }
@@ -489,6 +514,7 @@ bool arm(Region* r, uint64_t first, uint64_t count) {
     // A file read (or a mapping change in memory.cpp) into these pages is in progress: leave them alone. Its scope is published before it
     // releases pages under the shared lock, so either this sees it, or its release waits for this arm and undoes it.
     if (os_write_overlaps(a, a + n)) return false;
+    lazy::materialize(reinterpret_cast<const void*>(a), n);   // a lazy page has no host page to protect ([memory] lazy_commit)
     // every page committed read-write (the guest may have changed a protection; a page it made read-only is not ours to take)
     for (uint64_t cur = a; cur < a + n;) {
         MEMORY_BASIC_INFORMATION mbi{};
@@ -685,6 +711,7 @@ OsReadScope::~OsReadScope() { os_slot_release(slot_); }
 void before_os_read(const void* p, uint64_t n) {
     // guarded pages only: their owner makes them current and they become read-only (armed) again, which the OS can read. Armed pages
     // stay armed: a read does not change them.
+    lazy::materialize(p, n);   // a page the heap has not charged yet fails the OS call (lazy_commit.h)
     if (!n || g_live.load(std::memory_order_acquire) == 0) return;
     const uint64_t lo = reinterpret_cast<uint64_t>(p) & ~(kPage - 1), hi = reinterpret_cast<uint64_t>(p) + n;
     for (uint64_t a = lo; a < hi; a += kPage)
@@ -695,6 +722,7 @@ void before_os_read(const void* p, uint64_t n) {
 }
 
 void before_os_write(const void* p, uint64_t n) {
+    lazy::materialize(p, n);   // a page the heap has not charged yet fails the OS call (lazy_commit.h)
     // guarded pages first: their owner makes them current (the write may cover only part of a page), outside the region locks
     if (n && g_live.load(std::memory_order_acquire) != 0) {
         const uint64_t lo = reinterpret_cast<uint64_t>(p) & ~(kPage - 1), hi = reinterpret_cast<uint64_t>(p) + n;
@@ -729,6 +757,12 @@ void forget(uint64_t addr, uint64_t size, bool ban) {
 }
 
 void ban_section(uint64_t offset, uint64_t size) { forget(kHeapBase + offset, size, true); }
+
+void set_write_fault_handler(Region* r, WriteFaultHandler fn, void* ctx) {
+    if (!r) return;
+    r->fault_ctx.store(ctx, std::memory_order_release);
+    r->fault_fn.store(fn, std::memory_order_release);
+}
 
 uint64_t faults() { return g_faults.load(std::memory_order_relaxed); }
 

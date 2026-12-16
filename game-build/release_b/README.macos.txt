@@ -1,7 +1,7 @@
 Recompia @VERSION@ for Apple Silicon Macs
 
 1. You need an M1 or newer Mac (arm64, macOS 13 or newer). Nothing else: the game, the runtime and the shader translator are Mac programs, and Vulkan comes from MoltenVK, which this release carries.
-2. Open Recompia and pick your dump folder (base/ and updates/<version>/, each with exefs/ and romfs/) or a .nup or .nx package. Version 2.0.1a is required.
+2. Open Recompia and pick your dump folder (base/ and updates/<version>/, each with exefs/ and romfs/) or a .nup or .nx package. Version 3.0.0 is required (2.0.1a still works for now, with limited support that will end).
 3. Press Set up. The first time it downloads its build tools (Python, about 25 MB), then compiles the game and translates its shaders on this Mac. You can pause and continue later.
 4. Press Play. The game runs natively: no Proton, no Wine, and no Vulkan driver to install.
 

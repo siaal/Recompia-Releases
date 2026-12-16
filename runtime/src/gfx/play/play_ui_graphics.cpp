@@ -277,7 +277,23 @@ void gpu_group(Page& p) {
         "re-encodes each texture slowly into the texture cache, so later runs are sharper (more disk space, no frame cost). Uncompressed: RGBA8, sharpest, 4 times the video memory "
         "of BC7. [gfx] astc_quality in the ini wins over this.");
     if (ImGui::Checkbox("Faster GPU memory (uses more video memory)", &d.fast_gpu_memory)) mark(p);
-    tip("Keeps device-local copies of the memory the draws read: faster, costs up to 2 GiB of video memory. [nvn] pool_mirror in the ini wins over this.");
+    tip("Keeps frequently used graphics data in video memory. The cache size below limits how much it can use.");
+    restart_badge();
+    ImGui::BeginDisabled(!d.fast_gpu_memory);
+    const int cache = gpu_cache_index(d.gpu_cache_mb);
+    if (ImGui::BeginCombo("GPU cache size", kGpuCacheNames[cache])) {
+        for (int i = 0; i < kGpuCacheCount; ++i) {
+            if (ImGui::Selectable(kGpuCacheNames[i], i == cache) && i != cache) {
+                d.gpu_cache_mb = kGpuCacheMiB[i];
+                mark(p);
+            }
+            if (i == cache) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    tip("Maximum video memory for Faster GPU Memory. Auto chooses a limit based on your GPU. "
+        "The cache grows as needed. Leave room for textures and other graphics settings. Applies after restarting the game.");
     restart_badge();
     {
         static const char* const kSnapValues[] = {"auto", "on", "off"};

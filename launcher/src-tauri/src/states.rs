@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use tauri::{App, AppHandle, Builder, Manager, Runtime, State, Window};
 
-use crate::{achievements, dlss, mods_catalog, mods_update, play, ratings, relay_cmds, releases, setup_job, storage, update};
+use crate::{achievements, dlss, mods_catalog, mods_update, play, ratings, relay_cmds, releases, setup_job, storage, update, world_server};
 
 pub type PlayHandle = play::PlayState;
 pub type SetupHandle = Arc<setup_job::SetupState>;
@@ -20,6 +20,7 @@ pub type ModsUpdateHandle = mods_update::Session;
 pub type RatingsHandle = ratings::RatingsStore;
 pub type AchievementsHandle = achievements::StatsStore;
 pub type DlssHandle = Arc<dlss::DlssState>;
+pub type WorldServerHandle = Arc<world_server::WorldServerState>;
 
 /// Command parameter types: `play: PlayArg`, `setup: SetupArg<'_>` in an async command.
 pub type PlayArg<'a> = State<'a, PlayHandle>;
@@ -27,6 +28,7 @@ pub type SetupArg<'a> = State<'a, SetupHandle>;
 pub type StorageArg<'a> = State<'a, StorageHandle>;
 pub type RelayArg<'a> = State<'a, RelayHandle>;
 pub type UpdateArg<'a> = State<'a, UpdateHandle>;
+pub type WorldServerArg<'a> = State<'a, WorldServerHandle>;
 
 /// Puts every managed state into the app.
 pub fn install<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -42,6 +44,7 @@ pub fn install<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .manage(RatingsHandle::default())
         .manage(AchievementsHandle::default())
         .manage(DlssHandle::default())
+        .manage(WorldServerHandle::default())
 }
 
 /// `app.play()`, `app.setup()` ... on an `AppHandle` or a window.
@@ -57,6 +60,7 @@ pub trait States {
     fn ratings(&self) -> State<'_, RatingsHandle>;
     fn achievement_stats(&self) -> State<'_, AchievementsHandle>;
     fn dlss(&self) -> State<'_, DlssHandle>;
+    fn world_server(&self) -> WorldServerArg<'_>;
 }
 
 macro_rules! states_of {
@@ -94,6 +98,9 @@ macro_rules! states_of {
             }
             fn dlss(&self) -> State<'_, DlssHandle> {
                 self.state::<DlssHandle>()
+            }
+            fn world_server(&self) -> WorldServerArg<'_> {
+                self.state::<WorldServerHandle>()
             }
         }
     };

@@ -3,6 +3,7 @@
 // treats specially. Needs the runtime library, not the graphics one.
 #include "core/pkp_game.h"
 
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 #include "nxrt/abi.h"
 #include "nxrt/game.h"
@@ -44,9 +45,9 @@ void title_defaults(services::TitleProfile& p) {
 // while what it waits for is not ready (it runs again on the next step), 11 times on that boot. The BCAT polls (500 ms) never run offline
 // but are the same kind of loop. All of them only check more often with 1 ms.
 constexpr game::PollSleep kPollSleeps[] = {
-    {0x5aae44, 1000000}, {0x5abc00, 1000000}, {0x5ac350, 1000000}, {0x5ac9fc, 1000000}, {0x5aca6c, 1000000}, {0x5ad21c, 1000000},
-    {0x231580, 1000000},
-    {0x545328, 1000000}, {0x545408, 1000000}, {0x583384, 1000000},
+    {M(0x613464), 1000000}, {M(0x61437c), 1000000}, {M(0x614b50), 1000000}, {M(0x6151fc), 1000000}, {M(0x61526c), 1000000}, {M(0x615b48), 1000000},
+    {M(0x24c6c0), 1000000},
+    {M(0x5a9ba8), 1000000}, {M(0x5a9c88), 1000000}, {M(0x5ea524), 1000000},
 };
 
 // Polling sleeps of the frame's hand-overs (2.0.1; [kernel] poll_wait, nxrt/game.h PollWait): the loop sleeps until a value another
@@ -59,15 +60,15 @@ constexpr game::PollSleep kPollSleeps[] = {
 // without a frame up to 33, then runs the between-frames calls a finished frame also runs (0x7100883224: the resource pump
 // 0x7101ff1d60, the driver's deferred calls) and starts again: a sleep that ends because the pointer is there is followed by the round
 // that takes the frame, which resets the counter as before, so no extra round is counted.
-constexpr uint64_t kAppLoopSleepRet = 0x8832b0;
+constexpr uint64_t kAppLoopSleepRet = M(0x93db30);
 constexpr uint64_t kAppPendingFrame = 0x130;   // application: the finished frame the main thread has not taken yet (0: none)
 //
 // The command queue's fence wait (0x71017c1220, and the same wait in the queue's flush 0x71017c0f80): the main thread puts a fence
 // command (0x7d, then the word 0xaaaaaaaa) at the end of what it hands to the command thread and sleeps 100 us at a time until the
 // word has changed (0x71017c2b7c); the command thread's handler of that command (0x71017c59a8) stores 0xbbbbbbbb in it. A fence is
 // (queue generation << 60) | index of the word; the fence view (x20) holds the queue (+0: its words at +0x18) and the generation (+8).
-constexpr uint64_t kFenceWaitSleepRet = 0x17c12b8;    // x20 = fence view, x19 = fence
-constexpr uint64_t kFenceFlushSleepRet = 0x17c11ac;   // x20 = fence view, x21 = fence
+constexpr uint64_t kFenceWaitSleepRet = M(0x1907558);    // x20 = fence view, x19 = fence
+constexpr uint64_t kFenceFlushSleepRet = M(0x190744c);   // x20 = fence view, x21 = fence
 constexpr uint64_t kFenceGeneration = 8, kFenceQueue = 0, kQueueWords = 0x18;
 constexpr uint32_t kFencePending = 0xaaaaaaaa;
 constexpr uint64_t kGuestLow = 0x1000000000ull;       // guest pointers are above the low 64 GiB (guest::ok)

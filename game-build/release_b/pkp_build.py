@@ -124,7 +124,8 @@ else:
 sys.path.insert(0, RECOMP)
 from nxrecomp import compile_flags, modheader, modplan   # noqa: E402
 from nxrecomp.config import load_game, reg_locals_mode   # noqa: E402
-GAME = load_game('pkp')
+GAME_BASE = load_game('pkp')
+GAME = GAME_BASE
 # A kit whose runtime is built for another guest base than the canonical one has sdk/guest_base.txt (written by the runtime build,
 # runtime/cmake/guest_layout.cmake): the module table and the site lists are then moved there (guest_layout.py, next to this script).
 # Without the file nothing here changes: guest_layout.py is not even loaded.
@@ -135,11 +136,31 @@ if os.path.isfile(os.path.join(SDK, 'guest_base.txt')):
     guest_layout = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(guest_layout)
     GUEST_SLIDE = guest_layout.slide(GAME, guest_layout.read_base(os.path.join(SDK, 'guest_base.txt')))
-    GAME = guest_layout.placed(GAME, GUEST_SLIDE)
-# name, NSO file, guest base, NxModule.index, translation units
-MODULES = [(m.name, m.source, m.base, i, m.shards) for i, m in enumerate(GAME.modules)]
-# site lists per module, as paths under RECOMP (main's main.sites)
-SITES = {m.name: 'games/pkp/' + m.sites for m in GAME.modules if m.sites}
+
+
+def use_game_build(main_build_id):
+    """The module table and site lists of the build of main the dump is (config.py for_build: 3.0.0's main.sites, 2.0.1a's
+    main201.sites), placed at the kit's guest base. Called at load for the main build and again by verify() for the dump's."""
+    global GAME, MODULES, SITES, RUNTIME_SUFFIX, GAME_BUILD_ID
+    GAME_BUILD_ID = main_build_id
+    GAME = GAME_BASE.for_build(main_build_id)
+    # the runtime is built per game build (game-build/CMakeLists.txt PKP_RT_NAME): pkp_rt for 3.0.0, pkp_rt201 for 2.0.1a
+    RUNTIME_SUFFIX = '201' if GAME.version == '2.0.1' else ''
+    if GUEST_SLIDE:
+        GAME = guest_layout.placed(GAME, GUEST_SLIDE)
+    # name, NSO file, guest base, NxModule.index, translation units
+    MODULES = [(m.name, m.source, m.base, i, m.shards) for i, m in enumerate(GAME.modules)]
+    # site lists per module, as paths under RECOMP (main's main.sites)
+    SITES = {m.name: 'games/pkp/' + m.sites for m in GAME.modules if m.sites}
+
+
+def runtime_lib():
+    """The runtime library (in SDK) the exe of this dump links against: RUNTIME_LIB for 3.0.0, its 2.0.1a twin (pkp_rt201.lib,
+    libpkp_rt201.so, libpkp_rt201.dylib) for a 2.0.1a dump."""
+    return RUNTIME_LIB.replace('pkp_rt', 'pkp_rt' + RUNTIME_SUFFIX, 1)
+
+
+use_game_build(None)
 if DARWIN:
     # macOS: Apple clang from the Command Line Tools (the package needs them, and the launcher says so when they are missing),
     # and the runtime as a dylib. The exe is Mach-O, so the guest segment is injected after the link.
@@ -543,6 +564,41 @@ class Layout:
         return os.path.join(self.work, *parts)
 
 
+ASKED_EXEFS = None   # --exefs of this run (main()): the dump Set up or prepare builds from, before verify() has read it
+
+
+def main_build_of(exefs):
+    """The main build ID in exefs/main's NSO header (as verify() reads it), or None when it cannot be read."""
+    try:
+        with open(os.path.join(exefs, 'main'), 'rb') as f:
+            head = f.read(0x60)
+    except OSError:
+        return None
+    return head[0x40:0x54].hex() if head[:4] == b'NSO0' else None
+
+
+def played_main_build(game):
+    """The main build ID of the dump that is played: this run's --exefs, else [fs] exefs of the game folder's pkp.ini (relative
+    to the game folder or absolute; --check and --adopt get no dump). None when neither can be read."""
+    if ASKED_EXEFS:
+        return main_build_of(ASKED_EXEFS)
+    exefs = None
+    try:
+        with open(os.path.join(game, 'pkp.ini'), encoding='utf-8-sig', errors='replace') as f:
+            section = ''
+            for line in f:
+                line = line.strip()
+                if line.startswith('[') and line.endswith(']'):
+                    section = line[1:-1].strip().lower()
+                elif section == 'fs' and '=' in line:
+                    k, v = line.split('=', 1)
+                    if k.strip().lower() == 'exefs' and v.strip():
+                        exefs = v.strip()
+    except OSError:
+        return None
+    return main_build_of(os.path.join(game, exefs)) if exefs else None
+
+
 def check(out, asked=None):
     """Whether the executable and done.json of the build `out` (a Layout) were made with this package's tools:
     (current, reason, relink). relink: not current, but its kept libraries match this package (the dump done.json names,
@@ -556,6 +612,13 @@ def check(out, asked=None):
         return False, '%s has no finished build record' % EXE, False
     if done.get('format') != FORMAT or not isinstance(done.get('tools'), dict):
         return False, '%s was built by an older release' % EXE, False
+    # the build must be of the game files that are played: the dump verify() selected (Set up, prepare), else the one pkp.ini
+    # names (--check, --adopt read no dump). 0.25.1: a 2.0.1a build read as current after the player switched to 3.0.0 files,
+    # so Set up skipped the build and the game stopped at start (pkp_main.cpp main build guard).
+    played = GAME_BUILD_ID or played_main_build(out.game)
+    built_for = done.get('main_build_id') or ''
+    if played and built_for and played[:40].lower() != built_for[:40].lower():
+        return False, 'the game files are another game update than %s was built for' % EXE, False
     made = done['tools'].get('options') or {}
     if asked is not None and asked != {k: bool(made.get(k)) for k in asked}:
         return False, 'the build options changed', False
@@ -566,12 +629,22 @@ def check(out, asked=None):
         pgo = load_pgo()
         if made.get('optimize') and not out.prepared and pgo.mismatched(out.at('done.json'), pgo.Store(out.game), pgo.key(done)):
             return False, 'the game code changed: the optimized build makes a new profile', False
-    want = tool_stamp()
-    changed = [k for k in want if done['tools'].get(k) != want[k]]
-    plan_hash = modplan.read_hash(os.path.join(out.game, MOD_PLAN))
+    # the stamp of the game build this build was made for (done.json main_build_id: 2.0.1a's main201.sites, its module table), not
+    # the one selected now: --check and --adopt read no dump and start on 3.0.0, so a 2.0.1a build read as "this release changes
+    # sites" (0.25.0: every update of a 2.0.1a install stopped at adopt). The selection is restored for the caller.
+    selected = GAME_BUILD_ID
+    use_game_build(done.get('main_build_id') or selected)
+    try:
+        want = tool_stamp()
+        changed = [k for k in want if done['tools'].get(k) != want[k]]
+        plan_hash = modplan.read_hash(os.path.join(out.game, MOD_PLAN))
+        relink = False
+        if changed:
+            # the kept libraries were archived with a plan's hash: only the current plan's make this a relink
+            relink = libs_current(out.at('lib'), lib_stamp(done, want, compiler_id(), plan_hash))
+    finally:
+        use_game_build(selected)
     if changed:
-        # the kept libraries were archived with a plan's hash: only the current plan's make this a relink
-        relink = libs_current(out.at('lib'), lib_stamp(done, want, compiler_id(), plan_hash))
         return False, 'this release changes ' + ', '.join(changed), relink
     if done.get('mod_hooks', '') != plan_hash:
         return False, "the mods' hook points changed", False
@@ -661,8 +734,11 @@ OLDER_MAIN_BUILD = '816c5358e8178d802fcec4a7ce5a741a'
 
 
 def verify(exefs):
-    want = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))
-    missing = [n for n in want['sha256'] if not os.path.isfile(os.path.join(exefs, n))]
+    """Checks the exefs against the supported builds of dump_hashes.json ("builds", the main one first) and returns the entry of
+    the build it is, plus 'game_build' (its id: '300' = 3.0.0, '201' = 2.0.1a), so later steps can pick per-build files."""
+    builds = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['builds']
+    main_version = builds[0]['version']
+    missing = [n for n in builds[0]['sha256'] if not os.path.isfile(os.path.join(exefs, n))]
     if missing:
         raise Fail('The game files folder %s is missing %s. Pick the exefs of a complete dump.' % (exefs, ', '.join(missing)))
     with open(os.path.join(exefs, 'main'), 'rb') as f:
@@ -670,11 +746,14 @@ def verify(exefs):
     if head[:4] != b'NSO0':
         raise Fail('exefs/main is not a decrypted NSO. Extract the game files with your own keys first (decrypted exefs and romfs).')
     bid = head[0x40:0x54].hex()
-    if bid != want['main_build_id'] and bid.startswith(OLDER_MAIN_BUILD):
-        raise Fail('These game files are from an older version. Update the game on your Switch 2 to %s, then dump again.' % want['version'].split()[0])
-    if bid != want['main_build_id']:
-        raise Fail('This is a different version of the game (main build ID %s). This release supports %s (build ID %s).'
-                   % (bid, want['version'], want['main_build_id']))
+    found = [b for b in builds if b['main_build_id'] == bid]
+    if not found and bid.startswith(OLDER_MAIN_BUILD):
+        raise Fail('These game files are from an older version. Update the game on your Switch 2 to %s, then dump again.' % main_version.split()[0])
+    if not found:
+        raise Fail('This is a different version of the game (main build ID %s). This release supports %s. Dump version %s.'
+                   % (bid, ' and '.join(b['version'] for b in builds), main_version.split()[0]))
+    want = dict(found[0], game_build=found[0]['id'])
+    use_game_build(want['main_build_id'])
     names = list(want['sha256'])
     for n in names:
         short = nso_short(os.path.join(exefs, n))
@@ -1252,7 +1331,7 @@ def link(runner, lib, out, env):
         # and libc do not define fails here, not at dlopen on the phone.
         stubs = [os.path.join(SDK, f) for f in SDK_FILES if f.endswith('.cpp')]
         cmd = list(COMPILER) + CXXFLAGS + ['-Dmain=pkp_stub_main', '-I', SDK, '-I', os.path.join(lib, 'gen')] + stubs + libs + [
-            os.path.join(SDK, RUNTIME_LIB), '-shared', '-o', tmp, '-Wl,-soname,' + exe,
+            os.path.join(SDK, runtime_lib()), '-shared', '-o', tmp, '-Wl,-soname,' + exe,
             '-Wl,--version-script,' + os.path.join(SDK, 'pkpgame_android.ver'), '-Wl,-z,max-page-size=16384', '-Wl,--no-undefined',
             '-Wl,--strip-debug', '-Wl,--build-id=sha1', '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now'] + LINK_EXTRA
         rc, tail = runner.run(cmd, env=env, cwd=SDK)
@@ -1262,7 +1341,7 @@ def link(runner, lib, out, env):
         # Apple clang, the runtime dylib next to the exe (@rpath), and the guest segment in the Mach-O header afterwards.
         # __info_plist is the executable's own identity (write_identity): Metal's shader cache is keyed on it.
         cmd = list(CLANGXX) + CXXFLAGS + ['-I', SDK, '-I', os.path.join(lib, 'gen'), os.path.join(SDK, 'pkp_stub.cpp')] + libs + [
-            os.path.join(SDK, RUNTIME_LIB), '-o', tmp, '-Wl,-stack_size,0x8000000', '-Wl,-rpath,@executable_path',
+            os.path.join(SDK, runtime_lib()), '-o', tmp, '-Wl,-stack_size,0x8000000', '-Wl,-rpath,@executable_path',
             '-Wl,-sectcreate,__TEXT,__info_plist,' + write_identity(lib, out.game),
             # guest_segment.py adds a load command for __GUEST after the link, which needs room in the header.
             '-Wl,-headerpad,0x4000']
@@ -1280,13 +1359,13 @@ def link(runner, lib, out, env):
         # --strip-debug: Zig's Linux output carries full DWARF (1.4 GB against 278 MB stripped); the symbol table stays, so the
         # crash reporter's host frames still resolve.
         cmd = list(COMPILER) + CXXFLAGS + ['-I', SDK, '-I', os.path.join(lib, 'gen'), os.path.join(SDK, 'pkp_stub.cpp')] + libs + [
-            os.path.join(SDK, RUNTIME_LIB), '-o', tmp, '-Wl,-rpath,$ORIGIN', '-Wl,-z,stack-size=134217728', '-Wl,--strip-debug'] + LINK_EXTRA
+            os.path.join(SDK, runtime_lib()), '-o', tmp, '-Wl,-rpath,$ORIGIN', '-Wl,-z,stack-size=134217728', '-Wl,--strip-debug'] + LINK_EXTRA
         rc, tail = runner.run(cmd, env=env, cwd=SDK)
         if rc != 0:
             raise Fail('Linking %s failed (exit %d):\n%s' % (exe, rc, tail))
     else:
         cmd = [ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64+cx16', '-O1', '-fno-exceptions', '-fno-rtti', '-I', SDK, '-I', os.path.join(lib, 'gen'),
-               os.path.join(SDK, 'pkp_stub.cpp'), os.path.join(SDK, 'pkp.rc')] + libs + [os.path.join(SDK, 'pkp_rt.lib'),
+               os.path.join(SDK, 'pkp_stub.cpp'), os.path.join(SDK, 'pkp.rc')] + libs + [os.path.join(SDK, runtime_lib()),
                '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'] + LINK_EXTRA
         rc, tail = runner.run(cmd, env=env, cwd=SDK)
         if rc != 0:
@@ -1302,7 +1381,7 @@ def link(runner, lib, out, env):
         written.append(rel)
     if (DARWIN or LINUX) and not TARGET:      # Android: the runtime and the assets are in the APK and the data folder
         # The exe loads the runtime from its own folder (-rpath @executable_path / $ORIGIN), as pkp.exe finds pkp_rt.dll beside it.
-        beside(os.path.join(SDK, RUNTIME_LIB), RUNTIME_LIB)
+        beside(os.path.join(SDK, runtime_lib()), runtime_lib())
         if DARWIN:
             # volk dlopen()s libvulkan.1.dylib from the same place: the package ships MoltenVK under that name. Linux uses the
             # system Vulkan loader and its ICDs, so there is nothing to copy.
@@ -1514,17 +1593,19 @@ def build(a, out, cancel_file, count=None, cache=True):
     mismatched = 0
     times = {}
     # The link needs the runtime library from the package's sdk folder. A payload staged without it fails at the link,
-    # after the lift and the compile: say so now instead.
-    runtime_lib = os.path.join(SDK, RUNTIME_LIB)
-    if not os.path.isfile(runtime_lib):
-        raise Fail('The package is missing %s, which the link needs: extract the release zip again, or copy the runtime '
-                   'library into %s.' % (RUNTIME_LIB, os.path.dirname(runtime_lib)))
+    # after the lift and the compile: say so now instead. Which one (3.0.0's or 2.0.1a's) is known once verify() has read the dump.
     if DARWIN:
         if subprocess.run(['xcrun', '--find', 'clang++'], capture_output=True).returncode != 0:
             raise Fail('Apple clang was not found: run "xcode-select --install" and press Set up again.')
     elif not os.path.isfile(COMPILER[0]):
         raise Fail('The bundled compiler is missing (%s). Extract the release zip again.' % COMPILER[0])
     want = verify(a.exefs)
+    rt_path = os.path.join(SDK, runtime_lib())
+    if not os.path.isfile(rt_path):
+        if RUNTIME_SUFFIX and TARGET:
+            raise Fail('This app supports the game\'s update 3.0.0 only: dump update 3.0.0 and choose it, then set up again.')
+        raise Fail('The package is missing %s, which the link needs: extract the release zip again, or copy the runtime '
+                   'library into %s.' % (runtime_lib(), os.path.dirname(rt_path)))
     tools = tool_stamp()
     plan = modplan.read_plan(os.path.join(out.game, MOD_PLAN))
     mod_hooks = plan.hash if plan else ''
@@ -1769,6 +1850,8 @@ def main():
     if not a.game:
         ap.error('--game is required')
     game = os.path.abspath(a.game)
+    global ASKED_EXEFS
+    ASKED_EXEFS = a.exefs or None
     if a.check:
         try:
             current, reason, relink = check(Layout(game, prepared=a.next), asked_options(a))

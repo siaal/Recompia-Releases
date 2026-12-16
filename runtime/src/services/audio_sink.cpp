@@ -91,6 +91,8 @@ std::shared_ptr<AudioSink> sink() {
         const std::string platform = platform_sink_name();
         if (want == "paced") {
             chosen = make_paced_sink(config_get_double("audio", "paced_ppm", 0.0));
+        } else if (want == "auto" && config_get_str("boot", "gfx", "") == "null") {
+            NXLOG_I("audio", "[boot] gfx = null (nothing is shown, so nobody listens): the null sink, no output device opened");
         } else if (want == "auto" || (!platform.empty() && want == platform)) {
 #if defined(_WIN32)
             chosen = make_xaudio2_sink();

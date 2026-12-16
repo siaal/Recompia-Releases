@@ -2,7 +2,101 @@
 
 ## Unreleased
 
-**Update:** press **Update** in the launcher, then **Set up again** once. Saves and shaders are kept; no shader is rebuilt.
+### Added (World Server)
+- **Clean-room server-authoritative world client (`recompia-world`)**: rebuilt the world client from the ground up so the server owns all world, inventory, economy, and progression state while the client acts as a pure renderer and input sender.
+- **Native in-game UI across all menus**:
+  - **Talk & Choices**: server-driven dialogue and choice windows now render using the game's native message and choice UI, shown exclusively to the speaking player (no longer broadcast to other players' screens).
+  - **Bag (`X`)**: opens the game's native Bag screen with live grid refresh when the server updates your inventory, and routes item drops (with slot and stack count) authoritatively through the server.
+  - **Main Menu (`+`)**: opens the game's native Main Menu once unlocked in the world save.
+  - **PC, Shop, Challenges, Requests, Chests, Workbench Crafting, and Stamp Rally**: open and navigate using the game's native screens, with final state-changing commits (Shop Buy, Challenge Claim, Container Transfer, Craft Execute, and Stamp Rally Exchange) intercepted and executed authoritatively on the server.
+- **Server-driven targeting & ability HUD**: look-ray block outlines and ability cycling (`D-Pad Left` / `D-Pad Right`) are resolved by the server and synced to the client's native outline and ability display.
+- **Persistent client identity & seamless reconnect**: fresh clients generate a persistent UUID, seat cleanly in the server's player registry, skip redundant title/name-entry prompts on join and reconnect, and hold the loading fade until the stage is ready (preventing white-void flashes).
+- **Hard write-wall & logic-wall (dev/QA)**: client save memory is write-protected outside authorized server delta applies, and client-side gameplay mutators are cut with violation counters (`[world] wall = hard | detect | census`, defaulting to `hard` in dev builds and `detect` in release builds).
+- **Developer & testing tooling**:
+  - **Loopback JSON-RPC dev bridge (`NXRT_TEST_BRIDGE_PORT`, `NXRT_TESTTOOLS=1`)**: shared across solo `pkp`, `recompia-world`, and `recompia-server` for state inspection (`status`, `pos`, `bag`, `ui.screen`, `talk.text`, `npcs`, `target`, `ability`, `r_digest`, `wall.violations`), screenshots (`shot`), virtual gamepad input (`pad.*`), camera positioning (`camera.set`), and server/solo-only world controls (`tp`, `time.freeze`, `weather`, `npc.hold`, `bag.give`).
+  - **1-to-1 differential & reconnect test harness (`tools/world-diff/run_diff.py`)**: compares solo play against server + world client across 10 core gameplay scenarios (break, pickup, place, bag, drop, pickup drop, walk & NPC replication, talk, quest/main menu, PC center) plus 3x cold-reconnect persistence, with HTML reports and save-domain parity checks.
+
+### Changed (World Server)
+- **Co-op launcher section**: World Server (Co-op v3) now replaces Co-op v2 under the **Co-op** (`Recompia: Co-op`) section on the launcher rail, removing the separate **Servers** tab and legacy Co-op v2 UI.
+- **Protocol v26**: bumped the world-server protocol version after removing legacy client-side screen, craft replay, digest repair, and outcome message types; server and client must be on the same build.
+- **Authoritative break, pickup, and place**: world edits and ground-item drops/pickups run directly in the server's acting scope from raw client input + camera ray, syncing back via cell deltas, ground-item spawns/despawns, and bag records.
+- **Pure puppet rendering**: remote players and NPCs run as pure server-driven puppets with replicated animations, lighting, and weather visuals, without running local AI or simulation on the client.
+
+### Removed (World Server)
+- Removed all legacy ImGui gameplay screen overlays (`pkp_terminal_ui`, `pkp_world_screens`) and their `Screen*` protocol messages in favor of the game's native UI.
+- Removed legacy client-side repair and replay systems: digest/resync repair (`pkp_world_digest`), craft world-state replay (`pkp_world_craft`), `IntentType::Outcome`, and `PresentType::Ui` / `AnswerType::UiDone`.
+
+## 0.25.5 (build C: Caladrius Hotfix a5)
+
+**Update:** press **Update** in the launcher. On game 2.0.1a, also press **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt).
+
+### Fixed (Launcher)
+- **Before** The Copycat Challenge timed-event toggle used April 2, 2026, the event's end date, so the challenge did not start.
+- **Now** The toggle uses April 1, 2026, the event's first day, and its label shows that date in every language.
+- **Still not** The other timed-event toggles are unchanged. Update only: no Set up again, shaders are unchanged.
+
+### High refresh rates and graphics settings
+- **Before** Short frames near 120 FPS could repeat the player position on 2.0.1a. Closing the camera controls could also lower the frame limit in free play.
+- **Now** On 2.0.1a, movement uses elapsed time every frame above 60 FPS and two worker fixes cover object updates and loading messages. Both builds keep normal frame pacing outside scripted events. Desktop players can enter a frame limit and select a graphics cache budget. Compatible Windows systems can use 2x or 3x DLSS Frame Generation with the required Streamline components.
+- **Still not** The movement and worker hooks have no verified 3.0.0 sites. The 2.0.1a hooks require Set up again. Shaders are unchanged.
+
+### Fixed (Save Editor)
+- **Before:** 3.0.0 saves had missing secondary-bar items and reaction icons, and the inventory and villager views were harder to use; editor controls were untranslated.
+- **Now:** 3.0.0 save data is supported, inventory slots use the right icons and clearer counts, both bars appear together, villagers and Pokédex entries use scrollable portrait grids with their details inspector, the Map tab is removed, and the editor UI is translated into all nine supported languages. Texture browsing is available from the packaged PokoHex tools.
+- **Still not:** catalog names from game data are not translated by these UI strings; they continue to use the existing game-data localization path.
+
+## 0.25.4 (build C: Cyclops Hotfix a4)
+
+**Update:** press **Update** in the launcher, then **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt).
+
+### Fixed
+- Mods on game 3.0.0: before, the launcher planned every Modtopia mod's hook points for game 2.0.1, so on 3.0.0 Set up refused them all (setup.log) and a mod made for 3.0.0 started without its hooks, and Browse on the Mods page listed 2.0.1 mods as fitting; now both follow the game files you chose (3.0.0, or 2.0.1a). Still not: installs on one PC share that choice, so after picking another install's game files, Set up builds for those
+- Diagnostics: sample pegged guest threads and log room-entry state 4 stalls in `pkp.log` to help diagnose rare freeze/hang reports (#1298)
+
+## 0.25.3 (build C: Cerberus Hotfix a3)
+
+**Update:** press **Update** in the launcher. Saves and shaders are kept; no shader is rebuilt. If Set up stopped at shader translation, press **Set up** once more after updating.
+
+### Fixed
+- Linux and macOS: Set up no longer stops at shader translation ("Failed to create CoreCLR") when the game folder's path has a `:` in it, such as an SD card named `D:`.
+
+## 0.25.2 (build C: Centaur Hotfix a2)
+
+**Update:** press **Update** in the launcher. If the game stops at start with "These game files are a different game update", press **Set up** once: it builds the game again from your game files. Saves and shaders are kept; no shader is rebuilt.
+
+### Fixed
+- After switching to 3.0.0 game files, Set up skipped the game build and the game stopped at start with "These game files are a different game update than the one Recompia was set up for". The game is now built again whenever its game files are another update than it was built for.
+
+## 0.25.1 (build C: Cockatrice Hotfix a1)
+
+**Update:** press **Update** in the launcher. If you installed 0.25.0 by hand, press **Set up** once more. Saves and shaders are kept; no shader is rebuilt.
+
+### Fixed
+- Updating with a 2.0.1a dump stopped with "The prepared game code cannot be put in place (this release changes sites)", and after a manual install the launcher kept asking for Set up. Builds are now checked against the game version they were made for.
+
+## 0.25.0 (build C: Chimera)
+
+**Game version 3.0.0 is now the main version. Support for 2.0.1a is limited and will end.** A 2.0.1a dump still works with this release, but it stays as it is: new features and fixes are made for 3.0.0 only, and a future release will stop supporting 2.0.1a. Dump update 3.0.0 when you can; after the update the launcher asks for your 3.0.0 files.
+
+**Co-op is off in this release.** Co-op on game update 3.0.0 is not good enough yet, so the launcher and the Android app hide co-op and Link Play for now. They come back in a later release. Your singleplayer game and saves are not affected.
+
+**Update:** press **Update** in the launcher, then **Set up** once.
+
+**Shaders:**
+- **Switching to a 3.0.0 dump:** game update 3.0.0 changed about a third of the game's shaders, so Set up translates those again: about 33,000 of 99,000. The other two thirds and your saves are kept, so there is no full rebuild. Expect a few minutes on a fast desktop PC and longer on a handheld. The first runs afterwards may stutter a little while the game prepares the new shaders.
+- **Staying on 2.0.1a:** Set up only relinks the game. No shader is translated again.
+
+### Added
+- Game update 3.0.0 is supported and is now the main version; 2.0.1a dumps keep working.
+- The launcher offers to switch to a 3.0.0 dump when the saved one is 2.0.1a.
+- Modtopia mappings for 3.0.0.
+
+### Changed
+- Releases ship a second runtime (`pkp_rt201`) that Set up uses for 2.0.1a dumps.
+- The game stops at start with a message when its files are another update than the one Set up built for.
+
+### Removed
+- Removed **More creatures in town** and **Creatures in town**: game update 3.0.0 raises the town limit itself. Old settings files keep loading.
 
 ### Fixed
 - Mouse: hovering over mapped menu entries now selects and highlights them immediately, including distant inventory slots and move/emote wheel slots; clicking activates entries and on-screen prompts, confirms wheel slots, and selects mapped menu tabs without hiding the cursor

@@ -19,10 +19,10 @@ namespace nxrt::games::pkp::journal::services {
 
 namespace {
 
-constexpr uint64_t kPurchaseOwn = 0x6ae708, kPurchaseCloud = 0xf9357c, kPurchaseSize = 8;   // save root +
+constexpr uint64_t kPurchaseOwn = V300(0x6c3918ull, 0x6ae708ull), kPurchaseCloud = V300(0xfbe9ccull, 0xf9357cull), kPurchaseSize = 8;   // save root +
 constexpr uint64_t kBought = 1, kStock = 2;                                                 // purchase record: u8 flags (bit 1 bought), u8 stock
 constexpr uint64_t kMirror = 0x548e, kMirrorSize = 0x20;                                    // M +: u16 per entry
-constexpr uint64_t kOwnerIndex = 0xb3380, kSelfIndex = 0xb3381;                             // **(main + kOwnMemberIndexRef) +: u8 the island owner's member index / this process's
+constexpr uint64_t kOwnerIndex = V300(0xb6638ull, 0xb3380ull), kSelfIndex = V300(0xb6639ull, 0xb3381ull);                            // **(main + kOwnMemberIndexRef) +: u8 the island owner's member index / this process's
 constexpr uint32_t kEntryMax = 0x7ff;
 constexpr double kFlushEvery = 30.0;
 

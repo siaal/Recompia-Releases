@@ -32,11 +32,11 @@ constexpr uint64_t kRecord = layout::kStageRecord;
 constexpr size_t kRecordBytes = 0x16;
 constexpr uint32_t kIdle = 0xffffffffu;
 constexpr uint32_t kRecordReady = layout::kStageRecordReady;               // a filer files only from phase 5 up (below it the filers refuse silently)
-constexpr uint64_t kFrameState = 0x84828;          // GM: u32, the game frame's state: 1..0x10 boot steps, 0x11 the simulation (P0-RE 889)
+constexpr uint64_t kFrameState = V300(0x84870ull, 0x84828ull);         // GM: u32, the game frame's state: 1..0x10 boot steps, 0x11 the simulation (P0-RE 889)
 constexpr uint64_t kSessionBackup = 0x10;          // GM: u8 low byte of the u16 the stage entry sets (0xbe5f0 tests & 0x81)
 constexpr uint64_t kTripRequest = 0x48;            // GM: the trip request 0xbcde0 fills and 0x113b460 submits (0x48 bytes up to GM+0x90)
 constexpr size_t kTripRequestBytes = 0x48;
-constexpr uint64_t kTravelObject = 0x3565120;      // *(main+..): the map's travel object: +0x45 target stage, +0x97 player (TRAVEL-RE 2)
+constexpr uint64_t kTravelObject = M(0x36e8020);      // *(main+..): the map's travel object: +0x45 target stage, +0x97 player (TRAVEL-RE 2)
 constexpr uint8_t kMaxStage = 31;
 
 struct Poll {
@@ -695,7 +695,7 @@ void gate_entry(::Ctx* c) {
 // 0x7b0c50(door), the gate's can-enter test: refuses (2 / 3, scenes 0xa7f / 0xa80) while the story's follower list of this process's
 // player holds one / more creatures. Then 0x7b0690 walks the presser's invited followers, the list 0x28ebb0 returns (x0 at 0x7b09b0):
 // online a town creature (0x286de4) stops the press, offline one that cannot come along (0x4b1558). Both lines name every creature.
-constexpr uint64_t kFollowerData = 0x27d848, kFollowerResident = 0x286de4, kFollowerCanCome = 0x4b1558, kFollowerMost = 64;
+constexpr uint64_t kFollowerData = M(0x2a475c), kFollowerResident = M(0x2ae064), kFollowerCanCome = M(0x50f3b8), kFollowerMost = 64;
 
 // The followers of a party list (+0 the u16 actor ids, +8 their count), with the two tests the gate's walk makes when asked.
 std::string followers(::Ctx* c, uint64_t list, bool tests, uint32_t* count) {
@@ -757,38 +757,38 @@ void gate_follower_walk(::Ctx* c) {   // mid 0x7b09b0: x0 = the presser's invite
 }
 
 constexpr WatchSite kSites[] = {
-    {{0xbd45c, 0xb9400008u, true}, &trip_home, "trip-home filer 0xbd45c"},
-    {{0xbdc68, kPacibsp, true}, &trip_close, "close-connection filer 0xbdc68"},
-    {{0xbdd28, kPacibsp, true}, &trip_gameshare, "gameshare-end filer 0xbdd28"},
-    {{0x5483a0, kPacibsp, true}, &reject_member, "reject-member handler 0x5483a0"},
-    {{0xbe5f0, kPacibsp, true}, &stage_move_receive, "stage-move receiver 0xbe5f0"},
-    {{0xbca8c, kPacibsp, true}, &drop_check, "drop check 0xbca8c"},
-    {{0xb0d74, kPacibsp, true}, &state_reset, "stage-entry initialiser 0xb0d74"},
-    {{0x547278, kPacibsp, true}, &error_3103, "error 3103 0x547278"},
-    {{0xa88214, 0xb00156c8u, true}, &past_title, "past title 0xa88214"},
-    {{0xbda20, kPacibsp, true}, &trip_by_index, "area-move filer by index 0xbda20"},
-    {{0xbd5a0, 0x51008028u, true}, &trip_by_stage, "area-move filer by stage 0xbd5a0"},
-    {{0xbd84c, kPacibsp, true}, &stage_move_send, "stage-move sender 0xbd84c"},
-    {{0xbcde0, kPacibsp, true}, &trip_act, "trip act step 0xbcde0"},
-    {{0x113b460, kPacibsp, true}, &submit_a, "sequence submit 0x113b460"},
-    {{0x113b490, kPacibsp, true}, &submit_b, "sequence submit 0x113b490"},
-    {{0x241968, kPacibsp, true}, &stage_loader, "stage loader entry 0x241968"},
-    {{0x5373b8, kPacibsp, true}, &self_disconnect, "self-disconnect funnel 0x5373b8"},
-    {{0x241324, kPacibsp, true}, &save_request, "save request 0x241324"},
-    {{0x245200, kPacibsp, true}, &save_system, "system save 0x245200"},
-    {{0x5a8a34, kPacibsp, true}, &save_job, "save job 0x5a8a34"},
-    {{0xa9fcc4, 0x12001c08u, true}, &fade_out, "fade out 0xa9fcc4"},
-    {{0xa9fa34, 0x12001c08u, true}, &fade_in, "fade in 0xa9fa34"},
-    {{0x4b1b34, kPacibsp, true}, &map_move, "map move cb 0x7b 0x4b1b34"},
-    {{0x4a3f60, kPacibsp, true}, &post_poll, "map poll result cb 0x7c 0x4a3f60"},
-    {{0x7b0420, kPacibsp, true}, &gate_press, "gate press 0x7b0420"},
-    {{0x7b0f20, kPacibsp, true}, &gate_open_test, "gate open test 0x7b0f20"},
-    {{0x114970, kPacibsp, true}, &gate_rank_test, "gate rank test 0x114970"},
-    {{0x5c059c, kPacibsp, true}, &gate_record, "gate record 0x5c059c"},
-    {{0x463ae0, kPacibsp, true}, &gate_event, "opening event 0x463ae0"},
-    {{0x7b0d80, kPacibsp, true}, &gate_entry, "gate entry 0x7b0d80"},
-    {{0x7b0c50, kPacibsp, true}, &gate_can_enter, "gate can-enter 0x7b0c50"},
-    {{0x7b09b0, 0xf9400408u, false}, &gate_follower_walk, "gate follower walk 0x7b09b0"},   // ldr x8, [x0, #8]
+    {{M(0xc799c), 0xb9400008u, true}, &trip_home, "trip-home filer 0xc799c"},
+    {{M(0xc81cc), kPacibsp, true}, &trip_close, "close-connection filer 0xc81cc"},
+    {{M(0xc8290), kPacibsp, true}, &trip_gameshare, "gameshare-end filer 0xc8290"},
+    {{M(0x5acc40), kPacibsp, true}, &reject_member, "reject-member handler 0x5acc40"},
+    {{M(0xc8b70), kPacibsp, true}, &stage_move_receive, "stage-move receiver 0xc8b70"},
+    {{M(0xc6fd4), kPacibsp, true}, &drop_check, "drop check 0xc6fd4"},
+    {{M(0xba534), kPacibsp, true}, &state_reset, "stage-entry initialiser 0xba534"},
+    {{M(0x5abb18), kPacibsp, true}, &error_3103, "error 3103 0x5abb18"},
+    {{M(0xb6b53c), V300(0x90015bc8u, 0xb00156c8u), true}, &past_title, "past title 0xb6b53c"},
+    {{M(0xc7f80), kPacibsp, true}, &trip_by_index, "area-move filer by index 0xc7f80"},
+    {{M(0xc7ae0), 0x51008028u, true}, &trip_by_stage, "area-move filer by stage 0xc7ae0"},
+    {{M(0xc7dac), kPacibsp, true}, &stage_move_send, "stage-move sender 0xc7dac"},
+    {{M(0xc7320), kPacibsp, true}, &trip_act, "trip act step 0xc7320"},
+    {{M(0x1281800), kPacibsp, true}, &submit_a, "sequence submit 0x1281800"},
+    {{M(0x1281830), kPacibsp, true}, &submit_b, "sequence submit 0x1281830"},
+    {{M(0x25de70), kPacibsp, true}, &stage_loader, "stage loader entry 0x25de70"},
+    {{M(0x59baa8), kPacibsp, true}, &self_disconnect, "self-disconnect funnel 0x59baa8"},
+    {{M(0x25d82c), kPacibsp, true}, &save_request, "save request 0x25d82c"},
+    {{M(0x261710), kPacibsp, true}, &save_system, "system save 0x261710"},
+    {{M(0x611034), kPacibsp, true}, &save_job, "save job 0x611034"},
+    {{M(0xb842c4), 0x12001c08u, true}, &fade_out, "fade out 0xb842c4"},
+    {{M(0xb84034), 0x12001c08u, true}, &fade_in, "fade in 0xb84034"},
+    {{M(0x50fa78), kPacibsp, true}, &map_move, "map move cb 0x7b 0x50fa78"},
+    {{M(0x4f9b20), kPacibsp, true}, &post_poll, "map poll result cb 0x7c 0x4f9b20"},
+    {{M(0x83d900), kPacibsp, true}, &gate_press, "gate press 0x83d900"},
+    {{M(0x83e400), kPacibsp, true}, &gate_open_test, "gate open test 0x83e400"},
+    {{M(0x1237f0), kPacibsp, true}, &gate_rank_test, "gate rank test 0x1237f0"},
+    {{M(0x629e90), kPacibsp, true}, &gate_record, "gate record 0x629e90"},
+    {{M(0x4b2700), kPacibsp, true}, &gate_event, "opening event 0x4b2700"},
+    {{M(0x83e260), kPacibsp, true}, &gate_entry, "gate entry 0x83e260"},
+    {{M(0x83e140), kPacibsp, true}, &gate_can_enter, "gate can-enter 0x83e140"},
+    {{M(0x83de94), 0xf9400408u, false}, &gate_follower_walk, "gate follower walk 0x83de94"},   // ldr x8, [x0, #8]
 };
 
 }  // namespace

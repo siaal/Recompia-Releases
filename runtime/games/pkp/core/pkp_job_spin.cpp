@@ -12,6 +12,7 @@
 // kSleepAfter yields it sleeps kSleepUs per pass until its bits change. A worker that blocked or left the scan starts over after a gap
 // of kGapNs; the governor's own waits are not gaps. Guest state is never written.
 #include "core/pkp_job_spin.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <atomic>
@@ -29,9 +30,9 @@ namespace {
 
 using guest::rd;
 
-constexpr uint64_t kScanHead = 0x1fef914;   // mid: the worker's scan head, x25 = the job system, w27 = the classes it serves
-constexpr uint64_t kClassAgain = 0x1fefa20; // mid: a class's re-check after its queue was found empty (the same registers)
-constexpr uint64_t kBitmapAgain = 0x1fefb4c; // mid: the bitmap class's pass, which loops back here while its bit is set again
+constexpr uint64_t kScanHead = M(0x2135bb4);   // mid: the worker's scan head, x25 = the job system, w27 = the classes it serves
+constexpr uint64_t kClassAgain = M(0x2135cc0); // mid: a class's re-check after its queue was found empty (the same registers)
+constexpr uint64_t kBitmapAgain = M(0x2135dec); // mid: the bitmap class's pass, which loops back here while its bit is set again
 constexpr uint64_t kSignal = 0x2c0;         // the job system's "work signalled" word
 constexpr uint64_t kGapNs = 50000000, kStuckNs = 2000000;   // a pass after a 50 ms gap starts over; 2 ms of the same bits is stuck
 constexpr uint32_t kMinPasses = 64, kSleepAfter = 256;

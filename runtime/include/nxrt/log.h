@@ -32,6 +32,7 @@ void log_init(const LogOptions& opt = {});
 void log_shutdown();                   // flush and close the file
 void log_flush();
 LogLevel log_level();
+void log_set_level(LogLevel l);
 bool log_enabled(LogLevel l);          // l <= current level
 const char* log_path();                // path of the file actually open ("" when none)
 double log_elapsed();                  // seconds since log_init: the first number of a line's prefix

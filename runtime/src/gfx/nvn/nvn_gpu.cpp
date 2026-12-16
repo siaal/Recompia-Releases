@@ -40,6 +40,7 @@
 #include "nvn_impl.h"
 #include "nvn_pipeline.h"
 #include "nvn_present_pass.h"
+#include "nvn_shaders.h"
 #include "nvn_submit_park.h"
 #include "nvn_submit_worker.h"
 #include "nvn_work_log.h"
@@ -1528,7 +1529,18 @@ bool gpu_wait_frames(int frames_back, uint64_t timeout_ns) {
 // presents are still pending on the render thread (the frame limiter and the swapchain's frame slots pace the render thread). 1 keeps the
 // render thread one present behind the game at most (2 let a second finished frame wait in the queue: one more frame between input and screen).
 void present(Window* window, int index) {
-    if (!g || !window || g->dev->device_lost()) return;
+    if (!g) {
+        // null GPU (install_null_backend): no picture, but the frame counts as presented where the render thread's present would
+        // count it: the freeze watchdog and the test runner's frames (diag_frame_tick), the hitch log, and the next frame-boundary
+        // wait (one of the two pace notes counts, per [latency] boundary_count), so the play-mode frame limiter paces the game
+        if (!window) return;
+        nxrt::hitch_note_game_present();
+        extras::pace_note_game_present();
+        extras::pace_note_present();
+        diag_frame_tick();
+        return;
+    }
+    if (!window || g->dev->device_lost()) return;
     NXFT("present.call");
     nxrt::hitch_note_game_present();
     // the frame boundary's limiter wait for the next frame is due from here (lowlat.h); the frame's presentation record starts (present_timing.h)
@@ -1911,8 +1923,19 @@ bool install_backend(const BackendDesc& desc) {
     if (desc.register_entry_points) {
         install();
         register_all_impls();
+        // Open the shader cache now, at backend install: its recorded-order preload starts reading on background threads before the
+        // game builds its first program.
+        be::shader_cache();
         NXLOG_I("nvn", "NVN back end installed: %zu of %zu entry points implemented", implemented_count(), entry_count());
     }
+    return true;
+}
+
+bool install_null_backend() {
+    if (be::gpu::active()) return false;
+    install();
+    register_all_impls();
+    NXLOG_I("nvn", "NVN null back end installed (no GPU device, no shader cache): %zu of %zu entry points implemented", implemented_count(), entry_count());
     return true;
 }
 

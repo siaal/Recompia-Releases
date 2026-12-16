@@ -12,6 +12,7 @@
 #include <string>
 
 #include "extras/temporal.h"
+#include "extras/dlssg.h"
 #include "nxrt/extras.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
@@ -117,7 +118,8 @@ public:
         if (failed_) return false;
         const sl::ViewportHandle vp(0u);
         sl::FrameToken* frame = nullptr;
-        if (s.token(frame, nullptr) != sl::Result::eOk || !frame) return fail("slGetNewFrameToken");
+        const uint32_t id = dlssg::ready() ? dlssg::render_id() : 0;
+        if (s.token(frame, id ? &id : nullptr) != sl::Result::eOk || !frame) return fail("slGetNewFrameToken");
         // The mode from the size ratio only: eDLAA needs the output at the render size. The DLAA setting renders the scene at 100%, but a
         // window larger than the game's targets still enlarges it (2520x1080 -> 3175x1361); eDLAA there drew a black picture (#929).
         const double r = static_cast<double>(f.out.width) / static_cast<double>(f.render.width);
@@ -169,6 +171,7 @@ public:
         const sl::BaseStructure* inputs[] = {&vp};
         const sl::Result er = s.evaluate(sl::kFeatureDLSS, *frame, inputs, 1, slcb);
         if (er != sl::Result::eOk) return fail("slEvaluateFeature", static_cast<int>(er));
+        if (id) dlssg::scene(id);
         return true;
     }
 
@@ -230,7 +233,8 @@ PFN_vkGetInstanceProcAddr streamline_preinit() {
     static std::wstring plugin_dir;
     plugin_dir = dir;
     paths[0] = plugin_dir.c_str();
-    static const sl::Feature features[] = {sl::kFeatureDLSS};
+    static const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL};
+    const bool generation = settings().upscale.frame_generation && exists(dir + L"sl.dlss_g.dll") && exists(dir + L"nvngx_dlssg.dll") && exists(dir + L"sl.reflex.dll") && exists(dir + L"sl.pcl.dll");
     sl::Preferences pref;
     pref.showConsole = false;
     pref.logLevel = sl::LogLevel::eDefault;
@@ -241,7 +245,7 @@ PFN_vkGetInstanceProcAddr streamline_preinit() {
     // no over-the-air downloads; the host restores no command buffer state (the replay rebinds everything after the evaluation)
     pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
     pref.featuresToLoad = features;
-    pref.numFeaturesToLoad = 1;
+    pref.numFeaturesToLoad = generation ? 4u : 1u;
     pref.engine = sl::EngineType::eCustom;
     pref.engineVersion = "1.0";
     pref.projectId = "5a1f0c2e-8f3b-4e61-9d4c-7b2e6a90c3d5";

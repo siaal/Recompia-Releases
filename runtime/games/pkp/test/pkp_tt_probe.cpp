@@ -35,15 +35,15 @@ using games::pkp::layout::kHeading;
 // the byte at +0x5a39 is 0 (vtable slots 504/512), the position and heading come from the save data instead (+0x7419f0, +0x741a10).
 using games::pkp::layout::kPlayerMode;
 using games::pkp::layout::kPlayerModeByte;
-constexpr uint64_t kSaveAltPos = 0x7419f0;
+constexpr uint64_t kSaveAltPos = games::pkp::V300(0x75fb10ull, 0x7419f0ull);
 using games::pkp::layout::kSaveHeading;
 using games::pkp::layout::kAction;
 using games::pkp::layout::kActionId;
 using games::pkp::layout::kSaveRoot;
-constexpr uint64_t kSaveTimeOfDay = 0x13d373c;
+constexpr uint64_t kSaveTimeOfDay = games::pkp::V300(0x1400c04ull, 0x13d373cull);
 using games::pkp::layout::kSavePlayTime;
 constexpr uint64_t kSaveStageId = 0xc91f20;
-constexpr uint64_t kSaveTutorials = 0x6d7cec;   // m_tutorialHistory, 1024 bytes (serialiser 0x71005ca320); its set bits are `prog`
+constexpr uint64_t kSaveTutorials = games::pkp::V300(0x6f5944ull, 0x6d7cecull);  // m_tutorialHistory, 1024 bytes (serialiser 0x71005ca320); its set bits are `prog`
 
 template <class T>
 bool rd(uint64_t a, T* v) { return read_mem(a, v, sizeof(T)); }

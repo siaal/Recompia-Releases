@@ -63,7 +63,8 @@ pub fn hub_entry<'a>(catalog: &'a Catalog, offline: bool, id: &str) -> Option<&'
     if offline {
         return None;
     }
-    catalog.mods.iter().find(|e| e.id == id && mods_catalog::fits(e) && e.download.is_some())
+    let game = crate::modtopia_ffi::game_version();
+    catalog.mods.iter().find(|e| e.id == id && mods_catalog::fits(e, game) && e.download.is_some())
 }
 
 pub fn install(game_dir: &Path, store: &CatalogStore, cache: &Path, id: &str) -> Result<ModsView, String> {

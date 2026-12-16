@@ -38,22 +38,22 @@ fn locks(app: &AppHandle) -> Locks {
     Locks::of(&load_config(app))
 }
 
-/// The installed mods (writes their hook plan too), as the global defaults, a singleplayer profile (`profile`, or the active one with
-/// `active`) or a co-op group (`coop`) see them (mods_scope.rs).
+/// The installed mods (writes their hook plan too), as the global defaults or a singleplayer profile (`profile`, or the active one with
+/// `active`) see them (mods_scope.rs).
 #[tauri::command]
-pub async fn mods_list(app: AppHandle, profile: Option<String>, coop: Option<String>, active: Option<bool>) -> Result<ModsView, String> {
+pub async fn mods_list(app: AppHandle, profile: Option<String>, active: Option<bool>) -> Result<ModsView, String> {
     let locks = locks(&app);
     off_thread(move || {
         let dir = game_dir(&app);
         let profile = if active.unwrap_or(false) { Some(crate::profiles::load(&dir).active_profile().id.clone()) } else { profile };
-        mods::list_in(&dir, &Scope::of(profile, coop)?).map(|v| locks.mark(v))
+        mods::list_in(&dir, &Scope::of(profile)).map(|v| locks.mark(v))
     }).await
 }
 
 /// A mod's switch. `allow`: the player said yes to running its code (asked when the list says `needs_yes`).
 #[tauri::command]
-pub async fn mods_set_enabled(app: AppHandle, id: String, on: bool, allow: Option<bool>, profile: Option<String>, coop: Option<String>, inherit: Option<bool>) -> Result<ModsView, String> {
-    let scope = Scope::of(profile, coop)?;
+pub async fn mods_set_enabled(app: AppHandle, id: String, on: bool, allow: Option<bool>, profile: Option<String>, inherit: Option<bool>) -> Result<ModsView, String> {
+    let scope = Scope::of(profile);
     let dir = idle_game_dir(&app)?;
     let locks = locks(&app);
     let inherit = inherit.unwrap_or(false);
@@ -71,8 +71,8 @@ pub async fn mods_move(app: AppHandle, id: String, delta: i32) -> Result<ModsVie
 
 /// A mod's setting: `number` for on/off (0/1), numbers and choices (their index), `text` for text and keys.
 #[tauri::command]
-pub async fn mods_set_setting(app: AppHandle, id: String, key: String, number: Option<f64>, text: Option<String>, profile: Option<String>, coop: Option<String>, inherit: Option<bool>) -> Result<ModsView, String> {
-    let scope = Scope::of(profile, coop)?;
+pub async fn mods_set_setting(app: AppHandle, id: String, key: String, number: Option<f64>, text: Option<String>, profile: Option<String>, inherit: Option<bool>) -> Result<ModsView, String> {
+    let scope = Scope::of(profile);
     let dir = idle_game_dir(&app)?;
     let locks = locks(&app);
     let inherit = inherit.unwrap_or(false);

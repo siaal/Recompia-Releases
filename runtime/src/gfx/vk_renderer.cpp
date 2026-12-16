@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "nxrt/config.h"
+#include "extras/dlssg.h"
 #include "nxrt/extras.h"
 #include "nxrt/frame_limiter.h"
 #include "nxrt/ftrace.h"
@@ -549,7 +550,7 @@ struct Renderer::Impl {
         vkGetPhysicalDeviceSurfacePresentModesKHR(pd, surf, &n, nullptr);
         supported_modes.assign(n, VK_PRESENT_MODE_FIFO_KHR);
         vkGetPhysicalDeviceSurfacePresentModesKHR(pd, surf, &n, supported_modes.data());
-        active = resolve(requested);
+        active = resolve(extras::dlssg::ready() ? PresentMode::Immediate : requested);
 
         vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surf, &n, nullptr);
         std::vector<VkSurfaceFormatKHR> fmts(n);
@@ -789,6 +790,7 @@ struct Renderer::Impl {
         }
         slots.clear();
         destroy_targets();
+        if (swapchain && latency) latency->swapchain_destroyed(swapchain);
         if (swapchain) { vkDestroySwapchainKHR(vk(), swapchain, nullptr); vk_gauge_swapchains().sub(1); }
         swapchain = VK_NULL_HANDLE;
     }
@@ -1043,7 +1045,8 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
     // thread after this function has returned (the caller drains the queue before the next begin_frame, so the frame slot, its fence and
     // the swapchain are not touched by both threads at once). A screenshot frame drains the queue at once: its copy is read back below.
     // Off (no queue): the job runs right here, as before.
-    auto job = [&s, cbs = std::move(cbs), si, wait, sigs = std::vector<VkSemaphoreSubmitInfo>(signals, signals + si.signalSemaphoreInfoCount),
+    const uint32_t generation_id = s.latency ? s.latency->present_sim_id() : 0;
+    auto job = [&s, generation_id, cbs = std::move(cbs), si, wait, sigs = std::vector<VkSemaphoreSubmitInfo>(signals, signals + si.signalSemaphoreInfoCount),
                 fence = slot.fence, render_done = t.render_done, swapchain = s.swapchain, image = s.cur_image, present_id, probe_value, split_n, pre_sig,
                 pt_frame, pw_wait, fifo = s.active == PresentMode::Fifo, after = prefix ? prefix->after_submit : std::function<void(bool)>{}, prefix_sync = s.submit_queue ? nullptr : prefix]() mutable {
         VkSubmitInfo2 subs[2] = {};
@@ -1084,7 +1087,9 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
             }
             const uint64_t ft0 = ft::on() ? ft::now_ns() : 0;
             if (pt_frame) q0 = FrameLimiter::now_ns();
+            if (extras::dlssg::ready()) extras::dlssg::before_present(generation_id);
             const VkResult r = vkQueuePresentKHR(s.dev->queue(), &pi);
+            if (extras::dlssg::ready()) extras::dlssg::after_present(generation_id);
             if (pt_frame) q1 = FrameLimiter::now_ns();
             if (ft0) ft::event(z_vpres, ft0, ft::now_ns());
             s.dev->note_result(r, "vkQueuePresentKHR");

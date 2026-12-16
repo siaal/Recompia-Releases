@@ -6,6 +6,7 @@
 //   0x7101e39b64  TemporalAA (v1) slot setup
 //   0x7101e577ac  KTSS slot setup
 #include "test/pkp_taa_probe.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <atomic>
@@ -20,9 +21,9 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-constexpr uint64_t kTaa3Setup = 0x1e53748;    // entry: TemporalAA3 pass slot setup (x0 = pass)
-constexpr uint64_t kTaa1Setup = 0x1e39b64;    // entry: TemporalAA (v1) pass slot setup
-constexpr uint64_t kKtssSetup = 0x1e577ac;    // entry: KTSS pass slot setup
+constexpr uint64_t kTaa3Setup = M(0x1f999e8);    // entry: TemporalAA3 pass slot setup (x0 = pass)
+constexpr uint64_t kTaa1Setup = M(0x1f7fe04);    // entry: TemporalAA (v1) pass slot setup
+constexpr uint64_t kKtssSetup = M(0x1f9da4c);    // entry: KTSS pass slot setup
 constexpr uint64_t kPassSwitch = 0xc, kPassSlots = 79 * 4, kPassSize = 0x168;
 
 struct State {

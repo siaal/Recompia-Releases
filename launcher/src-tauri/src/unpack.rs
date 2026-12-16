@@ -153,8 +153,8 @@ pub fn import_package(game_dir: &Path, src: &Path, progress: &mut dyn FnMut(u64,
 /// current file)` is called per file; `cancel` is polled during the unpack. Returns `out`.
 pub fn extract(path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &str), cancel: &dyn Fn() -> bool) -> Result<PathBuf, String> {
     let mut pkg = open(path)?;
-    let want = crate::dump::supported().map(|(id, _)| id);
-    run(pkg.as_mut(), out, progress, cancel, want.as_deref(), &crate::preflight::free_bytes)
+    let want: Option<Vec<String>> = crate::dump::supported().map(|b| b.into_iter().map(|x| x.main_build_id).collect());
+    run(pkg.as_mut(), out, progress, cancel, want.as_deref(),&crate::preflight::free_bytes)
 }
 
 /// The package behind `path`, by what the file starts with; a file that is neither is answered by the format its name asks for.
@@ -177,7 +177,7 @@ pub(crate) fn run(
     out: &Path,
     progress: &mut dyn FnMut(u64, u64, &str),
     cancel: &dyn Fn() -> bool,
-    want_build: Option<&str>,
+    want_builds: Option<&[String]>,
     free: &dyn Fn(&Path) -> Option<u64>,
 ) -> Result<PathBuf, String> {
     let label = pkg.label();
@@ -222,12 +222,13 @@ pub(crate) fn run(
         let bid = crate::dump::main_build_id(&root.join("exefs").join("main"));
         let name = if p.update { format!("update {}", p.version) } else { "base game".to_string() };
         seen.push(format!("{} (build {})", name, bid.as_deref().unwrap_or("none")));
-        if chosen.is_none() && (want_build.is_none() || bid.as_deref() == want_build) {
+        if chosen.is_none() && want_builds.map_or(true, |w| bid.as_deref().map_or(false, |b| w.iter().any(|x| x == b))) {
             chosen = Some(p);
         }
     }
     let p = chosen.ok_or_else(|| {
-        format!("This {} is not the game version this launcher supports (build {}). It holds: {}.", label, want_build.unwrap_or("?"), seen.join(", "))
+        let wanted = want_builds.map_or("?".to_string(), |w| w.join(" or "));
+        format!("This {} is not the game version this launcher supports (build {}). It holds: {}.", label, wanted, seen.join(", "))
     })?;
 
     let files = run.pkg.romfs(p)?;
@@ -363,6 +364,7 @@ pub(crate) mod tests {
     fn the_wanted_build_is_unpacked_with_its_add_ons() {
         let out = temp("run");
         let want = "02".repeat(20);
+        let want = [want];
         let got = run(&mut game(), &out, &mut |_, _, _| {}, &|| false, Some(&want), &|_| None).unwrap();
         assert_eq!(got, out);
         assert_eq!(fs::read(out.join("updates/7/romfs/a/b.bin")).unwrap(), b"data");
@@ -380,7 +382,7 @@ pub(crate) mod tests {
     #[test]
     fn a_wrong_version_a_full_disk_and_a_foreign_folder_are_refused() {
         let out = temp("refuse");
-        let e = run(&mut game(), &out, &mut |_, _, _| {}, &|| false, Some("ff"), &|_| None).unwrap_err();
+        let e = run(&mut game(), &out, &mut |_, _, _| {}, &|| false, Some(&["ff".to_string()]), &|_| None).unwrap_err();
         assert!(e.starts_with("This .nup is not the game version") && e.contains("update 7 (build 0202"), "{e}");
         let e = run(&mut game(), &out, &mut |_, _, _| {}, &|| false, None, &|_| Some(0)).unwrap_err();
         assert!(e.starts_with("Not enough free disk space"), "{e}");

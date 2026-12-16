@@ -191,16 +191,6 @@ pub fn report() -> LanReport {
     rank(&sys::adapters())
 }
 
-/// `ip` is this PC's: loopback, or an address on one of its adapters that is up (any kind: a relay listens on all of them).
-pub fn owns(adapters: &[Adapter], ip: Ipv4Addr) -> bool {
-    ip.is_loopback() || adapters.iter().any(|a| a.up && a.ip == ip)
-}
-
-/// [`owns`] over this PC's adapters now.
-pub fn on_this_pc(ip: Ipv4Addr) -> bool {
-    owns(&sys::adapters(), ip)
-}
-
 /// Log block for `--host`.
 pub fn log_lines(rep: &LanReport, port: u16) -> Vec<String> {
     let mut v = Vec::new();
@@ -441,16 +431,5 @@ mod tests {
         assert_eq!(labels, ["internet via Radmin VPN", "internet via Hamachi", "internet via Tailscale"]);
         assert_eq!(rep.skipped.len(), 1);
         assert_eq!(rep.skipped[0].reason, "VPN or tunnel adapter");
-    }
-
-    #[test]
-    fn this_pc_owns_its_adapters_and_loopback() {
-        let mut down = adapter("Ethernet", [203, 0, 113, 9]);
-        down.up = false;
-        let list = [adapter("Radmin VPN Ethernet Adapter", [192, 0, 2, 3]), down];
-        assert!(owns(&list, Ipv4Addr::new(192, 0, 2, 3)));
-        assert!(owns(&list, Ipv4Addr::new(127, 0, 0, 1)));
-        assert!(!owns(&list, Ipv4Addr::new(203, 0, 113, 9)), "an adapter that is down");
-        assert!(!owns(&list, Ipv4Addr::new(192, 0, 2, 4)), "another PC on the same network");
     }
 }

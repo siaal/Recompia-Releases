@@ -12,6 +12,7 @@
 // takes the next decoded frame from the player's video output queue the way 0x7101fd7a60 does (GetOutputBuffer into the output's NV12
 // buffer, release) but does not upload or draw it: the game's draw path needs its render context.
 #include "test/pkp_movie_test.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <algorithm>
@@ -35,26 +36,26 @@ namespace {
 
 constexpr const char* kTag = "pkp.movietest";
 // main, the game 2.0.1a (offsets from the main base)
-constexpr uint64_t kPlayerCreate = 0x1fd33ec;    // (renderer, gfx, const Config*, Allocator*) -> Player*
+constexpr uint64_t kPlayerCreate = M(0x211968c);    // (renderer, gfx, const Config*, Allocator*) -> Player*
 // steps of 0x1fd3b98 (start) with no audio track, on Player+104 unless noted
-constexpr uint64_t kStOutputs = 0x1fd4cec;       // makes the audio/video output objects (Player+1176 / +1184) -> result
-constexpr uint64_t kStVideoOut = 0x1fd765c;      // (video out, *(Player+40) allocator, *(Player+48) renderer): 6 MiB + renderer object + nvn sync
-constexpr uint64_t kStVideoOutDec = 0x1fd7878;   // (video out, *(Player+120) decoder, *(Player+2500), *(Player+1268) w, *(Player+1272) h)
-constexpr uint64_t kStReadThread = 0x1fd48bc;    // AudioVideoInputReadThread -> result
-constexpr uint64_t kStWorkThread = 0x1fd49bc;    // AudioVideoWorkerThread -> result
-constexpr uint64_t kStStep4c78 = 0x1fd4c78, kStStep4c80 = 0x1fd4c80;
-constexpr uint64_t kStDecStart = 0x1fd5578;      // the decoders' Start (vtable +40) -> result
-constexpr uint64_t kStCleanup = 0x1fd4e04;       // what start runs when an output step fails
-constexpr uint64_t kCacheOpen = 0x1fd8694;       // (Player+3520, path, File** out) -> bool   (steps of open, 0x1fd3940)
-constexpr uint64_t kCacheUse = 0x1fd8760;        // (Player+3520, File*)
-constexpr uint64_t kOpenExtractor = 0x1fd4e54;   // (Player+104, container, path, reader) -> result
-constexpr uint64_t kOpenDecoders = 0x1fd4f20;    // (Player+104, output mode, video track, audio track, reverse) -> result
-constexpr uint64_t kGlobRenderer = 0x3484108;    // GOT slots of the two globals the movie wrapper passes to create
-constexpr uint64_t kGlobGfx = 0x3484340;
-constexpr uint64_t kDefaultHeapGlobal = 0x36d6f00;   // qword: object whose +16 is the default KTGL allocator (the player's fallback)
-constexpr uint64_t kMovieSysGot = 0x34842f8;         // GOT slot of the global whose object's +1800 is the allocator the game gives movie::
+constexpr uint64_t kStOutputs = M(0x211af8c);       // makes the audio/video output objects (Player+1176 / +1184) -> result
+constexpr uint64_t kStVideoOut = M(0x211d8fc);      // (video out, *(Player+40) allocator, *(Player+48) renderer): 6 MiB + renderer object + nvn sync
+constexpr uint64_t kStVideoOutDec = M(0x211db18);   // (video out, *(Player+120) decoder, *(Player+2500), *(Player+1268) w, *(Player+1272) h)
+constexpr uint64_t kStReadThread = M(0x211ab5c);    // AudioVideoInputReadThread -> result
+constexpr uint64_t kStWorkThread = M(0x211ac5c);    // AudioVideoWorkerThread -> result
+constexpr uint64_t kStStep4c78 = M(0x211af18), kStStep4c80 = M(0x211af20);
+constexpr uint64_t kStDecStart = M(0x211b818);      // the decoders' Start (vtable +40) -> result
+constexpr uint64_t kStCleanup = M(0x211b0a4);       // what start runs when an output step fails
+constexpr uint64_t kCacheOpen = M(0x211e934);       // (Player+3520, path, File** out) -> bool   (steps of open, 0x1fd3940)
+constexpr uint64_t kCacheUse = M(0x211ea00);        // (Player+3520, File*)
+constexpr uint64_t kOpenExtractor = M(0x211b0f4);   // (Player+104, container, path, reader) -> result
+constexpr uint64_t kOpenDecoders = M(0x211b1c0);    // (Player+104, output mode, video track, audio track, reverse) -> result
+constexpr uint64_t kGlobRenderer = M(0x35fab58);    // GOT slots of the two globals the movie wrapper passes to create
+constexpr uint64_t kGlobGfx = M(0x35fad90);
+constexpr uint64_t kDefaultHeapGlobal = M(0x385fc40);   // qword: object whose +16 is the default KTGL allocator (the player's fallback)
+constexpr uint64_t kMovieSysGot = M(0x35fad48);         // GOT slot of the global whose object's +1800 is the allocator the game gives movie::
 constexpr uint64_t kMovieSysHeap = 1800;             //   (sub_71000E0F88 puts it in the config's +32 and sub_7102579240 hands it to SetAllocator)
-constexpr uint64_t kAllocFn = 0x25829b0, kFreeFn = 0x25829f8, kReallocFn = 0x2582a18;   // the game's movie::SetAllocator thunks
+constexpr uint64_t kAllocFn = M(0x26c8b30), kFreeFn = M(0x26c8b78), kReallocFn = M(0x26c8b98);   // the game's movie::SetAllocator thunks
 constexpr uint64_t kPlayerState = 3552, kPlayerVideoOut = 1184;
 // video output (the object 0x7101fd7a60 works on)
 constexpr uint64_t kVoDecoder = 8, kVoMode = 16, kVoCount = 40, kVoQueue = 56, kVoMutex = 72, kVoCap = 104, kVoBuf = 112, kVoW = 120, kVoH = 124;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Low-latency modes (include/nxrt/lowlat.h): NVIDIA Reflex (VK_NV_low_latency2) and AMD Anti-Lag 2 (VK_AMD_anti_lag).
 #include "nxrt/lowlat.h"
+#include "extras/dlssg.h"
 
 #include <algorithm>
 #include <atomic>
@@ -199,7 +200,8 @@ LowLatency::LowLatency(gfx::Device& dev) : impl_(new Impl) {
     s.cap_fps = g_cap_fps.load();
     s.cfg = settings().latency;
     const gfx::DeviceFeatures& f = dev.features();
-    if (s.cfg.mode != LatencyMode::Off) {
+    const bool streamline = dlssg::initialize(dev);
+    if (!streamline && s.cfg.mode != LatencyMode::Off) {
         if (f.low_latency2) { s.reflex = true; backend_ = Backend::Reflex; }
         else if (f.anti_lag) { s.antilag = true; backend_ = Backend::AntiLag; }
         else NXLOG_W(kTag, "low latency requested, but the GPU has neither VK_NV_low_latency2 (with present id) nor VK_AMD_anti_lag: off");
@@ -209,7 +211,7 @@ LowLatency::LowLatency(gfx::Device& dev) : impl_(new Impl) {
     s.paced = s.cfg.mode != LatencyMode::Off || pace_in_main();
     s.ab_period_s = config_get_double("latency", "ab_toggle_s", 0.0);     // test aid, not a user setting
     if (s.ab_period_s > 0) s.ab_next_ns = FrameLimiter::now_ns() + static_cast<uint64_t>(s.ab_period_s * 1e9);
-    s.active = enabled_ || s.paced || s.cfg.log_timings;
+    s.active = streamline || enabled_ || s.paced || s.cfg.log_timings;
     NXLOG_I(kTag, "frame pacing: %s (frames_ahead %d)%s", pace_in_main() ? "limiter at the frame boundary" : "limiter in the present call", s.cfg.frames_ahead,
             !pace_in_main() ? "" : pace_count_game() ? ", one boundary wait per game present ([latency] boundary_count = game)"
                                                      : ", boundary waits counted from the render thread's presents ([latency] boundary_count = render)");
@@ -234,6 +236,7 @@ LowLatency::LowLatency(gfx::Device& dev) : impl_(new Impl) {
 LowLatency::~LowLatency() {
     if (g_instance.load() == this) g_instance.store(nullptr);
     if (impl_) {
+        dlssg::release_images(*impl_->dev);
         if (impl_->sleep_sem) {
             impl_->dev->wait_idle();
             vkDestroySemaphore(impl_->dev->device(), impl_->sleep_sem, nullptr);
@@ -269,6 +272,7 @@ void LowLatency::swapchain_destroyed(VkSwapchainKHR sc) {
     Impl& s = *impl_;
     std::lock_guard<std::mutex> lk(s.mu);
     if (s.swapchain == sc) {
+        dlssg::reset_swapchain();
         s.swapchain = VK_NULL_HANDLE;
         s.mode_set = false;
     }
@@ -324,7 +328,8 @@ void LowLatency::sim_begin() {
         sc = s.swapchain;
         ready = s.mode_set;
     }
-    if (s.reflex && sc && ready && s.live_on) {
+    if (dlssg::ready()) dlssg::simulation(static_cast<uint32_t>(id));
+    else if (s.reflex && sc && ready && s.live_on) {
         VkLatencySleepInfoNV si = {VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV};
         si.signalSemaphore = s.sleep_sem;
         si.value = ++s.sleep_value;
@@ -376,6 +381,7 @@ void LowLatency::input_sample() {
     const uint64_t id = s.sim_id.load();
     s.input_ns_for[id % 64].store(FrameLimiter::now_ns(), std::memory_order_relaxed);
     ft::mark("lat.input", static_cast<uint32_t>(id));
+    if (dlssg::ready()) dlssg::input(static_cast<uint32_t>(id));
     s.marker(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, id);
 }
 
@@ -400,6 +406,7 @@ void LowLatency::submit_begin() {
     {
         std::lock_guard<std::mutex> lk(s.mu);
         id = s.pending.empty() ? s.last_present_id + 1 : s.pending.front();
+        if (dlssg::ready()) dlssg::submit(s.pending.empty() ? 0u : static_cast<uint32_t>(s.pending.front()));
     }
     s.marker(VK_LATENCY_MARKER_SIMULATION_END_NV, id);
     s.marker(VK_LATENCY_MARKER_RENDERSUBMIT_START_NV, id);

@@ -11,9 +11,8 @@
 // fraction in an accumulator per tween (hook_tween_step).
 // Event hold (#297): the game's scripted events were built for a step of exactly 1.0. Above 60 fps DJ Rotom's mood 100 event never got past
 // "YOOOOOO!" and at a 60 fps limit it finishes; the consumer that breaks on fractional steps has not been found among the multiplier's readers.
-// So while the player cannot turn the camera (the follow camera's turn branch, hook_cam_stick, closed for 200 ms: an event, a dialogue, a
-// transition, a menu), and for [pkp] event_hold_ms (default 1500) after, the frame limiter's ceiling
-// holds the game at 60 fps and the multiplier keeps the retail rule. In free play the frame limit and the fractional multiplier apply.
+// Keep retail timing at startup and for scripted scenes, plus [pkp] event_hold_ms after. A locked camera alone also occurs in
+// interiors, menus, travel and ordinary interactions, which can keep the player's frame limit and fractional multiplier.
 // Where the frame cap snaps to the refresh rate (a Steam Deck with vsync) the limiter lowers that 60 to the next divisor of it (45 on a
 // 90 Hz panel: [latency] snap_ceiling); the retail rule covers it, a step above 1.0 being what the console does on a slow frame.
 // The 60 fps cap is the game's own: the main loop's frame step (0x89def8, profiler zone "Sync") waits, sleeping in 200 us task-graph waits,
@@ -26,6 +25,7 @@
 // catch-up step (0x7b6ac in 0x7b190) and dead-zone clamp (0x7bca0) also assume a 60 Hz step (#741, #743); their hooks below keep 1:1 follow
 // and unlerped dead-zone boundaries above 60 fps while leaving 60 fps and below untouched.
 #include "input/pkp_play_internal.h"
+#include "core/pkp_layout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +35,7 @@
 #include "nxrt/extras.h"
 #include "nxrt/frame_limiter.h"
 #include "nxrt/log.h"
+#include "nxrt/motion_trace.h"
 #include "nxrt/lowlat.h"
 #include "nxrt/play.h"
 
@@ -43,13 +44,24 @@ namespace nxrt::games::pkp::play_detail {
 // ---- frame rate ----
 uint64_t mono_ns();
 
-// once per frame: set or clear the 60 fps ceiling of the event hold; true while it holds
-// ponytail: holds menus too (same closed camera branch), an event-only signal needs the script player's state
+// Same two event runners and scene range as pkp_journal_events. A plain interaction has no scene (0x80000000).
+static bool scripted_scene(const State& s) {
+    const uint64_t runners = guest::deref(s.base + layout::kEventRunners);
+    if (!guest::ok(runners, 2 * layout::kRunnerSize)) return false;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        const uint64_t run = runners + slot * layout::kRunnerSize;
+        if (rd<uint32_t>(run + layout::kRunnerNow) >= 9 && rd<uint32_t>(run + layout::kRunnerNext) >= 9) continue;
+        const uint32_t scene = rd<uint32_t>(run + layout::kRunnerScene);
+        if (scene >= 1 && scene <= 0xbb7) return true;
+    }
+    return false;
+}
+
 bool event_hold(State& s) {
     if (!s.hold_on.load(std::memory_order_relaxed)) return false;
     const uint64_t now = mono_ns();
     const uint64_t turn = s.turn_ns.load(std::memory_order_relaxed);
-    if (turn == 0 || now - turn > 200000000ull) s.seq_ns.store(now, std::memory_order_relaxed);
+    if (turn == 0 || scripted_scene(s)) s.seq_ns.store(now, std::memory_order_relaxed);
     const uint64_t last = s.seq_ns.load(std::memory_order_relaxed);
     const bool want = last != 0 && now - last < s.hold_ns;
     if (want != s.holding) {
@@ -73,11 +85,26 @@ bool event_hold(State& s) {
     return want;
 }
 
+// Sample at the frame boundary as well as on movement. Stationary and skipped steps then remain visible.
+static void trace_tick(const State& s, const ::Ctx* c) {
+    if (!motion::active()) return;
+    const uint64_t manager = guest::deref(s.base + layout::kPlayerManager);
+    const uint64_t player = guest::deref(manager + layout::kManagerPlayer);
+    float pos[3];
+    if (guest::read(player + layout::kPosition, pos))
+        motion::record(motion::latest_sim(), "tick ms=%.5f mult=%.6f above60=%d hold=%d pos=%.5f,%.5f,%.5f",
+                       1000.0 * c->v[8].f32[0], c->v[0].f32[0], int(s.above60.load()), s.holding, pos[0], pos[1], pos[2]);
+}
+
 int hook_frame_multiplier(::Ctx* c, uint64_t, void*) {
     State& s = st();   // the registry's game-frame tick ran just before, at the same site (pkp_game.cpp)
-    if (!s.fps_fix.load(std::memory_order_relaxed)) return 0;
+    if (!s.fps_fix.load(std::memory_order_relaxed)) {
+        trace_tick(s, c);
+        return 0;
+    }
     if (event_hold(s)) {   // the retail rule while an event plays
         s.last_mult.store(c->v[0].f32[0], std::memory_order_relaxed);
+        trace_tick(s, c);
         return 0;
     }
     const float dt = c->v[8].f32[0];
@@ -85,11 +112,14 @@ int hook_frame_multiplier(::Ctx* c, uint64_t, void*) {
     // stays on screen a whole refresh or more, and a frame that ran short (the one after a late frame, or one let through early by the
     // present's back pressure) moved the world by less than the time it is shown: walking and camera turns lurched about once a second at
     // a steady 60 fps, and constantly with the limit off and vsync on. The retail rule is right there. Hysteresis: on above 64, off below 62.
-    if (dt > 0.f) s.avg_dt += (std::min(dt, 0.1f) - s.avg_dt) * 0.0625f;   // about 16 frames
+    // A single loading hitch must not switch several fast frames back to whole 60 Hz steps.
+    // Bound only the rate detector. The simulation still sees the measured frame time.
+    if (dt > 0.f) s.avg_dt += (std::min(dt, 1.f / 30.f) - s.avg_dt) * 0.0625f;
     const bool above = s.avg_dt < (s.above60.load(std::memory_order_relaxed) ? 1.f / 62.f : 1.f / 64.f);
     s.above60.store(above, std::memory_order_relaxed);
-    // the game's own rule keeps 1.0 within 1.5 ms of 1/60 s; only shorter frames change
-    if (above && dt > 0.f && dt < (1.f / 60.f - 0.0015152f)) {
+    // Once above 60, keep the step continuous across 66 fps. Snapping a 15.2 ms
+    // frame to 1.0 but a 15.1 ms frame to 0.906 made motion jump as GPU load changed.
+    if (above && dt > 0.f && dt < 1.f / 60.f) {
         const float m = std::max(dt * 60.f, 0.125f);
         c->v[0].f32[0] = m;
         s.last_mult.store(m, std::memory_order_relaxed);
@@ -97,6 +127,18 @@ int hook_frame_multiplier(::Ctx* c, uint64_t, void*) {
     } else {
         s.last_mult.store(c->v[0].f32[0], std::memory_order_relaxed);
     }
+    trace_tick(s, c);
+    return 0;
+}
+
+// On 2.0.1a, 0x249780 accumulates frame time at +0x92d2c. The movement and collision tick (0x249960) consumes the entire sum
+// only when it exceeds 1/120 s. Around 120 fps a slightly early frame repeats the player transform, then the next
+// applies two steps together. Lower only the comparison threshold before fmov s0, w8. The tick still receives
+// the measured interval in s8, clears its own accumulator and skips paused frames (dt == 0).
+int hook_movement_threshold(::Ctx* c, uint64_t, void*) {
+    const State& s = st();
+    if (!s.fps_fix.load(std::memory_order_relaxed) || !s.above60.load(std::memory_order_relaxed) || s.holding) return 0;
+    c->x[8] = 0;
     return 0;
 }
 
@@ -151,7 +193,7 @@ int hook_fixed_step_rate(::Ctx* c, uint64_t, void*) {
     const double freq = c->v[8].f64[0];
     if (now <= prev || freq <= 0) return 0;
     const double rate = freq / static_cast<double>(now - prev);
-    if (rate > 60.0 / (1.0 - 0.0015152 * 60.0)) c->v[0].f32[0] = static_cast<float>(std::min(rate, 480.0));
+    if (rate > 60.0) c->v[0].f32[0] = static_cast<float>(std::min(rate, 480.0));
     return 0;
 }
 
@@ -162,7 +204,7 @@ int hook_fixed_step_rate(::Ctx* c, uint64_t, void*) {
 //    target.y -/+ v_dz on exit, jumping by v_dz * (1/alpha - 1) on one frame while gliding or sinking underwater, and caps slow horizontal
 //    drift (w5 & 1) to 0.2 units per call rather than per 60 Hz frame.
 // 3) 0x7b190's airborne Y catch-up (0x7b608..0x7b6cc) steps by a per-frame fraction s3 with no dt factor ([sp] holds caller 0x78440's d8 = dt).
-constexpr float kShortFrameMax = 1.f / 60.f - 0.0015152f;   // matches the game's 60 Hz tolerance in hook_frame_multiplier
+constexpr float kShortFrameMax = 1.f / 60.f;   // same boundary as hook_frame_multiplier
 
 int hook_cam_follow_rate(::Ctx* c, uint64_t, void*) {
     State& s = st();
@@ -190,6 +232,7 @@ void hook_cam_air_step(::Ctx* c, uint64_t, void*) {
     if (!(dt > 0.f && dt < kShortFrameMax)) return;
     const float r = c->v[3].f32[0];
     if (r > 0.f && r < 1.f) c->v[3].f32[0] = 1.f - std::pow(1.f - r, dt * 60.f);
+    if (motion::active()) motion::record(motion::latest_sim(), "aircam ms=%.5f raw=%.6f adjusted=%.6f", dt * 1000.0, r, c->v[3].f32[0]);
 }
 
 int hook_cam_deadzone(::Ctx* c, uint64_t, void*) {
@@ -237,6 +280,9 @@ int hook_cam_deadzone(::Ctx* c, uint64_t, void*) {
         }
     }
 
+    if (motion::active())
+        motion::record(motion::latest_sim(), "follow prev_y=%.5f target_y=%.5f input_y=%.5f out_y=%.5f zone=%.5f alpha=%.6f",
+                       prev_y, des_y, out_y, res_y, v_dz, alpha);
     wr<float>(out_p + 0, res_x);
     wr<float>(out_p + 4, res_y);
     wr<float>(out_p + 8, res_z);

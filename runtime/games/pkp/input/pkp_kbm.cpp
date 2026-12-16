@@ -68,14 +68,14 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-constexpr uint64_t kTagCall = 0x1f90fec;          // mid: text layout, BLR to the tag handler (w1 type, x2 args, x0 layout)
+constexpr uint64_t kTagCall = M(0x20d728c);          // mid: text layout, BLR to the tag handler (w1 type, x2 args, x0 layout)
 using layout::kInputMgr;
 using layout::kActionButtons;
 using layout::kActionButton;
-constexpr uint64_t kTagIcon = 0xa8332c;           // (type, id, u32* sprite, u16* sheet, u16* extra): the sprite of an icon tag
+constexpr uint64_t kTagIcon = M(0xb662ac);           // (type, id, u32* sprite, u16* sheet, u16* extra): the sprite of an icon tag
 using sprites::kSheet;
 using sprites::kSheetSprite;
-constexpr uint64_t kEmpty = 0x124750;             // a function that only returns
+constexpr uint64_t kEmpty = M(0x13566c);             // a function that only returns
 using layout::kTables;
 using layout::kUiMgr;
 

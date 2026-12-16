@@ -34,7 +34,7 @@ using layout::kUiMgr;                           // [ptr] the UI manager
 //     every instance of that layout, +40 -> ring {placeable** data, u64 size, u64 cap, u64 head, u64 count} = the instances not in use
 //     (0x710087da00 pops one when a screen opens).
 //   pool B entry (0x7100912aa0, 0x71009125e0): +0 placeable*, +8 u32 id, +12 u32 sub. Seen empty at run time (p5c: 0 layouts).
-constexpr uint64_t kPoolA = 0x84808, kPoolB = 0x8c858;
+constexpr uint64_t kPoolA = V300(0x84e08ull, 0x84808ull), kPoolB = V300(0x8ce58ull, 0x8c858ull);
 constexpr uint64_t kPoolEntries = 0x1030;         // {entry** data, u64 count}
 constexpr size_t kEntInstances = 32, kEntFree = 40;
 constexpr uint64_t kMaxPoolEntries = 512, kMaxInstances = 64;

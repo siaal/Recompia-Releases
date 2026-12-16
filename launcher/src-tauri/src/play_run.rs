@@ -3,13 +3,11 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use std::time::{Duration, SystemTime};
 
 use crate::config::Config;
-use crate::coop_launch::{self, Launch, FIRST_LOG};
 use crate::events::ClockOverride;
-use crate::{branding, coop_save, dump, host, mods_lock, profiles, readiness, saveimport, settings, setuplog, shaders};
+use crate::{branding, dump, host, mods_lock, profiles, readiness, settings, setuplog, shaders};
 
 /// Files the launcher may open for the user, by name, inside the game folder.
 pub const REPORT_FILES: [&str; 4] = ["pkp_crash.txt", "pkp_freeze.txt", "pkp_fatal.txt", "pkp.log"];
@@ -61,10 +59,9 @@ pub fn prepare(dir: &Path, cfg: &Config, notice: impl FnOnce(String)) -> Result<
     Ok(())
 }
 
-/// What a singleplayer start needs on top of `prepare`: a co-op save is only played from Recompia: Co-op, never as the
-/// singleplayer save, and the active profile goes into pkp.ini, or the game could start on another player's account and save.
+/// What a singleplayer start needs on top of `prepare`: the active profile goes into pkp.ini, or the game could start on
+/// another player's account and save.
 pub fn prepare_singleplayer(dir: &Path) -> Result<(), String> {
-    coop_save::refuse_as_singleplayer(&saveimport::locate(dir).0)?;
     profiles::apply_active(dir)
 }
 
@@ -118,14 +115,11 @@ impl Run {
         Status { state: GameState::Running, message: message.into(), ..Default::default() }
     }
 
-    /// Runs the game until it exits and returns the end status (Err: it could not start). `first`: the first co-op window's
-    /// environment, None for singleplayer. `report`: status while it runs. `start_windows`: starts co-op's other windows with
-    /// the same command settings, after the first. `on_start`: called once the game runs; the function it returns once it has ended.
+    /// Runs the game until it exits and returns the end status (Err: it could not start). `report`: status while it runs.
+    /// `on_start`: called once the game runs; the function it returns once it has ended.
     pub fn run<Finish: FnOnce()>(
         self,
-        first: Option<&Launch>,
         mut report: impl FnMut(Status),
-        start_windows: impl FnOnce(&dyn Fn(&Launch) -> Command) -> (Vec<Child>, String),
         on_start: impl FnOnce() -> Finish,
     ) -> Result<Status, String> {
         let Self { dir, exe, cfg, without_mods } = self;
@@ -157,16 +151,15 @@ impl Run {
         let clock = crate::events::override_for(&dir)
             .and_then(|clock| sync_game_runtime(&dir).map(|()| clock))
             .map_err(start_error)?;
-        let log = first.map_or(FIRST_LOG, |w| w.log.as_str());
-        let mut cmd = game_command(&exe, &dir, clock, without_mods, first, log);
-        let player_session = match crate::player_session::Session::start(&dir, &mut cmd, first.is_none()) {
+        let mut cmd = game_command(&exe, &dir, clock, without_mods, "pkp.log");
+        let player_session = match crate::player_session::Session::start(&dir, &mut cmd, true) {
             Ok(session) => session,
             Err(e) => {
                 report(Status { state: GameState::Running, message: format!("In-game player selection is unavailable: {e}"), ..Default::default() });
                 None
             }
         };
-        // Keep the Cloud Islands gateway up from before the game starts until all game processes have ended.
+        // Keep the Cloud Islands gateway up from before the game starts until the game process has ended.
         let cloud_account = crate::cloud_account::Watch::start(&dir, cloud_islands, &mut cmd);
         let started = SystemTime::now();
         let mut child = match cmd.spawn() {
@@ -176,29 +169,13 @@ impl Run {
                 return Err(start_error(e.to_string()));
             }
         };
-        let (mut others, window_notes) = start_windows(&|window| {
-            let mut cmd = game_command(&exe, &dir, clock, without_mods, Some(window), &window.log);
-            cmd.env_remove(crate::player_session::ENV);
-            cloud_account.point_also(&dir, cloud_islands, &mut cmd);
-            cmd
-        });
-        let mut message = format!("pkp.exe started (process {})", child.id());
-        if !window_notes.is_empty() {
-            message.push('.');
-            message.push_str(&window_notes);
-        }
+        let message = format!("pkp.exe started (process {})", child.id());
         report(Status { state: GameState::Running, message, ..Default::default() });
         // the player's save backups: a timer while the game runs (when switched on), one more copy once it has ended
         let backups = crate::savebackup::Watch::start(&dir);
         let presence = crate::presence::Watch::start(cfg.discord_presence);
         let finish = on_start();
         let result = wait_with_memory_guard(&mut child);
-        for c in &mut others {
-            let _ = c.kill();
-        }
-        for mut c in others {
-            let _ = c.wait();
-        }
         cloud_account.finish();
         finish();
         presence.finish();
@@ -239,7 +216,7 @@ impl Run {
             }
             _ => String::new(),
         };
-        Ok(Status { state: GameState::Exited, code, crashed, files, message: message + &window_notes + &prep + &shaders + &player_note })
+        Ok(Status { state: GameState::Exited, code, crashed, files, message: message + &prep + &shaders + &player_note })
     }
 }
 
@@ -254,9 +231,8 @@ fn sync_game_runtime(dir: &Path) -> Result<(), String> {
 }
 
 /// How Play starts the game: `pkp` in its folder on macOS and Linux, `pkp.exe` on Windows (host.rs). Every path (exefs, romfs, shader
-/// cache) comes from pkp.ini next to it. `without_mods`: this start runs without mods. `coop`: one window's co-op environment, or
-/// None. `log`: the log file, relative to the folder (pkp.log; split screen's other windows have their own).
-fn game_command(exe: &Path, dir: &Path, clock: Option<ClockOverride>, without_mods: bool, coop: Option<&Launch>, log: &str) -> std::process::Command {
+/// cache) comes from pkp.ini next to it. `without_mods`: this start runs without mods. `log`: the log file, relative to the folder.
+fn game_command(exe: &Path, dir: &Path, clock: Option<ClockOverride>, without_mods: bool, log: &str) -> std::process::Command {
     // host::command: in the AppImage the game must not inherit LD_LIBRARY_PATH into the AppImage, or the system libcurl the
     // runtime loads for mods' HTTPS requests picks up the AppImage's older libnghttp2 and fails to load (#819)
     let mut cmd = crate::host::command(exe);
@@ -284,7 +260,6 @@ fn game_command(exe: &Path, dir: &Path, clock: Option<ClockOverride>, without_mo
             cmd.env(MESA_SHADER_CACHE_VAR, size);
         }
     }
-    coop_launch::apply(&mut cmd, coop);
     if let Some(t) = shader_translator(dir) {
         cmd.env("NXRT_NVN_TRANSLATOR", t);
     }
@@ -314,7 +289,7 @@ fn leave_mods_out(cmd: &mut std::process::Command) {
 /// Mesa keeps compiled shaders in a disk cache of 1 GB unless MESA_SHADER_CACHE_MAX_SIZE says otherwise. The game's ~99,000
 /// translated shaders fill it, and Mesa then evicts and compiles them again (#815). The game gets 4 GB unless the player has
 /// set a size; drivers other than Mesa's ignore the variable.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const MESA_SHADER_CACHE_VAR: &str = "MESA_SHADER_CACHE_MAX_SIZE";
 #[cfg(any(target_os = "linux", test))]
 fn mesa_shader_cache_size(players: Option<&std::ffi::OsStr>) -> Option<&'static str> {

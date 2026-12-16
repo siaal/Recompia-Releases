@@ -78,6 +78,8 @@ pub struct ReadyFacts {
     pub exe_exists: bool,
     /// pkp.exe is there but pkp_rt.dll is neither beside it nor in the launcher's folder to copy from: it would stop at once (exit 53)
     pub runtime_missing: bool,
+    /// the runtime file the exe needs: the 2.0.1a twin when the saved dump is that build (host::runtime_name_for)
+    pub runtime_name: &'static str,
     /// the release builds pkp.exe itself
     pub builds_exe: bool,
     /// Current when the release does not build it
@@ -97,7 +99,7 @@ pub fn readiness_of(f: &ReadyFacts) -> Readiness {
         return Readiness::of("no_exe", format!("{} was not found in {}. Put the launcher next to {}.", crate::host::game_exe_name(), f.game_dir, crate::host::game_exe_name()));
     }
     if f.exe_exists && f.runtime_missing {
-        return Readiness::of("no_runtime", format!("{} was not found next to {} in {} nor next to the launcher. Extract the release again so the launcher's folder has it, or set the game folder in Settings.", crate::host::runtime_lib_name(), crate::host::game_exe_name(), f.game_dir));
+        return Readiness::of("no_runtime", format!("{} was not found next to {} in {} nor next to the launcher. Extract the release again so the launcher's folder has it, or set the game folder in Settings.", f.runtime_name, crate::host::game_exe_name(), f.game_dir));
     }
     let unfinished = || {
         if f.started {
@@ -210,16 +212,17 @@ pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
         return refuse(Readiness::of("no_files", "Choose your game files first."));
     }
     // a .nup package is played as it is: pkp reads exefs and romfs straight from it
-    let (paths, dump) = if picked.ends_with(".nup") && Path::new(picked).is_file() {
+    // `build` is the saved dump's game build ("300", "201"); a .nup is not told apart here and takes the default runtime
+    let (paths, dump, build) = if picked.ends_with(".nup") && Path::new(picked).is_file() {
         let dump = DumpChoice { path: dump::fwd(Path::new(picked)), kind: "nup".into(), version: String::new() };
-        (GamePaths { exefs: picked.to_string(), romfs: picked.to_string(), romfs_base: String::new(), aoc_dir: String::new() }, dump)
+        (GamePaths { exefs: picked.to_string(), romfs: picked.to_string(), romfs_base: String::new(), aoc_dir: String::new() }, dump, String::new())
     } else {
         let report = dump::scan(&cfg.dump_dir);
         let Some(chosen) = report.chosen else {
             return refuse(Readiness::of("bad_files", format!("The game files at {} are not usable: {}", cfg.dump_dir, report.errors.join(" "))));
         };
         let dump = DumpChoice { path: chosen.path, kind: chosen.kind, version: chosen.version };
-        (GamePaths { exefs: chosen.exefs, romfs: chosen.romfs, romfs_base: chosen.romfs_base, aoc_dir: report.aoc_dir }, dump)
+        (GamePaths { exefs: chosen.exefs, romfs: chosen.romfs, romfs_base: chosen.romfs_base, aoc_dir: report.aoc_dir }, dump, report.build)
     };
     let tools_dir = exe_dir().join("tools");
     let builds_exe = gamebuild::is_package_b(&tools_dir);
@@ -237,7 +240,8 @@ pub fn readiness(cfg: &Config, dir: &Path) -> Probe {
     let readiness = readiness_of(&ReadyFacts {
         game_dir: dump::fwd(dir),
         exe_exists: crate::host::game_exe(dir).is_file(),
-        runtime_missing: !crate::host::runtime_lib(dir).is_file() && !crate::host::runtime_lib(&exe_dir()).is_file(),
+        runtime_missing: !crate::host::runtime_lib_for(dir, &build).is_file() && !crate::host::runtime_lib_for(&exe_dir(), &build).is_file(),
+        runtime_name: crate::host::runtime_name_for(&build),
         builds_exe,
         built: if builds_exe { gamebuild::built_state(dir, &tools_dir, cfg.build_options_for(dir)) } else { gamebuild::Built::Current },
         mod_plan_changed: gamebuild::mod_plan_changed(dir),

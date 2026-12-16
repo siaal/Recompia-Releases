@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import org.recompia.pkp.BuildConfig
 import org.recompia.pkp.Paths
 import org.recompia.pkp.R
 import org.recompia.pkp.overlay.OverlayPrefs
@@ -59,7 +60,7 @@ fun SettingsScreen(onBack: () -> Unit, onUpdate: () -> Unit) {
             groups.take(2).forEach { GroupCard(it, values, set) }
             TouchCard()
             CameraCard()
-            LinkPlayCard()
+            if (BuildConfig.SHOW_COOP) LinkPlayCard()
             GpuDriverCard()
             ColoursCard()
             UpdateSettingsCard(onUpdate)

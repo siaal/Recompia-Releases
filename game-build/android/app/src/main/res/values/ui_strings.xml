@@ -32,7 +32,7 @@
     <string name="ui_step_of">Step %1$d of %2$d: %3$s</string>
     <string name="ui_welcome_title">Welcome to Recompia</string>
     <string name="ui_welcome_body">Recompia turns your own copy of the game into a program that runs natively on this phone. The game is built here, on this phone, from your files.</string>
-    <string name="ui_welcome_dump">You need your own dump of the game, version 2.0.1a (update 655360): its exefs and romfs folders.</string>
+    <string name="ui_welcome_dump">You need your own dump of the game, version 3.0.0 (2.0.1a, update 655360, also works): its exefs and romfs folders.</string>
     <string name="ui_welcome_no_download">Recompia never downloads game data and includes no game files. Everything stays on this phone.</string>
     <string name="ui_welcome_time">Building takes a long time on a phone. Keep it plugged in and somewhere cool.</string>
     <string name="ui_perm_title">Storage access</string>
@@ -73,7 +73,7 @@
     <string name="ui_check_older">older version</string>
     <string name="ui_dump_err_none">No folder chosen yet.</string>
     <string name="ui_dump_err_not_found">That folder does not exist or cannot be read.</string>
-    <string name="ui_dump_err_no_layout">This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v2.0.1a).</string>
+    <string name="ui_dump_err_no_layout">This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v3.0.0).</string>
     <string name="ui_dump_err_incomplete">The game data (romfs) in %1$s is incomplete: %2$d of %3$d files, %4$s of %5$s GB. This happens when the update is dumped without the base game’s files under it, or when copying the romfs folder stopped early. Put the base game (base/ with exefs and romfs) next to updates/ and pick the folder that holds both: the missing files are then added from it. Otherwise dump the game again with the update merged into the base game.</string>
     <string name="ui_dump_err_text_mode">Some game files are shorter than they should be: the dump was copied in text mode, which damages them. Copy the exefs and romfs folders again in binary mode.</string>
     <string name="ui_dump_err_nothing">No usable game files found. Each of base/ or an updates/&lt;version&gt;/ folder needs exefs/ (main, sdk, subsdk0, rtld, main.npdm) and romfs/.</string>
@@ -263,11 +263,8 @@
     <string name="ui_mod_craft_search">Search in the crafting screen</string>
     <string name="ui_mod_save_now">Save button in the pause menu</string>
     <string name="ui_mod_item_editor">Item editor (experimental)</string>
-    <string name="ui_mod_pokemon_cap_50">More creatures in town</string>
-    <string name="ui_mod_pokemon_cap_limit">Creatures in town</string>
     <string name="ui_mod_camera_aim_note">Abilities and tools aim where the camera looks instead of where your character faces, and your character turns to the target when the ability starts.</string>
     <string name="ui_mod_item_editor_note">Adds an Items tab to the game’s Settings screen where you change how many of an item in your bag you hold. Off during Link Play. Back up your save first.</string>
-    <string name="ui_mod_pokemon_cap_note">Experimental. Visitors and temporary spawns share the game’s 50 slots with your residents, so a high number leaves them less room.</string>
     <string name="ui_mod_big_box_tabs_note">Each tab has 3 pages (60 slots) and uses one of the island’s 256 big box spots. At 6 tabs (360 slots), about the first 42 big boxes placed get every tab. Later boxes get fewer or none. At 1, only the box itself is enabled. Tabs with items stay available if you lower the limit. Extra tabs are off during Link Play. Items stay saved.</string>
     <string name="ui_step_name_shaders">Shaders</string>
     <string name="ui_do_later">Do this later</string>
@@ -438,7 +435,7 @@
     <string name="ui_build_needs_files">Choose your game files first: the game is built from them.</string>
     <string name="ui_help_title">How to get your game files onto the phone</string>
     <string name="ui_help_detail">Copy your own dump to this phone</string>
-    <string name="ui_help_intro">Recompia needs your own decrypted copy of the game, the same folder the PC launcher takes: version 2.0.1a (update 655360), with its exefs and romfs folders. Nothing is downloaded.</string>
+    <string name="ui_help_intro">Recompia needs your own decrypted copy of the game, the same folder the PC launcher takes: version 3.0.0 (2.0.1a, update 655360, also works), with its exefs and romfs folders. Nothing is downloaded.</string>
     <string name="ui_help_1_title">Have your dump on a PC</string>
     <string name="ui_help_1">A folder with exefs/ and romfs/, or with base/ and updates/655360/ as the PC launcher accepts it. About 7.3 GB.</string>
     <string name="ui_help_2_title">Make room</string>

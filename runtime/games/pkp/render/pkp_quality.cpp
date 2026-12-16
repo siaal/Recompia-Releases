@@ -24,6 +24,7 @@
 // fog, values above 1 raise only the layers whose amount is below 1 (the shader clamps it). No guest hook: the CPU writer of the block was not
 // found (the env parameter table 0x71009d3010 has HeightFogLayer0/1 Start, End and Color at +0x8d8..+0x908, but no 3-layer writer was traced).
 #include "render/pkp_quality.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_settings.h"
 
@@ -50,8 +51,8 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-constexpr uint64_t kCamCommitEnd = 0x22aced8;   // mid: kids camera commit 0x71022a9f60 after the lock release, x19 = the camera (probe)
-constexpr uint64_t kLodJobs[] = {0x2371280, 0x23719ac, 0x2371d80};   // entry: model LOD job builders
+constexpr uint64_t kCamCommitEnd = M(0x23f3058);   // mid: kids camera commit 0x71022a9f60 after the lock release, x19 = the camera (probe)
+constexpr uint64_t kLodJobs[] = {M(0x24b7400), M(0x24b7b2c), M(0x24b7f00)};   // entry: model LOD job builders
 
 // camera fields (property table 0x71009d3010)
 constexpr size_t kNear = 0x10, kFar = 0x14, kFxaaEnable = 0x1ec, kFxaaType = 0x1f0, kFxaaLevel = 0x200, kCascade1 = 0xafc, kCascade2 = 0xb00,
@@ -220,8 +221,12 @@ int hook_parts_lod(::Ctx* c, uint64_t at_fn, void*) {
 //                          SetLodLevel(1) (else 0). s11 * k^2 (the compare is squared), x22 = the object, s0 = the FOV factor.
 //  objb  mid 0x71008f3fa0  same function, batched objects: s0 = +0x184 handed to 0x71008f4c20, whose per-instance dist^2 <= s0 bits
 //                          (+0x350) keep the batch's models at LOD 0 (0x71008f2ca0). s0 * k^2.
-constexpr uint64_t kLodInst = 0x2350520, kLodCell = 0x23501bc, kLodErrA = 0x23b7c68, kLodErrB = 0x23b80a4, kLodSel = 0x23be60c,
-                   kLodSet = 0x8eb6e0, kLodObj = 0x8f3a20, kLodObjB = 0x8f3fa0;
+// 3.0.0 (update 0x9b2140): obj sits after `fcsel s10, s1, s0, ne` (0x71009b25bc): the threshold is s10 (0 when the new test at
+// 0x71009b2574 holds: then the object always counts as far), the raw FOV factor is s11. objb sits after the same select of s0
+// (0x71009b2424), before the batch update 0x71009b39c0.
+constexpr uint64_t kLodInst = M(0x24966a0), kLodCell = M(0x249633c), kLodErrA = M(0x24fdde8), kLodErrB = M(0x24fe224), kLodSel = M(0x250478c),
+                   kLodSet = M(0x9a98a0), kLodObj = M(0x9b25c0), kLodObjB = M(0x9b2428);
+constexpr int kLodObjReg = V300(10, 11), kLodObjFovReg = V300(11, 0);   // obj: the threshold's and the FOV factor's register
 struct LodSite {
     const char* name;
     std::atomic<uint64_t> calls{0};
@@ -316,7 +321,7 @@ int lod_obj(::Ctx* c, int site, int reg) {
         char line[128];
         if (site == kSiteObj)
             std::snprintf(line, sizeof line, "switch distance %g (fov factor %g)", static_cast<double>(r3(std::sqrt(std::max(t, 0.f)))),
-                          static_cast<double>(r3(c->v[0].f32[0])));
+                          static_cast<double>(r3(std::max(c->v[kLodObjFovReg].f32[0], 1.f))));
         else
             std::snprintf(line, sizeof line, "batch switch distance %g", static_cast<double>(r3(std::sqrt(std::max(t, 0.f)))));
         lod_log(site, line);
@@ -324,7 +329,7 @@ int lod_obj(::Ctx* c, int site, int reg) {
     if (k != 1.0f && std::isfinite(t) && t > 0.f) c->v[reg].f32[0] = t * k * k;
     return 0;
 }
-int hook_lod_obj(::Ctx* c, uint64_t, void*) { return lod_obj(c, kSiteObj, 11); }
+int hook_lod_obj(::Ctx* c, uint64_t, void*) { return lod_obj(c, kSiteObj, kLodObjReg); }
 int hook_lod_obj_b(::Ctx* c, uint64_t, void*) { return lod_obj(c, kSiteObjB, 0); }
 
 // The preset in force ([pkp] quality_preset, else the settings' own) on a card with 4 GB or less: its live shadows at most

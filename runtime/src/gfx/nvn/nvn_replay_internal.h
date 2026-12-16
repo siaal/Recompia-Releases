@@ -420,6 +420,7 @@ extern nxrt::GaugeCounter g_gauge_pipeline_binds;
 // ---- the game's 2D left out (nvn_replay_ui.cpp, nxrt/ui_layer.h) -------------------------------------------------------------------
 // After ensure_pass: true while the 2D is hidden and this draw is part of it (vertex inputs, colour target 0 a presented texture). One
 // relaxed atomic load while nothing is hidden.
+void capture_before_ui(const ShaderInfo* vs);
 bool ui_skip_draw(const ShaderInfo* vs);
 // The first picture: a blended draw into a presented texture (2D over the picture: a loading screen's sprite, a menu) has run. A game's
 // boot frames that only run opaque full-screen passes into it (black) do not count. The app's loading screen goes at the next present

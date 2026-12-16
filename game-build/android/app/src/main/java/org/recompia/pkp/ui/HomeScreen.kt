@@ -53,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import org.recompia.pkp.BuildConfig
 import org.recompia.pkp.R
 import org.recompia.pkp.Storage
 
@@ -68,7 +69,7 @@ fun HomeScreen(vm: AppViewModel, nav: NavHostController) {
         val more: @Composable ColumnScope.() -> Unit = {
             UpdateCard { nav.navigate(Routes.UPDATE) }
             HeapNotice(ui)
-            CoopEntry(coop) { nav.navigate(Routes.COOP) }
+            if (BuildConfig.SHOW_COOP) CoopEntry(coop) { nav.navigate(Routes.COOP) }
             ControllerCard()
             Menu(nav, ui)
         }
@@ -150,7 +151,7 @@ private fun Hero(vm: AppViewModel, ui: UiState, job: org.recompia.pkp.build.Buil
         }
     }
     // a co-op save is played from its own button, under Play and never in its place (Play stays the singleplayer game)
-    if (coop.isNotEmpty() && (ui.status == GameStatus.READY || ui.status == GameStatus.SHADERS_MISSING))
+    if (BuildConfig.SHOW_COOP && coop.isNotEmpty() && (ui.status == GameStatus.READY || ui.status == GameStatus.SHADERS_MISSING))
         PlayCoopButton(coop, onOpen = { nav.navigate(Routes.COOP) }, modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp))
     val ctx = LocalContext.current
     val session = ui.session

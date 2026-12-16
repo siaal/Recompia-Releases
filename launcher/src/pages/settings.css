@@ -1,6 +1,6 @@
 /* Settings: section pills, then grouped rows from ui.js. Only what those do not cover. */
 
-.set-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
+.set-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
 .set-pills { margin-top: calc(var(--space-1) * -1); }
 .set-pills .seg { flex-wrap: wrap; max-width: 100%; border-radius: var(--radius-md); }
 .set-body { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
@@ -19,7 +19,7 @@
 .set-saved.show { opacity: 1; transition-duration: var(--dur); }
 
 .set .row-control { flex-shrink: 1; }
-.set .row-label { flex: 1 0 auto; max-width: 38%; }
+.set .row-label { flex: 1 1 auto; min-width: 0; max-width: 42%; }
 .set .row-control .input { flex: 0 1 auto; }
 .set-num { width: 84px; text-align: right; appearance: textfield; -moz-appearance: textfield; }
 .set-num::-webkit-inner-spin-button, .set-num::-webkit-outer-spin-button { appearance: none; -webkit-appearance: none; margin: 0; }

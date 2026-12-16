@@ -3,6 +3,9 @@
 // checks, buffers, one-shot submits.
 // Ideas taken from SuperMarioWonderRecomp (MIT) docs/nvn/DEBUG-2.md #69 (ASTC on NVIDIA desktop) and #70 (iGPU listed first):
 // the checks and the GPU rule are written from scratch, see docs/S4b.md.
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -36,6 +39,34 @@
 #include <vk_mem_alloc.h>
 
 namespace nxrt {
+namespace {
+bool create_window_surface(VkInstance instance, uint64_t* out) {
+#ifdef _WIN32
+    // SDL normally calls the OS Vulkan loader directly. DLSS-G needs Streamline to observe
+    // vkCreateWin32SurfaceKHR and associate this exact surface with the SDL window.
+    if (extras::settings().upscale.frame_generation && extras::temporal_dlss_started()) {
+        VkWin32SurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+        ci.hwnd = static_cast<HWND>(platform::native_hwnd());
+        ci.hinstance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(ci.hwnd, GWLP_HINSTANCE));
+        auto create = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
+        VkSurfaceKHR surface{};
+        if (!ci.hwnd || !create || create(instance, &ci, nullptr, &surface) != VK_SUCCESS) return false;
+        *out = reinterpret_cast<uint64_t>(surface);
+        return true;
+    }
+#endif
+    return platform::create_vulkan_surface(instance, out);
+}
+void destroy_window_surface(VkInstance instance, uint64_t surface) {
+#ifdef _WIN32
+    if (extras::temporal_dlss_started()) {
+        vkDestroySurfaceKHR(instance, reinterpret_cast<VkSurfaceKHR>(surface), nullptr);
+        return;
+    }
+#endif
+    platform::destroy_vulkan_surface(instance, surface);
+}
+} // namespace
 
 // ---- live-object gauges (declared in vk_gauges.h) -------------------------------------------------------------------------------
 nxrt::GaugeCounter& vk_gauge_images() { static nxrt::GaugeCounter g("vk.images"); return g; }
@@ -523,7 +554,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
 
     if (!headless) {
         uint64_t s = 0;
-        if (!platform::create_vulkan_surface(instance_, &s)) return fail("could not create the Vulkan surface for the window");
+        if (!create_window_surface(instance_, &s)) return fail("could not create the Vulkan surface for the window");
         surface_ = reinterpret_cast<VkSurfaceKHR>(s);
         owns_platform_surface_ = true;
     }
@@ -983,7 +1014,7 @@ Device::~Device() {
     unregister_vma_gauges();   // before the allocator goes: the gauges read it (the registry lock makes this wait for a running read)
     if (vma_) vmaDestroyAllocator(vma_);
     if (device_) vkDestroyDevice(device_, nullptr);
-    if (surface_ && owns_platform_surface_) platform::destroy_vulkan_surface(instance_, reinterpret_cast<uint64_t>(surface_));
+    if (surface_ && owns_platform_surface_) destroy_window_surface(instance_, reinterpret_cast<uint64_t>(surface_));
     if (messenger_) vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
     if (instance_) vkDestroyInstance(instance_, nullptr);
     delete impl_;
@@ -1407,8 +1438,8 @@ void Device::invalidate_buffer(const Buffer& b) {
 bool Device::replace_surface() {
     if (!surface_ || !owns_platform_surface_) return false;
     uint64_t s = 0;
-    if (!platform::create_vulkan_surface(instance_, &s)) return false;
-    platform::destroy_vulkan_surface(instance_, reinterpret_cast<uint64_t>(surface_));
+    if (!create_window_surface(instance_, &s)) return false;
+    destroy_window_surface(instance_, reinterpret_cast<uint64_t>(surface_));
     surface_ = reinterpret_cast<VkSurfaceKHR>(s);
     return true;
 }

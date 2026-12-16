@@ -33,31 +33,31 @@ namespace {
 constexpr const char* kTag = "pkp";
 constexpr const char* kNotice = "pkp.box_tabs";
 constexpr HookSite kSites[] = {
-    {0xe980c0, 0xd503237fu, true},  // selector (selector, direction, flag)
-    {0xff08c0, 0x12001c29u, true},  // removal lookup (screen, type, id)
-    {0x776540, 0xd503237fu, true},  // cabinet allocator (type, x, y, z)
-    {0xfeee78, 0xd503237fu, true},  // bag / container screen frame (screen)
-    {0xff6f80, 0xd503237fu, true},  // bulk transfer after the Store All / Retrieve All dialog (screen, from kind, to kind, matching)
-    {0xfee7d4, 0xd503237fu, true},  // the container grid's rebuild (screen, keep cursor)
-    {0xe70fb4, 0xd503237fu, true},  // how many of an item a container holds (player, kind, item*, type, id, exact)
-    {0xff2bf0, 0xd503237fu, true},  // the selected stack to the other side: Add, Add Stack, half, amount (screen, amount, 0 all / half)
-    {0xe70130, 0xd503237fu, true},  // the game's sort of one panel (player, kind, type, id)
-    {0xfef30c, 0xd503237fu, true},  // the panel L / R page now (screen)
+    {M(0xf8dd00), 0xd503237fu, true},  // selector (selector, direction, flag)
+    {M(0x1109c3c), 0x12001c29u, true},  // removal lookup (screen, type, id)
+    {M(0x801220), 0xd503237fu, true},  // cabinet allocator (type, x, y, z)
+    {M(0x11081f8), 0xd503237fu, true},  // bag / container screen frame (screen)
+    {M(0x1110380), 0xd503237fu, true},  // bulk transfer after the Store All / Retrieve All dialog (screen, from kind, to kind, matching)
+    {M(0x1107b54), 0xd503237fu, true},  // the container grid's rebuild (screen, keep cursor)
+    {M(0xf659d4), 0xd503237fu, true},  // how many of an item a container holds (player, kind, item*, type, id, exact)
+    {M(0x110bf90), 0xd503237fu, true},  // the selected stack to the other side: Add, Add Stack, half, amount (screen, amount, 0 all / half)
+    {M(0xf64ad0), 0xd503237fu, true},  // the game's sort of one panel (player, kind, type, id)
+    {M(0x110868c), 0xd503237fu, true},  // the panel L / R page now (screen)
 };
-constexpr uint64_t kScreenVtable = 0x333ba70;
-constexpr uint64_t kPanelOf = 0xfed634, kRefresh = 0xff12e8, kPlayerOf = 0xa6fd58;
-constexpr uint64_t kSetPanelPage = 0xfe5310, kRebuildGrid = 0xfee7d4;
-constexpr uint64_t kPagedPanel = 0xfef30c;   // (screen) -> the kind of the panel L / R page: the cursor's, else the other one, kNoPanel
-constexpr uint64_t kRoutePages = 0xff0c9c;   // (screen, 0, 0): gives L / R to the paged panel's selector and takes them from the other
-constexpr uint64_t kSelectorOf = 0xa86c5c, kPageCallback = 0xff19bc;
+constexpr uint64_t kScreenVtable = M(0x34b2138);
+constexpr uint64_t kPanelOf = M(0x1106944), kRefresh = M(0x110a668), kPlayerOf = M(0xb52398);
+constexpr uint64_t kSetPanelPage = M(0x10fe370), kRebuildGrid = M(0x1107b54);
+constexpr uint64_t kPagedPanel = M(0x110868c);   // (screen) -> the kind of the panel L / R page: the cursor's, else the other one, kNoPanel
+constexpr uint64_t kRoutePages = M(0x110a01c);   // (screen, 0, 0): gives L / R to the paged panel's selector and takes them from the other
+constexpr uint64_t kSelectorOf = M(0xb69bdc), kPageCallback = M(0x110ad3c);
 // The page dots (carousel, 20 dots, one layout state per count) and the L / R icons of the container frame:
-constexpr uint64_t kWidgetOf = 0xa6f92c;     // (panel + 0x48, element id, u16* class) -> widget
-constexpr uint64_t kStopAnims = 0xa68240;    // (widget + 8)
-constexpr uint64_t kPlayState = 0xa67df4;    // (widget + 8, state): the carousel's state count - 1 shows count dots
-constexpr uint64_t kLightDot = 0xebef3c;     // (widget, dot): the lit dot, 0-based
-constexpr uint64_t kShowElement = 0xa7b894;  // (panel + 0x30, element id, visible)
-constexpr uint64_t kShowSlot = 0xa7b720;     // (panel + 0x30, holder slot, visible)
-constexpr uint64_t kFramePose = 0xa67f64;    // (panel + 8, pose): the frame's end pose, 5 type_normal (standard box), 6 type_large (big box)
+constexpr uint64_t kWidgetOf = M(0xb51f6c);     // (panel + 0x48, element id, u16* class) -> widget
+constexpr uint64_t kStopAnims = M(0xb49fa0);    // (widget + 8)
+constexpr uint64_t kPlayState = M(0xb49b54);    // (widget + 8, state): the carousel's state count - 1 shows count dots
+constexpr uint64_t kLightDot = M(0xfba41c);     // (widget, dot): the lit dot, 0-based
+constexpr uint64_t kShowElement = M(0xb5e7d4);  // (panel + 0x30, element id, visible)
+constexpr uint64_t kShowSlot = M(0xb5e660);     // (panel + 0x30, holder slot, visible)
+constexpr uint64_t kFramePose = M(0xb49cc4);    // (panel + 8, pose): the frame's end pose, 5 type_normal (standard box), 6 type_large (big box)
 constexpr uint32_t kLargePose = 6;
 constexpr uint64_t kPanelHolder = 0x30, kPanelChildren = 0x48, kPanelCarouselId = 0xc6, kPanelPage = 0xd9;
 constexpr uint32_t kCarousel = 0x11e, kCarouselClass = 0x1f, kIconL = 0xf4, kIconR = 0xf5, kLargeParts = 0x36;
@@ -72,8 +72,8 @@ constexpr uint8_t kBoxType = 1, kBigBoxType = 2, kBoxPanel = 1, kBrowsing = 1, k
 constexpr uint8_t kNoPanel = 0xff;
 constexpr uint8_t kBagKind = 0, kHandyBagKind = 4;   // the transfer's kinds: main bag, handy bag, the open container (kBoxPanel)
 constexpr uint64_t kCursorKind = 0x169, kStatus = 0x170, kFlags = 0x1a0;
-constexpr uint64_t kMoveStack = 0xff2bf0, kSelectedCell = 0xff14c0, kCellSlot = 0xc2;
-constexpr uint64_t kItemAt = 0xe6d930;      // (player, kind, slot, type, id) -> the live slot record, 0 when empty
+constexpr uint64_t kMoveStack = M(0x110bf90), kSelectedCell = M(0x110a840), kCellSlot = 0xc2;
+constexpr uint64_t kItemAt = M(0xf622d0);      // (player, kind, slot, type, id) -> the live slot record, 0 when empty
 constexpr uint32_t kHalf = 1u << 0;         // +0x1a0: the stack's half is asked for
 constexpr uint32_t kOwnsCopies = 1u << 5;   // +0x1a0: the screen holds temp copies (an item held)
 constexpr uint64_t kStateBefore = 0x164;   // screen: the state a page change's slide (state 5) returns to

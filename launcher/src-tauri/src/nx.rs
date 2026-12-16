@@ -615,7 +615,7 @@ mod tests {
         let out = temp("nx-out");
         let mut r = open(File::open(&p).unwrap()).unwrap();
         let want = "02".repeat(20);
-        unpack::run(&mut r, &out, &mut |_, _, _| {}, &|| false, Some(&want), &|_| None).unwrap();
+        unpack::run(&mut r, &out, &mut |_, _, _| {}, &|| false, Some(std::slice::from_ref(&want)), &|_| None).unwrap();
         let up = out.join("updates/655360");
         assert_eq!(fs::read(up.join("romfs/a/big.bin")).unwrap(), noise(150_000), "three blocks, each its own Zstandard frame");
         assert_eq!(fs::read(up.join("romfs/empty")).unwrap(), b"");

@@ -68,8 +68,7 @@ What that means in practice:
 
 **Testing and the PC:**
 
-- AI agents do not start the game, and never move the real mouse or type real keys, unless the person running them says so.
-  Verification is a clean build plus careful reading.
+- AI agents do not move the real mouse or keyboard during unrelated work unless asked — **except** when verifying a build before handing it to the repo owner, testers, or users, which **must** follow section 6.10 (real launcher and in-game UI flow, never CLI shortcuts). Section 6.10 outranks this line.
 - The runtime has no unit tests (removed on purpose). Do not add any. The launcher's Rust tests and JS checks are kept and must pass.
   Exception: the co-op test kit (testtools builds only: the game-side bridge in `runtime/games/pkp/test/`, channel impairment,
   `COOP_MUT_IF` twins, `tools/coop-test/`, `tools/coop-flight/` tests). It is run by a person, never by an agent.
@@ -85,7 +84,7 @@ What that means in practice:
 
 ## 3. What the project is
 
-Static recompilation of the cozy life-simulation and sandbox builder with fantastical creatures (Switch 2, program `0400A3A01EE4C000`, v2.0.1a = update 655360) to native Windows x64, also
+Static recompilation of the cozy life-simulation and sandbox builder with fantastical creatures (Switch 2, program `0400A3A01EE4C000`, v3.0.0 is the main version; v2.0.1a = update 655360 is kept with limited support through `PKP_GAME_BUILD=201` and will be dropped) to native Windows x64, also
 played on Linux handhelds through Proton (Steam Deck, Legion Go S). Goal: good to play on every PC and handheld; fix what is broken,
 make it fast, ship releases from the fork (`Dittobyte/Recompia`). The fork is its own line: upstream (`drakolordx7`) gets a PR
 only when the repo owner asks for that exact one. The parent project to follow for updates is `xFractals/pokopia-native` (remote
@@ -370,6 +369,23 @@ Tester logs are often the only runtime evidence we get, and a log that is too th
   state before and after, and every step of a process that matters. Don't hold back on new lines or new processes in the logs.
 - Rate-limit only lines that would otherwise flood the log (per frame, per packet), and keep a count of what was left out.
 - This never replaces reverse engineering (6.7, section 2). It makes sure the next log answers what RE and reading the code could not.
+
+### 6.9 Never run headless client tests unless the repo owner explicitly says so.
+
+Headless client runs and log-only checks hide crashes, UI bugs, broken animations, and gameplay failures that a real player hits immediately.
+
+- Never launch a test client with `NXRT_BOOT_GFX=null` or any headless/synthetic shortcut unless the repo owner explicitly asks for one.
+- Every fix must be verified the same way a player uses it: with the real rendered client, controlling the character through the world, actually triggering the feature/dialog/ability/menu, and confirming the result visually and functionally before declaring it fixed or deploying it.
+- Always ask: *"Is this how users will use it?"* If the answer is no, don't test or implement it that way.
+
+### 6.10 ABSOLUTE RULE: Test every build yourself the exact way a non-technical user uses it — never via CLI commands or shortcuts.
+
+Before any build reaches the repo owner, a tester, or players, the agent that built or deployed it must test it first, end-to-end, through the exact same path a user with zero technical knowledge takes.
+
+- Always ask: *"Is this how a user with ZERO technical knowledge would use, play, or test this?"* If the answer is **no**, do not test it that way and do not take shortcuts.
+- Never verify a build, launch flow, or feature by running binaries from a terminal, passing CLI flags, using wrapper scripts, or taking shortcuts that a real player would never use.
+- Test through the real launcher and real rendered game UI — opening the launcher, navigating and clicking buttons with the mouse/gamepad the way a player does, hosting/joining/playing through the UI, and confirming the actual rendered result works before handing the build to the repo owner, testers, or users.
+- A build that has not been verified through the real user path is not ready to hand over.
 
 ---
 

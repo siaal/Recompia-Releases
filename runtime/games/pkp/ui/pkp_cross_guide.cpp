@@ -35,7 +35,7 @@ namespace nxrt::games::pkp {
 namespace {
 
 // inline: `str w8, [x19, #0xa4]`, the widget (x19) stores the set it shows (w8), in its two fill functions
-constexpr uint64_t kSetStores[] = {0xe77a30, 0xe780c0};
+constexpr uint64_t kSetStores[] = {M(0xf6c670), M(0xf6cd04)};
 constexpr uint64_t kWidgetPart = 0x68;     // widget: its layout part; [part + 8] is the layout's source (layout::kLayoutOf)
 using layout::kQuadWindowDraw;
 using layout::kWindowPaneSize;

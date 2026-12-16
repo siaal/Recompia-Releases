@@ -21,6 +21,7 @@
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
 #include "nxrt/log.h"
+#include "nxrt/motion_trace.h"
 #include "nxrt/perf_hint.h"
 #include "nxrt/perf_report.h"
 #include "nxrt/qpc.h"
@@ -220,6 +221,7 @@ void monitor_run(double summary_s) {
             if (s.cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return s.stop; })) return;
         }
         const auto now = Clock::now();
+        motion::flush();
         // at most one hitch line per second: the worst frame waiting, with the count of the others
         if (now - last_line >= std::chrono::seconds(1)) {
             HitchEvent worst;
@@ -435,6 +437,7 @@ void hitch_start() {
     }
     g_hitch_on.store(true);
     s.stop = false;
+    motion::start();
     s.th = std::thread(monitor_run, summary_s);
     static const bool report_registered = (diag_add_report(frame_times_report, false), true);   // the freeze dump shows the last 30 s of frame times (the crash report has its own)
     (void)report_registered;
@@ -453,6 +456,7 @@ void hitch_stop() {
     }
     s.cv.notify_all();
     s.th.join();
+    motion::stop();
 }
 
 std::string frame_times_summary(double window_s) {

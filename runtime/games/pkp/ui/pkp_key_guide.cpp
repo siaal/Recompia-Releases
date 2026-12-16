@@ -16,12 +16,12 @@ namespace nxrt::games::pkp::key_guide {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kFillSet = 0xec5de0;          // entry: (widget, set id): the widget takes a key guide set
-constexpr uint64_t kLayoutGuides = 0xec54a0;     // entry: (widget): places one part per entry
-constexpr uint64_t kPartFilled = 0xec69b4;       // inline: a part has its icon and text (x19 part, x21 row, w20 text slot, [x29 + 0x38] widget)
-constexpr uint64_t kSetIcon = 0xa7dbcc;          // (part + 0x30, slot, action, 0, 0): a part's button icon
-constexpr uint64_t kSetTable = 0x1048;           // data table: key guide sets, up to six key guide ids (u16) per row (record at [row + 8])
-constexpr uint64_t kGuideTable = 0x1050;         // data table: key guides, {u16 action, ff, 00, u8 text, 7f, ..} per row
+constexpr uint64_t kFillSet = M(0xfc11c0);          // entry: (widget, set id): the widget takes a key guide set
+constexpr uint64_t kLayoutGuides = M(0xfc0880);     // entry: (widget): places one part per entry
+constexpr uint64_t kPartFilled = M(0xfc1d94);       // inline: a part has its icon and text (x19 part, x21 row, w20 text slot, [x29 + 0x38] widget)
+constexpr uint64_t kSetIcon = M(0xb60b54);          // (part + 0x30, slot, action, 0, 0): a part's button icon
+constexpr uint64_t kSetTable = V300(0x1218ull, 0x1048ull);          // data table: key guide sets, up to six key guide ids (u16) per row (record at [row + 8])
+constexpr uint64_t kGuideTable = V300(0x1220ull, 0x1050ull);        // data table: key guides, {u16 action, ff, 00, u8 text, 7f, ..} per row
 constexpr uint64_t kWidgetState = 0x90;          // i32: 1 or 2 while shown, 4 while it hides, 0 hidden
 constexpr uint64_t kWidgetEntries = 0xb0, kWidgetCount = 0xb8, kEntrySize = 0x360;
 constexpr uint32_t kIconSlot = 3;

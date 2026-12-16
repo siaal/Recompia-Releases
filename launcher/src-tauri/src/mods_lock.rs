@@ -343,18 +343,4 @@ mod tests {
         assert!(m.settings.iter().filter(|s| s.key == SHARE).all(|s| s.number == 1.0 && !s.overridden));
         let _ = fs::remove_dir_all(dir);
     }
-
-    #[test]
-    fn locking_again_removes_co_op_group_exceptions() {
-        let dir = game("lock-coop", true);
-        let g = crate::coop::create(&crate::coop::root_of(&dir), "Island", "Ash", "192.0.2.10").unwrap();
-        let group = mods::Scope::Coop(g.id);
-        mods::set_enabled_in(&dir, MOD_ID, false, false, &group, false).unwrap();
-        mods::set_setting_in(&dir, MOD_ID, SHARE, Some(0.0), None, &group, false).unwrap();
-        keep(&dir, LOCKED, || panic!("already installed")).unwrap();
-        let m = mods::list_in(&dir, &group).unwrap().mods.into_iter().find(|m| m.id == MOD_ID).unwrap();
-        assert!(m.enabled && m.enabled_override.is_none());
-        assert!(m.settings.iter().filter(|s| s.key == SHARE).all(|s| s.number == 1.0 && !s.overridden));
-        let _ = fs::remove_dir_all(dir);
-    }
 }

@@ -57,11 +57,6 @@ enum class Key : uint8_t {
     GameTaa,
     // gameplay and menus
     LinkInteractEverywhere,
-    // seamless co-op (pkp_coop.cpp): set by the launcher for one launch, no row in the game's Settings (it cannot change while the game runs)
-    Coop,
-    CoopRole,
-    CoopGroup,
-    CoopMember,
     UuidRepair,
     JumpMomentum,
     JumpMomentumStrength,
@@ -76,8 +71,6 @@ enum class Key : uint8_t {
     CraftSearch,
     ItemEditor,
     TitleQuit,
-    PokemonCap,
-    PokemonCapLimit,
     OptionsMenu,
     EventsFile,
     SaveNow,
@@ -88,6 +81,19 @@ enum class Key : uint8_t {
     DynamicResolutionMode,
     DynamicResolutionHeadroom,
     DynamicResolutionState,
+    // the world server (world/pkp_world.cpp): how this launch plays, set by the launcher or the command line, no row in the game's Settings
+    WorldMode,
+    WorldPort,
+    WorldConnect,
+    WorldPassword,
+    WorldMaxPlayers,
+    WorldAutosaveMinutes,
+    WorldBackupEvery,
+    WorldBackupsKept,
+    WorldRelay,
+    WorldServerId,
+    WorldImportUuid,
+    WorldPauseWhenEmpty,
     Count
 };
 

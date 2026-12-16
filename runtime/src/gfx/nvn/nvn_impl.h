@@ -27,7 +27,8 @@ void register_api_memory();         // MemoryPool, Buffer, TexturePool, SamplerP
 void register_api_texture();        // Texture and the builder functions that need the layout (api_texture.cpp)
 void register_api_program();        // Program (api_program.cpp)
 
-// Registers every implementation above; called by install_backend(). Idempotent.
+// Registers every implementation above; called by install_backend() and install_null_backend(). Idempotent. Opens nothing (the shader
+// cache is the Vulkan back end's: install_backend opens it).
 void register_all_impls();
 
 }  // namespace nxrt::nvn

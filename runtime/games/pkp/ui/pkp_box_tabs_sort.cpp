@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Storage box tabs: the game's sort over the whole box (pkp_box_tabs_sort.h). Main 2.0.1a.
 #include "ui/pkp_box_tabs_sort.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <array>
@@ -13,8 +14,8 @@ namespace nxrt::games::pkp::box_sort {
 namespace {
 
 constexpr const char* kTag = "pkp";
-constexpr uint64_t kMerge = 0x5b3420;   // (-, Slot* first, count): tops equal stacks up from later ones
-constexpr uint64_t kSort = 0x5b25e0;    // (1 container, Slot* base, first, count <= 600): the game's order, empty slots last
+constexpr uint64_t kMerge = M(0x61c720);   // (-, Slot* first, count): tops equal stacks up from later ones
+constexpr uint64_t kSort = M(0x61b8e0);    // (1 container, Slot* base, first, count <= 600): the game's order, empty slots last
 constexpr uint32_t kMaxSlots = 600;
 
 using guest::call;

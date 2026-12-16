@@ -121,6 +121,8 @@ tar -tzf "$main/assets/recompia-toolchain.tar.gz" | check_no_game_data "the on-d
 step "APK"
 set -- assembleRelease --no-daemon --console=plain "-Precompia.sdlJavaDir=$sdl_java"
 case "$VERSION" in 0.0.0) ;; [0-9]*.[0-9]*.[0-9]*) set -- "$@" "-Precompia.versionName=${VERSION%%-*}" ;; esac
+# a stable release hides co-op in the app (release.yml VITE_RECOMPIA_STABLE, app/build.gradle.kts SHOW_COOP)
+[ "${RECOMPIA_STABLE:-}" = 1 ] && set -- "$@" "-Precompia.stable=1"
 if [ -z "${RECOMPIA_SIGNING_DIR:-}" ]; then
     [ "${ALLOW_DEBUG_SIGNED:-0}" = 1 ] || { echo "error: no RECOMPIA_SIGNING_DIR (set ALLOW_DEBUG_SIGNED=1 for a build that is not published)" >&2; exit 1; }
     set -- "$@" -PallowDebugSignedRelease=true

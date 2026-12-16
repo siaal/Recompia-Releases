@@ -60,10 +60,13 @@ namespace nxrt::games::pkp::journal {
 
 namespace {
 
-constexpr uint64_t kTalkBusy = 0x34842a0;       // main + : -> -> the talk-busy record (u8 +0x10 on, u16 +0x18 actor, u16 +0x1a talker)
-constexpr uint64_t kPlayerActor = 0x27fe;       // player character: u16 its actor id
-constexpr uint64_t kReqFromEntrySp = 0x398;     // 0x3180e0: req = entry sp - this (sp+8 after the 0x3a0 frame)
-constexpr uint64_t kReqAtRecord = 8;            // 0x3181cc: req = sp + this
+constexpr uint64_t kTalkBusy = M(0x35facf0);       // main + : -> -> the talk-busy record (u8 +0x10 on, u16 +0x18 actor, u16 +0x1a talker)
+constexpr uint64_t kPlayerActor = V300(0x2a10ull, 0x27feull);      // player character: u16 its actor id
+// 3.0.0 moved the request, the selector and the talk event call out of the talk start 0x348880 (frame 0x30 + 0x360) into its helper
+// 0x51d054 (frame 0x90, req at its sp+8): req = entry sp - 0x390 - 0x90 + 8. 2.0.1a: sp+8 after 0x3180e0's 0x3a0 frame.
+constexpr uint64_t kReqFromEntrySp = V300(0x418, 0x398);   // the talk start: req = entry sp - this
+constexpr uint64_t kReqAtRecord = 8;            // the talk record site: req = sp + this (0x51d054's sp on 3.0.0, 0x3180e0's on 2.0.1a)
+constexpr int kRecordSlotReg = V300(21, 19), kRecordSelReg = V300(19, 22);   // the record site: the slot, the selector's result
 constexpr uint64_t kRunnerSlot = 0x2000, kRunnerEvent = 0x10, kRunnerSubject = 0x1a86;
 constexpr uint16_t kStubKindA = 10, kStubKindB = 11;   // the visitor stub's kinds (0x4c07e4)
 constexpr uint8_t kSlots = 2;
@@ -75,7 +78,7 @@ constexpr double kRepeatGap = 30.0;             // a deduped condition or press 
 struct SetFn {
     uint64_t entry, first;
 };
-constexpr SetFn kSetFns[] = {{0x4cc1a8, 0xc}, {0x4cd518, 0x13}};
+constexpr SetFn kSetFns[] = {{M(0x52cf68), 0xc}, {M(0x52e2d8), 0x13}};
 constexpr int kSetEntries = 19;          // (key, cond A, cond B) triples
 constexpr uint64_t kSetFrame = 0x40;     // both: `sub sp, sp, #0x40`, no other sp change
 constexpr size_t kMaxEvals = 48;         // sets kept per press (more are counted)
@@ -320,8 +323,8 @@ void on_talk_kind(::Ctx* c) {   // mid 0x4c06d8: before co-op's role row there
         }
 }
 
-void on_talk_record(::Ctx* c) {   // mid 0x3181cc
-    const uint8_t slot = static_cast<uint8_t>(c->x[19]);
+void on_talk_record(::Ctx* c) {   // mid 0x51d0e0 (2.0.1a 0x3181cc)
+    const uint8_t slot = static_cast<uint8_t>(c->x[kRecordSlotReg]);
     if (slot >= kSlots) return;
     const uint64_t req = c->x[31] + kReqAtRecord;
     State& s = st();
@@ -331,7 +334,7 @@ void on_talk_record(::Ctx* c) {   // mid 0x3181cc
     guest::read(req + 2, p.kind);
     guest::read(req + 6, p.target);
     guest::read(req + 8, p.req8);
-    p.sel = static_cast<uint32_t>(c->x[22]);
+    p.sel = static_cast<uint32_t>(c->x[kRecordSelReg]);
     if (!(p.sel & 1)) {
         write(p, s.last[slot], slot, "no talk started (the selector claimed none)",
               fmt("; 0x4bf7c0 w0=%u", static_cast<uint32_t>(c->x[0])));
@@ -476,22 +479,22 @@ void on_cond_offline_house(::Ctx* c) { condition(0x60, !(c->x[0] & 1), "offline 
 void on_cond_online(::Ctx*) { condition(0x22, session_byte() & layout::kSessionOnline, "online"); }
 
 constexpr WatchSite kSites[] = {
-    {{0x3180e0, kPacibsp, true}, &on_talk_start, "talk start 0x3180e0"},
-    {{0x4c06d8, 0x2a000328u, false}, &on_talk_kind, "talk handler IsHost 0x4c06d8"},   // orr w8, w25, w0
-    {{0x3181cc, 0x2a1f03e0u, false}, &on_talk_record, "talk record 0x3181cc"},         // mov w0, wzr
-    {{0x47bd00, kPacibsp, true}, &on_talk_end, "talk chain end 0x47bd00"},
-    {{0x4cfe20, 0x52800028u, false}, &on_cond_not_online, "talk condition 0x19 0x4cfe20"},       // mov w8, #1
-    {{0x4d4860, 0x37001da0u, false}, &on_cond_offline_house, "talk condition 0x60 0x4d4860"},    // tbnz w0, #0, 0x4d4c14
-    {{0x4d04fc, 0x17ed40adu, true}, &on_cond_online, "talk condition 0x22 0x4d04fc"},           // b 0x207b0
-    {{0x4c4820, 0x3607f920u, false}, &on_stage2, "talk selector stage 2 condition 0x4c4820"},   // tbz w0, #0, 0x4c4744
-    {{0x4cc1a8, kPacibsp, true}, &on_set_rows, "talk condition set 0x4cc1a8"},
-    {{0x4cc280, 0x3940312bu, false}, &on_set_rows_rec, "talk condition set 0x4cc1a8 record 0x4cc280"},   // ldrb w11, [x9, #0xc]
-    {{0x4ccb7c, 0x710002bfu, false}, &on_set_rows_b, "talk condition set 0x4cc1a8 cond B 0x4ccb7c"},     // cmp w21, #0
-    {{0x4ccb88, 0x710002bfu, false}, &on_set_rows_end, "talk condition set 0x4cc1a8 end 0x4ccb88"},      // cmp w21, #0
-    {{0x4cd518, kPacibsp, true}, &on_set_early, "talk condition set 0x4cd518"},
-    {{0x4cd5f0, 0x39404d2bu, false}, &on_set_early_rec, "talk condition set 0x4cd518 record 0x4cd5f0"},  // ldrb w11, [x9, #0x13]
-    {{0x4cdeec, 0x710002bfu, false}, &on_set_early_b, "talk condition set 0x4cd518 cond B 0x4cdeec"},    // cmp w21, #0
-    {{0x4cdef8, 0x710002bfu, false}, &on_set_early_end, "talk condition set 0x4cd518 end 0x4cdef8"},     // cmp w21, #0
+    {{M(0x348880), kPacibsp, true}, &on_talk_start, "talk start 0x348880"},
+    {{M(0x520d58), 0x2a000328u, false}, &on_talk_kind, "talk handler IsHost 0x520d58"},   // orr w8, w25, w0
+    {{M(0x51d0e0), V300(0xf94027f4u, 0x2a1f03e0u), false}, &on_talk_record, "talk record 0x51d0e0"},   // ldr x20, [sp, #0x48] / mov w0, wzr
+    {{M(0x4cdee0), kPacibsp, true}, &on_talk_end, "talk chain end 0x4cdee0"},
+    {{M(0x530c10), 0x52800028u, false}, &on_cond_not_online, "talk condition 0x19 0x530c10"},       // mov w8, #1
+    {{M(0x535614), V300(0x37001c60u, 0x37001da0u), false}, &on_cond_offline_house, "talk condition 0x60 0x535614"},    // tbnz w0, #0, 0x4d4c14
+    {{M(0x5312dc), V300(0x17ebbf0du, 0x17ed40adu), true}, &on_cond_online, "talk condition 0x22 0x5312dc"},           // b 0x207b0
+    {{M(0x5256e0), 0x3607f920u, false}, &on_stage2, "talk selector stage 2 condition 0x5256e0"},   // tbz w0, #0, 0x4c4744
+    {{M(0x52cf68), kPacibsp, true}, &on_set_rows, "talk condition set 0x52cf68"},
+    {{M(0x52d040), 0x3940312bu, false}, &on_set_rows_rec, "talk condition set 0x4cc1a8 record 0x52d040"},   // ldrb w11, [x9, #0xc]
+    {{M(0x52d93c), 0x710002bfu, false}, &on_set_rows_b, "talk condition set 0x4cc1a8 cond B 0x52d93c"},     // cmp w21, #0
+    {{M(0x52d948), 0x710002bfu, false}, &on_set_rows_end, "talk condition set 0x4cc1a8 end 0x52d948"},      // cmp w21, #0
+    {{M(0x52e2d8), kPacibsp, true}, &on_set_early, "talk condition set 0x52e2d8"},
+    {{M(0x52e3b0), 0x39404d2bu, false}, &on_set_early_rec, "talk condition set 0x4cd518 record 0x52e3b0"},  // ldrb w11, [x9, #0x13]
+    {{M(0x52ecac), 0x710002bfu, false}, &on_set_early_b, "talk condition set 0x4cd518 cond B 0x52ecac"},    // cmp w21, #0
+    {{M(0x52ecb8), 0x710002bfu, false}, &on_set_early_end, "talk condition set 0x4cd518 end 0x52ecb8"},     // cmp w21, #0
 };
 
 // Once a frame: a press still at its start returned early (no 0x3181cc came on the same call); a talk whose chain end is overdue.

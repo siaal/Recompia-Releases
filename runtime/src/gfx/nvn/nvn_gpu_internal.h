@@ -413,6 +413,7 @@ VkBufferView dummy_buffer_view(VkFormat format, bool storage);
 // A 1x1 storage image view in GENERAL layout for descriptors that cannot be resolved (UNDEFINED format: RGBA8 UNORM).
 VkImageView dummy_storage_view(VkImageViewType type, VkFormat format);
 // A UNORM (non-sRGB) view of the whole texture for the present pass.
+VkFormat tex_present_format(Texture* t);
 VkImageView tex_present_view(Texture* t);
 // Dummy 1x1 views used when a binding cannot be resolved: black texture of the requested type.
 VkImageView dummy_view(VkImageViewType type, bool depth_compare);

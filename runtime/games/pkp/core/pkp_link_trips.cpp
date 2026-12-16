@@ -32,10 +32,10 @@ constexpr uint64_t kGoesReg = 9;
 
 enum class SiteKind : uintptr_t { Result, Request };
 constexpr HookSite kSites[] = {
-    {0x49ccfc, 0x794002a8u, false},   // ldrh w8, [x21] (0x49cc40)
-    {0x49d274, 0x794002a8u, false},   // ldrh w8, [x21] (0x49d040)
-    {0x49d894, 0x79400288u, false},   // ldrh w8, [x20] (0x49d7c0)
-    {0x9a50ac, 0xd503237fu, true},    // pacibsp
+    {M(0x4f24c4), 0x794002a8u, false},   // ldrh w8, [x21] (0x49cc40)
+    {M(0x4f2b38), 0x794002a8u, false},   // ldrh w8, [x21] (0x49d040)
+    {M(0x4f3254), 0x79400288u, false},   // ldrh w8, [x20] (0x49d7c0)
+    {M(0xa6fc4c), 0xd503237fu, true},    // pacibsp
 };
 constexpr size_t kSiteCount = sizeof kSites / sizeof kSites[0];
 
@@ -94,8 +94,8 @@ void remove_hooks(State& s) {
 void install(const FeatureInstall& in) {
     State& s = st();
     if (s.ids[0]) return;
-    // story areas reach a session in seamless co-op and in Link Play with interact everywhere; without either they stay Spectator Mode
-    if (!settings::get_bool(settings::Key::Coop) && !settings::get_bool(settings::Key::LinkInteractEverywhere)) return;
+    // story areas reach a session in Link Play with interact everywhere; without it they stay Spectator Mode
+    if (!settings::get_bool(settings::Key::LinkInteractEverywhere)) return;
     s.base = in.base;
     s.hooks = &in.hooks;
     s.armed.store(false);

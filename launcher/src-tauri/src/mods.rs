@@ -163,6 +163,7 @@ pub fn refresh_plan_without_component_sync(game_dir: &Path) -> Result<(), String
 /// Refuses a start in `scope` (a co-op group) when a mod it has on needs a hook point pkp.exe was not built with. Set up builds the
 /// active profile's plan only (refresh_plan), so a point only this scope needs is never built in, and the game would start that mod
 /// switched off on this PC while the other members run it.
+#[allow(dead_code)]
 pub fn ensure_points_built(game_dir: &Path, scope: &Scope) -> Result<(), String> {
     let core = open_scope(game_dir, scope)?;
     if core.plan_count() == 0 {
@@ -181,6 +182,7 @@ pub fn ensure_points_built(game_dir: &Path, scope: &Scope) -> Result<(), String>
     }
 }
 
+#[allow(dead_code)]
 const POINTS_NOT_BUILT: &str = "A mod this co-op save has on needs hook points the game was not built with. Switch it off for this co-op save on the Mods page of Recompia: Co-op.";
 
 /// One setting row of a mod.
@@ -265,8 +267,6 @@ pub struct ModView {
 pub struct ModsView {
     /// Editing scope only; does not change the profile selected for Play. A singleplayer profile's id, or None.
     pub profile: Option<String>,
-    /// The co-op group whose set this is (mods_scope.rs), or None.
-    pub coop: Option<String>,
     /// the mods folder, for the page's "Open mods folder"
     pub dir: String,
     /// installed mods: those that load, in load order, then the rest
@@ -328,7 +328,6 @@ fn view_of(core: &Core, game_dir: &Path) -> ModsView {
         .collect();
     ModsView {
         profile: None,
-        coop: None,
         dir: crate::dump::fwd(&mods_dir(game_dir)),
         mods,
         gameplay: core.gameplay_mods(),
@@ -350,7 +349,6 @@ pub fn list_in(game_dir: &Path, scope: &Scope) -> Result<ModsView, String> {
     let core = open_scope(game_dir, scope)?;
     let mut view = view_of(&core, game_dir);
     view.profile = scope.profile_id();
-    view.coop = scope.coop_id();
     Ok(view)
 }
 
@@ -668,49 +666,6 @@ mod tests {
     }
 
     #[test]
-    fn a_co_op_group_has_a_layer_of_its_own() {
-        let (dir, a, _) = override_fixture("coop-layer");
-        let g = crate::coop::create(&crate::coop::root_of(&dir), "Island", "Ash", "192.0.2.10").unwrap();
-        let group = Scope::Coop(g.id.clone());
-        set_setting_in(&dir, "demo", "server", None, Some("group"), &group, false).unwrap();
-        set_enabled_in(&dir, "demo", false, false, &group, false).unwrap();
-        let v = list_in(&dir, &group).unwrap();
-        assert_eq!((v.coop.as_deref(), v.profile.as_deref()), (Some(g.id.as_str()), None));
-        assert_eq!(mod_view(&dir, &group).settings[0].text, "group");
-        assert!(!mod_view(&dir, &group).enabled);
-        assert_eq!(mod_view(&dir, &p(&a)).settings[0].text, "factory", "the singleplayer profile keeps its own");
-        assert!(mod_view(&dir, &p(&a)).enabled && mod_view(&dir, &Scope::Global).enabled);
-        // the layer the game picks from NXRT_ACCOUNT_UID (coop_launch.rs)
-        assert!(dir.join("config/accounts").join(crate::saveimport::account_key_of(&g.account_uid)).join("demo.toml").exists());
-        // the folder Scope::layer_dir names (what deleting a co-op save removes) is the one the core wrote
-        assert!(group.layer_dir(&dir).unwrap().unwrap().join("demo.toml").exists());
-        ensure_points_built(&dir, &group).unwrap();
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_co_op_group_starts_only_with_its_hook_points_built() {
-        let (dir, _, _) = override_fixture("coop-points");
-        let folder = mods_dir(&dir).join("demo");
-        let binary = folder.join("bin").join(ffi::platform_tag());
-        fs::create_dir_all(&binary).unwrap();
-        fs::write(binary.join(if cfg!(windows) { "mod.dll" } else if cfg!(target_os = "macos") { "mod.dylib" } else { "mod.so" }), b"fixture-code").unwrap();
-        let mut manifest = fs::read_to_string(folder.join("mod.toml")).unwrap();
-        manifest.push_str("\n[[hooks.\"2.0.1\"]]\nname = \"probe\"\ntarget = \"main+0x100\"\nword = 0xd503201f\nkind = \"observe\"\n");
-        fs::write(folder.join("mod.toml"), manifest).unwrap();
-        set_enabled(&dir, "demo", false, false).unwrap();
-        let g = crate::coop::create(&crate::coop::root_of(&dir), "Island", "Ash", "192.0.2.10").unwrap();
-        let group = Scope::Coop(g.id);
-        set_enabled_in(&dir, "demo", true, true, &group, false).unwrap();
-        assert_eq!(ensure_points_built(&dir, &group), Err(POINTS_NOT_BUILT.to_string()), "only the group has it on: never built in");
-        let built = dir.join(gamebuild::MOD_HOOKS_BUILT);
-        fs::create_dir_all(built.parent().unwrap()).unwrap();
-        fs::write(&built, "# modtopia hooks 1\n# hash x\nmain\t0x100\tobserve\t0xd503201f\tmidhook\n").unwrap();
-        ensure_points_built(&dir, &group).unwrap();
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn profile_plans_follow_play_selection_and_trust_cannot_be_inherited() {
         let (dir, a, b) = override_fixture("inherit-plans");
         let folder = mods_dir(&dir).join("demo");
@@ -719,7 +674,7 @@ mod tests {
         let library = binary.join(if cfg!(windows) { "mod.dll" } else if cfg!(target_os = "macos") { "mod.dylib" } else { "mod.so" });
         fs::write(&library, b"fixture-code-one").unwrap();
         let mut manifest = fs::read_to_string(folder.join("mod.toml")).unwrap();
-        manifest.push_str("\n[[hooks.\"2.0.1\"]]\nname = \"probe\"\ntarget = \"main+0x100\"\nword = 0xd503201f\nkind = \"observe\"\n");
+        manifest.push_str(&format!("\n[[hooks.\"{}\"]]\nname = \"probe\"\ntarget = \"main+0x100\"\nword = 0xd503201f\nkind = \"observe\"\n", ffi::game_version()));
         fs::write(folder.join("mod.toml"), manifest).unwrap();
         set_enabled(&dir, "demo", false, false).unwrap();
         assert!(set_enabled_in(&dir, "demo", true, false, &p(&b), false).is_err());

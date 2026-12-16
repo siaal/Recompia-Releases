@@ -32,9 +32,17 @@ set(PKP_EXEFS "${PKP_EXEFS_DEFAULT}" CACHE PATH "folder with the NSOs main, sdk,
 message(STATUS "pkp: lifting the NSOs in ${PKP_EXEFS}")
 set(PKP_GEN "${PKP_ROOT}/work/lift" CACHE PATH "where the generated sources go")
 # the module table (names, exefs files, bases, NxModule.index, translation units, site lists) is recomp/games/pkp/config.py,
-# shared with the player build (game-build/release_b/pkp_build.py)
+# shared with the player build (game-build/release_b/pkp_build.py); the dump's main build picks that build's site lists (3.0.0 or 2.0.1a)
+nxrecomp_nso_build_id("${PKP_EXEFS}/main" NX_GAME_BUILD_ID)
+message(STATUS "pkp: main build id ${NX_GAME_BUILD_ID}")
 nxrecomp_build_info(pkp PKP_MOD)
-set(PKP_SITES "${PKP_MOD_main_SITES}" CACHE FILEPATH "hook sites of main")
+# main's site list is the dump's build's (a cached path would keep the first configure's build); PKP_SITES_OVERRIDE replaces it
+set(PKP_SITES_OVERRIDE "" CACHE FILEPATH "hook sites of main in place of the dump's build's list (empty: the config's)")
+set(PKP_SITES "${PKP_MOD_main_SITES}")
+if(PKP_SITES_OVERRIDE)
+    set(PKP_SITES "${PKP_SITES_OVERRIDE}")
+endif()
+unset(PKP_SITES CACHE)
 
 set(_pkp_targets "")
 foreach(m IN LISTS PKP_MOD_MODULES)

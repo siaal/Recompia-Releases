@@ -36,7 +36,7 @@ git -C "$work/src" -c advice.detachedHead=false checkout -q "$pin"
 git -C "$work/src" apply --whitespace=nowarn "$launcher/pokohex/launcher.patch"
 # shellcheck disable=SC2086
 dotnet publish "$work/src/PokoHex.Web/PokoHex.Web.csproj" -c Release -o "$work/out" -p:CompressionEnabled=false \
-    -p:PokoHexGameData=false $nuget
+    -p:PokoHexGameData=false -p:NuGetAudit=false $nuget
 
 rm -rf "$launcher/public/pokohex"
 mkdir -p "$launcher/public"
@@ -47,7 +47,9 @@ echo "built $launcher/public/pokohex (PokoHex $pin)"
 if [ -n "$rid" ]; then
     # shellcheck disable=SC2086
     dotnet publish "$work/src/PokoHex.Extract/PokoHex.Extract.csproj" -c Release -r "$rid" --self-contained \
-        -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=none -o "$extractor_dir" $nuget
+        -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=none -p:NuGetAudit=false -o "$extractor_dir" $nuget
     cp "$work/src/LICENSE.txt" "$extractor_dir/LICENSE.txt"
+    cp "$launcher/pokohex/browse-textures.cmd" "$extractor_dir/"
+    cp "$launcher/pokohex/browse-textures.ps1" "$extractor_dir/"
     echo "built $extractor_dir (pokohex-extract for $rid)"
 fi

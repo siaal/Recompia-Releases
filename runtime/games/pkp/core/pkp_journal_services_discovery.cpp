@@ -17,10 +17,10 @@ namespace nxrt::games::pkp::journal::services {
 
 namespace {
 
-constexpr uint64_t kHabitats = 0x6f89a4, kHabitatSize = 0xc;     // save root +: byte +0 bit 0 found, bit 1 scene shown, bit 2 new; u32 +4 trace bits
-constexpr uint64_t kMoveKnown = 0x6d82f0, kMoveSize = 8;         // save root + id * 8: u8 bit 0 learned (ids 1..0x3c)
-constexpr uint64_t kEmoteKnown = 0x6d84f4;                       // save root + id: u8 bit 0 learned (ids 1..0x64)
-constexpr uint64_t kBuildingBuilt = 0x73b1d4;                    // save root + id: u8 bit 0 built (ids 0..0x7f)
+constexpr uint64_t kHabitats = V300(0x71667cull, 0x6f89a4ull), kHabitatSize = 0xc;     // save root +: byte +0 bit 0 found, bit 1 scene shown, bit 2 new; u32 +4 trace bits
+constexpr uint64_t kMoveKnown = V300(0x6f5f48ull, 0x6d82f0ull), kMoveSize = 8;         // save root + id * 8: u8 bit 0 learned (ids 1..0x3c)
+constexpr uint64_t kEmoteKnown = V300(0x6f614cull, 0x6d84f4ull);                      // save root + id: u8 bit 0 learned (ids 1..0x64)
+constexpr uint64_t kBuildingBuilt = V300(0x758eacull, 0x73b1d4ull);                   // save root + id: u8 bit 0 built (ids 0..0x7f)
 constexpr uint32_t kCreatureMax = layout::kCreatureMax, kHabitatMax = layout::kHabitatMax, kMoveMax = 0x3c, kEmoteMax = 0x64;
 constexpr double kFlushEvery = 30.0;
 

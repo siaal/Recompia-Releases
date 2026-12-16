@@ -58,7 +58,7 @@ data class UiState(
     val sizes: Sizes = Sizes(),
     /** The last game session (length, first frame, driver fallback, failed starts with a custom driver). */
     val session: GameSession.Outcome? = null,
-    val supported: DumpScanner.Supported = DumpScanner.Supported(null, null, null, null),
+    val supported: DumpScanner.Supported = DumpScanner.Supported(emptyList()),
     /** "Check the cache" (a shader cache without setup.json): running, and its last result as a sentence. */
     val shaderChecking: Boolean = false,
     val shaderCheck: String? = null,
@@ -339,12 +339,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         /** dump_hashes.json: what this release supports. */
         fun loadSupported(ctx: Context): DumpScanner.Supported = runCatching {
-            val j = JSONObject(readText(ctx, "dump_hashes.json"))
-            val r = j.optJSONObject("romfs")
-            DumpScanner.Supported(
-                j.optString("main_build_id").lowercase().ifEmpty { null }, j.optString("version").ifEmpty { null },
-                r?.optLong("files")?.takeIf { it > 0 }, r?.optLong("bytes")?.takeIf { it > 0 },
-            )
-        }.getOrDefault(DumpScanner.Supported(null, null, null, null))
+            val arr = JSONObject(readText(ctx, "dump_hashes.json")).getJSONArray("builds")
+            DumpScanner.Supported((0 until arr.length()).map { i ->
+                val b = arr.getJSONObject(i)
+                val r = b.getJSONObject("romfs")
+                DumpScanner.Build(b.getString("id"), b.getString("main_build_id").lowercase(), b.getString("version"), r.getLong("files"), r.getLong("bytes"))
+            })
+        }.getOrDefault(DumpScanner.Supported(emptyList()))
     }
 }

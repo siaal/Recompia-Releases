@@ -15,9 +15,9 @@ namespace nxrt::games::pkp::play_detail {
 
 using layout::kPlayerManager;                 // qword: the player manager; + kManagerPlayer = the local player's character
 using layout::kManagerPlayer;
-constexpr uint64_t kMmScreen = 0x35aebf0;     // qword: + 0xf0 -> + 0x18 -> + 0x4340 / + 0x4344 = the screen size the pointer is unprojected with
+constexpr uint64_t kMmScreen = M(0x3732800);     // qword: + 0xf0 -> + 0x18 -> + 0x4340 / + 0x4344 = the screen size the pointer is unprojected with
 using layout::kMouseModeOn;                   // character: the game's mouse mode is on (u8)
-constexpr uint64_t kMmHitCell = 0xaa30;       // character: the pointer's hit cell (s16 x3); its valid flag is layout::kMouseHitValid
+constexpr uint64_t kMmHitCell = V300(0xb8c0ull, 0xaa30ull);      // character: the pointer's hit cell (s16 x3); its valid flag is layout::kMouseHitValid
 using layout::kMouseHitValid;
 using layout::kMouseSwingPos;                 // character: the swing tools' position under the pointer (vec4) and its flag
 using layout::kMouseSwingValid;

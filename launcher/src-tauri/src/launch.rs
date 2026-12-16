@@ -18,7 +18,7 @@ pub fn play(app: AppHandle, without_mods: Option<bool>) -> Result<(), String> {
     let _swap = updates.hold_swap();
     let (dir, cfg) = prepare(&app)?;
     play_run::prepare_singleplayer(&dir)?;
-    play::start(&app, &dir, &cfg, without_mods.unwrap_or(false), None)
+    play::start(&app, &dir, &cfg, without_mods.unwrap_or(false))
 }
 
 /// A one-off message for the player's toast (store.js `launcher-notice`).

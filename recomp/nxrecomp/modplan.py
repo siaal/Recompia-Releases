@@ -133,7 +133,9 @@ def plan_sites(plan, cfg, exefs, base_sites, log=print):
     from .sites import load_sites
     new, built, refused = {}, [], list(plan.refused)
     version = getattr(cfg, 'version', None)
-    if version and plan.game != version:
+    # a game with several supported builds lists every version name in `versions` (the points are checked against the code anyway)
+    versions = tuple(getattr(cfg, 'versions', None) or ((version,) if version else ()))
+    if versions and plan.game not in versions:
         refused += [(p.line, p.text(), 'the plan is for game %s, this is %s' % (plan.game or '?', version)) for p in plan.points]
         return new, built, refused
     specs = {m.name: m for m in cfg.modules}

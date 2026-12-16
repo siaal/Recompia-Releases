@@ -35,6 +35,7 @@
 // [pkp] game_taa = 1 (default 0: not proven) writes enable = 1 and, when the pattern count is below 2, 8 into the parameter block before the
 // game reads it; 2 also sets the TemporalAA3 pass switch at each of its render calls (only meaningful when the probe shows the pass exists).
 #include "render/pkp_taa.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_settings.h"
 
@@ -55,9 +56,9 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-constexpr uint64_t kCopySite = 0x2126a88;     // camera block copy 0x7102123e80, x20 = source
-constexpr uint64_t kJitterSite = 0x2574a18;   // jitter step in 0x71008b6254, x9 = the parameter block, x25 = the view object
-constexpr uint64_t kTaa3Render = 0x1e5389c;   // entry: TemporalAA3 pass render (x0 = pass; nothing happens unless byte +0xc)
+constexpr uint64_t kCopySite = M(0x226cd28);     // camera block copy 0x7102123e80, x20 = source
+constexpr uint64_t kJitterSite = M(0x26bab98);   // jitter step in 0x71008b6254, x9 = the parameter block, x25 = the view object
+constexpr uint64_t kTaa3Render = M(0x1f99b3c);   // entry: TemporalAA3 pass render (x0 = pass; nothing happens unless byte +0xc)
 constexpr uint64_t kEnable = 0x1a1c, kType = 0x1a20, kPattern = 0x1a2c;   // parameter block
 constexpr uint64_t kViewJitX = 0x1a24, kViewJitY = 0x1a28;                // view object
 constexpr uint64_t kPassSwitch = 0xc, kPassSlots = 79 * 4, kPassSize = 0x168;

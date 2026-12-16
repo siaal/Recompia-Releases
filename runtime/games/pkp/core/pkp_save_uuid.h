@@ -7,6 +7,9 @@
 // the owner stamps in CMNDAT (G00 and its backup B00; zlib from 0x130, end offset at +0x10) and the plain copy in S00/SYDAT. STGDAT has
 // none. A copy of the account folder is kept first, in <save dir>/uuid-backup/<time>/.
 #pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
 
 #include "core/pkp_feature.h"
 
@@ -14,6 +17,16 @@ namespace nxrt::games::pkp {
 
 // Runs once per process; does nothing when [pkp] uuid_repair = false, without a save, or when the save has another UUID. Logged.
 void save_uuid_repair();
+// The save's player identity from S00/SYDAT.BIN on disk: m_UserID (16 bytes at file 0x61, the same in SYDAT versions 9, 0x70 and
+// 0x13b: modding-docs coop-save/IDENTITY-RE.md) as 32 lowercase hex digits, and m_UserName (0x21 bytes at file 0x40, NUL-ended).
+// False with *why when there is no SYDAT, it is too short, or the UUID is all zero.
+bool save_identity(std::string* uuid_hex, std::string* name, std::string* why);
+// The player's look from G00/CMNDAT.BIN (or look-source/CMNDAT.BIN) on disk: m_CharacterCreate[0] (12 bytes: sex, hair, hat, bag,
+// upper, lower, shoes, then the hair, skin, hat, bag and shoes colours). False with *why when there is no CMNDAT or no look.
+bool save_look(std::vector<uint8_t>* look, std::string* why);
+// The player's in-game character name from G00/CMNDAT.BIN (or look-source/CMNDAT.BIN): m_PlayerName (9 x 0x19 B UTF-8 at 0x46e0cc).
+// False with *why when there is no CMNDAT or all 9 language slots are empty.
+bool save_character_name(std::string* name, std::string* why);
 // The registry's first feature: its install runs the repair, before the game is loaded (so before it reads its save).
 extern const Feature kSaveUuidFeature;
 

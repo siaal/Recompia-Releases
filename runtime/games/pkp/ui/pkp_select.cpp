@@ -34,7 +34,7 @@ using guest::wr;
 using screens::Kind;
 
 constexpr const char* kTag = "touch";
-constexpr uint16_t kMaxSound = 0x1c15;   // a select plays its cursor sound only for an id in 1..0x1c15; 0 / 0xffff: none
+constexpr uint16_t kMaxSound = V300(uint16_t{0x27cd}, uint16_t{0x1c15});  // a select plays its cursor sound only for an id in 1..0x1c15; 0 / 0xffff: none
 
 // The hand-over between the main thread and the tick. The tick holds the lock while it runs a request (a few guest calls), so a
 // poll never sees a taken request as neither pending nor finished.

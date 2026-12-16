@@ -58,6 +58,11 @@ class GameConfig:
     # Their loads are lifted as poll loads either way.
     spin_yield = False
 
+    def for_build(self, build_id):
+        """The config for the module whose build id (hex, as the NSO header has it; None when unknown) is given: a game that
+        supports several builds of a module returns one with that build's values (site lists, extra entries). Default: itself."""
+        return self
+
 
 REG_LOCALS = ('off', 'exact', 'aapcs', 'lean')
 

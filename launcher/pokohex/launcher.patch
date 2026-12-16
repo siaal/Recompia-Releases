@@ -12,6 +12,19 @@ index 33cfabd..b0bf221 100644
      <None Remove="Resources\byte\catalogue_dex.bin" />
      <EmbeddedResource Include="Resources\byte\catalogue_dex.bin" />
      <None Remove="Resources\byte\catalogue_residents.bin" />
+diff --git a/PokoHex.Core/Save/SaveFile.cs b/PokoHex.Core/Save/SaveFile.cs
+index 935fb2b..05eada2 100644
+--- a/PokoHex.Core/Save/SaveFile.cs
++++ b/PokoHex.Core/Save/SaveFile.cs
+@@ -32,7 +32,7 @@ public sealed class SaveFile
+         Layout = layout;
+         Inventory = Enumerable.Range(0, layout.InventoryCount)
+             .Select(i => new Item(Data.AsMemory(layout.InventoryOffset + (i * Item.SIZE), Item.SIZE),
+-                layout.Version == SaveLayout.Version381.Version,
++                layout.Version == SaveLayout.Version381.Version || layout.Version == SaveLayout.Version300.Version,
+                 layout.ObtainedItemsOffset != 0 ? Data.AsMemory(layout.ObtainedItemsOffset, SaveLayout.ObtainedItemsCount) : default)).ToArray();
+         Villagers = Enumerable.Range(0, layout.VillagerCount)
+             .Select(i => new Villager(i, Data.AsMemory(i * Villager.SIZE, Villager.SIZE),
 diff --git a/PokoHex.Core/Save/SaveFolder.cs b/PokoHex.Core/Save/SaveFolder.cs
 index c4df652..1b56b91 100644
 --- a/PokoHex.Core/Save/SaveFolder.cs
@@ -50,6 +63,196 @@ index c4df652..1b56b91 100644
      public static SaveFolder Read(string path)
      {
          path = Path.GetFullPath(path);
+diff --git a/PokoHex.Core/Save/SaveLayout.cs b/PokoHex.Core/Save/SaveLayout.cs
+index c937881..ce3e4ca 100644
+--- a/PokoHex.Core/Save/SaveLayout.cs
++++ b/PokoHex.Core/Save/SaveLayout.cs
+@@ -7,7 +7,8 @@ public sealed class SaveLayout
+     public const int MainInventoryCount = 120;
+     public const int ObtainedItemsCount = 4600;
+     public static readonly SaveLayout Version70 = new(0x02000046, 0x3EF3DC, 0x3ECF92, 0x3ED7C1); // 1.0.4
+-    public static readonly SaveLayout Version381 = new(0x0200017D, 0x470CED, 0x46E0E5, 0x46ECEA, 1050, 0x79824, 0x405047, 0x220F04, 0x46D080, 0x467E5E); // 2.0.1
++    public static readonly SaveLayout Version381 = new(0x0200017D, 0x470CED, 0x46E0E5, 0x46ECEA, 1050, 0x79824, 0x405047, 0x220F04, 0x46D080, 0x467E5E, 0x426EFF, 0x4256FF, 0x3FCB4C, 0x3FEE74, 0x402ED9); // 2.0.1
++    public static readonly SaveLayout Version300 = new(0x02000258, 0x47BAA5, 0x478A9A, 0x479AA2, 1050, 0x79824, 0x40F911, 0x227DEA, 0x477A35, 0x4727A7, 0x431848, 0x430048, 0x406E9E, 0x4091C6, 0x40D22B); // game 3.0.0
+ 
+     public uint Version { get; }
+     public int DataSize { get; }
+@@ -25,12 +26,12 @@ public sealed class SaveLayout
+     public int LifeCoinsOffset { get; }
+     public int PhotoHistoryOffset { get; }
+     public int PhotoStyleOffset => PhotoHistoryOffset == 0 ? 0 : PhotoHistoryOffset + PhotoHistory.SIZE;
+-    public int PokedexOffset => Version == Version381.Version ? 0x426EFF : 0;
+-    public int HabitatOffset => Version == Version381.Version ? 0x4256FF : 0;
+-    public int RecipeOffset => Version == Version381.Version ? 0x3FCB4C : 0;
+-    public int CookingOffset => Version == Version381.Version ? 0x3FEE74 : 0;
+-    public int ObtainedItemsOffset => Version == Version381.Version ? 0x402ED9 : 0;
+-    private SaveLayout(uint version, int dataSize, int playerNameOffset, int inventoryOffset, int villagerCount = 0, int villagerHomeOffset = 0, int playerAbilitiesOffset = 0, int functionFlagsOffset = 0, int lifeCoinsOffset = 0, int photoHistoryOffset = 0)
++    public int PokedexOffset { get; }
++    public int HabitatOffset { get; }
++    public int RecipeOffset { get; }
++    public int CookingOffset { get; }
++    public int ObtainedItemsOffset { get; }
++    private SaveLayout(uint version, int dataSize, int playerNameOffset, int inventoryOffset, int villagerCount = 0, int villagerHomeOffset = 0, int playerAbilitiesOffset = 0, int functionFlagsOffset = 0, int lifeCoinsOffset = 0, int photoHistoryOffset = 0, int pokedexOffset = 0, int habitatOffset = 0, int recipeOffset = 0, int cookingOffset = 0, int obtainedItemsOffset = 0)
+     {
+         Version = version;
+         DataSize = dataSize;
+@@ -42,12 +43,18 @@ public sealed class SaveLayout
+         FunctionFlagsOffset = functionFlagsOffset;
+         LifeCoinsOffset = lifeCoinsOffset;
+         PhotoHistoryOffset = photoHistoryOffset;
++        PokedexOffset = pokedexOffset;
++        HabitatOffset = habitatOffset;
++        RecipeOffset = recipeOffset;
++        CookingOffset = cookingOffset;
++        ObtainedItemsOffset = obtainedItemsOffset;
+     }
+ 
+     internal static SaveLayout GetLayout(uint version) => version switch
+     {
+         0x02000046 => Version70,
+         0x0200017D => Version381,
++        0x02000258 => Version300,
+         _ => throw new InvalidDataException("This save version is not supported."),
+     };
+ }
+diff --git a/PokoHex.Core/Save/ScreenshotSave.cs b/PokoHex.Core/Save/ScreenshotSave.cs
+index 820bb75..b830a3e 100644
+--- a/PokoHex.Core/Save/ScreenshotSave.cs
++++ b/PokoHex.Core/Save/ScreenshotSave.cs
+@@ -10,61 +10,95 @@ namespace PokoHex.Core;
+ public sealed class ScreenshotSave
+ {
+     public const uint Version = 0x04000006;
++    public const uint Version300 = 0x04000202;
+     public const int HeaderSize = 0x40;
+     public const int DataSize = 0x2DE7603;
+     public const int SlotCount = 187;
+     public const int ImageSize = 256000;
++    public const int Version300DataSize = 0x4EEE37D;
++    public const int Version300EntryCount = 324;
++    private const int Version300EntryStride = 234;
++    private const int Version300PoolSlots = 323;
+     private const int Metadata = SlotCount * 4;
+     private const int PoolSize = Metadata + SlotCount * PhotoEntry.SIZE;
+     private const int Pool = PoolSize + 8;
+     private const int PoolLength = SlotCount * ImageSize;
+     private readonly byte[] Original;
+     private readonly byte[] Raw;
++    private readonly int EntryStride;
++    private readonly int EntryCount;
++    private readonly int PoolOffset;
++    private readonly int PoolSlots;
+     private readonly Dictionary<int, byte[]> Changed = [];
+     public PhotoEntry[] Entries { get; }
+     public ReadOnlyMemory<byte> Data => Raw;
+     public bool IsEdited => Changed.Count != 0;
+ 
+-    private ScreenshotSave(byte[] original, byte[] raw)
++    private ScreenshotSave(byte[] original, byte[] raw, uint version)
+     {
+         Original = original;
+         Raw = raw;
+-        if (ReadUInt64LittleEndian(raw.AsSpan(PoolSize)) != PoolLength ||
+-            ReadUInt64LittleEndian(raw.AsSpan(Pool + PoolLength)) > ImageSize ||
+-            ReadUInt64LittleEndian(raw.AsSpan(Pool + PoolLength + 8)) != ImageSize)
++        var version300 = version == Version300;
++        EntryStride = version300 ? Version300EntryStride : PhotoEntry.SIZE;
++        EntryCount = version300 ? Version300EntryCount : SlotCount;
++        PoolOffset = version300 ? 0x12B64 : Pool;
++        PoolSlots = version300 ? Version300PoolSlots : SlotCount;
++        if ((version300 && ReadUInt64LittleEndian(raw.AsSpan(PoolOffset - 8)) != PoolLength) ||
++            (!version300 && ReadUInt64LittleEndian(raw.AsSpan(PoolSize)) != PoolLength) ||
++            ReadUInt64LittleEndian(raw.AsSpan(PoolOffset + PoolLength)) > ImageSize ||
++            ReadUInt64LittleEndian(raw.AsSpan(PoolOffset + PoolLength + 8)) != ImageSize ||
++            (version300 && raw.Length < PoolOffset + PoolSlots * ImageSize))
+             throw new InvalidDataException("The photo allocation is not supported.");
+-        Entries = Enumerable.Range(0, SlotCount).Select(i =>
+-            new PhotoEntry(i, raw.AsMemory(Metadata + i * PhotoEntry.SIZE, PhotoEntry.SIZE))).ToArray();
+-        if (Entries.Any(z => !z.IsEmpty && z.Slot >= SlotCount))
++        Entries = Enumerable.Range(0, EntryCount).Select(i =>
++            new PhotoEntry(i, raw.AsMemory(Metadata + i * EntryStride, PhotoEntry.SIZE))).ToArray();
++        if (Entries.Any(z => !z.IsEmpty && z.Slot >= (ulong)PoolSlots))
+             throw new InvalidDataException("A photo reference is outside the image buffer.");
+     }
+ 
+     public static ScreenshotSave Read(byte[] data)
+     {
++        var version = data.Length >= 8 ? ReadUInt32LittleEndian(data.AsSpan(4)) : 0;
+         if (data.Length < HeaderSize || ReadUInt32LittleEndian(data) != 0x31227687 ||
+-            ReadUInt32LittleEndian(data.AsSpan(4)) != Version || ReadUInt32LittleEndian(data.AsSpan(8)) != 0x40001)
++            version is not (Version or Version300) || ReadUInt32LittleEndian(data.AsSpan(8)) != 0x40001)
+             throw new InvalidDataException("This photo save version is not supported.");
+         var length = ReadInt32LittleEndian(data.AsSpan(0x10));
+         if (length <= HeaderSize || length > data.Length)
+             throw new InvalidDataException("The compressed photo length is invalid.");
+         using var input = new MemoryStream(data, HeaderSize, length - HeaderSize, false);
+         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+-        var raw = new byte[DataSize];
++        var raw = new byte[version == Version300 ? Version300DataSize : DataSize];
+         zlib.ReadExactly(raw);
+         if (zlib.ReadByte() != -1)
+             throw new InvalidDataException("The photo save layout is not supported.");
+-        return new ScreenshotSave((byte[])data.Clone(), raw);
++        return new ScreenshotSave((byte[])data.Clone(), raw, version);
+     }
+ 
+     public ReadOnlyMemory<byte> GetImage(PhotoEntry entry)
+     {
+         if (entry.IsEmpty || !Entries.Contains(entry))
+             return ReadOnlyMemory<byte>.Empty;
+-        var word = ReadUInt32LittleEndian(Raw.AsSpan((int)entry.Slot * 4));
+-        var size = (int)(word & 0x0FFFFFFF);
+-        if ((word >> 28) != 0 || size is < 4 or > ImageSize)
+-            return ReadOnlyMemory<byte>.Empty;
+-        var data = Raw.AsMemory(Pool + (int)entry.Slot * ImageSize, size);
++        var slot = (int)entry.Slot;
++        int size;
++        int offset;
++        if (slot < SlotCount)
++        {
++            var word = ReadUInt32LittleEndian(Raw.AsSpan(slot * 4));
++            size = (int)(word & 0x0FFFFFFF);
++            if ((word >> 28) != 0 || size is < 4 or > ImageSize)
++                return ReadOnlyMemory<byte>.Empty;
++            offset = PoolOffset + slot * ImageSize;
++        }
++        else
++        {
++            var block = PoolOffset + slot * ImageSize;
++            var allocatedSize = ReadUInt64LittleEndian(Raw.AsSpan(block));
++            if (allocatedSize is < 4 or > ImageSize - 16 ||
++                ReadUInt64LittleEndian(Raw.AsSpan(block + 8)) != ImageSize)
++                return ReadOnlyMemory<byte>.Empty;
++            size = (int)allocatedSize;
++            offset = block + 16;
++        }
++        var data = Raw.AsMemory(offset, size);
+         return data.Span[0] == 0xFF && data.Span[1] == 0xD8 && data.Span[^2] == 0xFF && data.Span[^1] == 0xD9
+             ? data : ReadOnlyMemory<byte>.Empty;
+     }
+diff --git a/PokoHex.Core/Structures/PhotoStyleHistory.cs b/PokoHex.Core/Structures/PhotoStyleHistory.cs
+index fde88d0..ec72d02 100644
+--- a/PokoHex.Core/Structures/PhotoStyleHistory.cs
++++ b/PokoHex.Core/Structures/PhotoStyleHistory.cs
+@@ -14,4 +14,18 @@ public sealed class PhotoStyleHistory(Memory<byte> raw)
+         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, filters ? FilterCount : FrameCount);
+         return index == 0 || (raw.Span[(filters ? FrameCount : 0) + index] & 1) != 0;
+     }
++
++    public void SetUnlocked(int index, bool value, bool filters = false)
++    {
++        ArgumentOutOfRangeException.ThrowIfNegative(index);
++        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, filters ? FilterCount : FrameCount);
++        if (index == 0)
++        {
++            if (!value)
++                throw new ArgumentOutOfRangeException(nameof(index), "The default style cannot be locked.");
++            return;
++        }
++        var offset = (filters ? FrameCount : 0) + index;
++        raw.Span[offset] = value ? (byte)(raw.Span[offset] | 1) : (byte)(raw.Span[offset] & ~1);
++    }
+ }
 diff --git a/PokoHex.Core/Util/ResourceUtil.cs b/PokoHex.Core/Util/ResourceUtil.cs
 index 88b3f0c..e551cb0 100644
 --- a/PokoHex.Core/Util/ResourceUtil.cs
@@ -115,10 +318,10 @@ index 0000000..9412c8d
 +</Project>
 diff --git a/PokoHex.Extract/Program.cs b/PokoHex.Extract/Program.cs
 new file mode 100644
-index 0000000..c95fbf4
+index 0000000..30d1ed8
 --- /dev/null
 +++ b/PokoHex.Extract/Program.cs
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,69 @@
 +using System;
 +using System.IO;
 +using PokoHex.Parsing;
@@ -135,12 +338,35 @@ index 0000000..c95fbf4
 +{
 +    public static int Main(string[] args)
 +    {
-+        if (args is ["--check", var folder])
-+            return GameDataExporter.ReadManifest(folder) != null ? 0 : 1;
++        if (args is ["--browse", var game, var folder])
++        {
++            try
++            {
++                var last = -1;
++                var count = GameTextureBrowser.Export(game, folder, (done, total) =>
++                {
++                    var percent = done * 100 / total;
++                    if (percent == last)
++                        return;
++                    last = percent;
++                    Console.Out.WriteLine($"@progress {done} {total}");
++                });
++                Console.Out.WriteLine($"@done {count}");
++                return 0;
++            }
++            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
++            {
++                Console.Error.WriteLine(e.Message);
++                return 1;
++            }
++        }
++        if (args is ["--check", var checkFolder])
++            return GameDataExporter.ReadManifest(checkFolder) != null ? 0 : 1;
 +        if (args.Length != 2)
 +        {
 +            Console.Error.WriteLine("usage: pokohex-extract <game dump or romfs> <output folder>");
 +            Console.Error.WriteLine("       pokohex-extract --check <output folder>");
++            Console.Error.WriteLine("       pokohex-extract --browse <game dump or romfs> <output folder>");
 +            return 2;
 +        }
 +        try
@@ -167,10 +393,10 @@ index 0000000..c95fbf4
 +}
 diff --git a/PokoHex.Parsing/AssetStore.cs b/PokoHex.Parsing/AssetStore.cs
 new file mode 100644
-index 0000000..5128cee
+index 0000000..8be6cd0
 --- /dev/null
 +++ b/PokoHex.Parsing/AssetStore.cs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,153 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -196,6 +422,16 @@ index 0000000..5128cee
 +    private readonly Dictionary<ushort, FileStream?> Open = [];
 +
 +    private readonly record struct Asset(uint Type, long Offset, ushort File);
++
++    public IReadOnlyList<uint> GetIds(uint type)
++    {
++        var result = new List<uint>();
++        foreach (var (id, asset) in Assets)
++            if (asset.Type == type)
++                result.Add(id);
++        result.Sort();
++        return result;
++    }
 +
 +    public AssetStore(string romfs)
 +    {
@@ -294,7 +530,7 @@ index 0000000..5128cee
 +        if (DataFiles.TryGetValue(index, out var hash))
 +        {
 +            var name = $"0x{hash:x8}.fdata";
-+            foreach (var folder in new[] { "", "MountPoint_1", "MountPoint_2" })
++            foreach (var folder in new[] { "", "MountPoint_1", "MountPoint_2", "MountPoint_3" })
 +            {
 +                var path = Path.Combine(Root, folder, name);
 +                if (File.Exists(path))
@@ -316,11 +552,11 @@ index 0000000..5128cee
 +}
 diff --git a/PokoHex.Parsing/Data/pictures.tsv b/PokoHex.Parsing/Data/pictures.tsv
 new file mode 100644
-index 0000000..41c1082
+index 0000000..bf069f6
 --- /dev/null
 +++ b/PokoHex.Parsing/Data/pictures.tsv
-@@ -0,0 +1,2244 @@
-+# Where PokoHex's pictures are in the game's asset store (game 2.0.1): set, file, sprite table id, texture id, sprite name.
+@@ -0,0 +1,2308 @@
++# Where PokoHex's pictures are in the game's asset store: set, file, sprite table id, texture id, sprite name.
 +# Numbers and the game's internal sprite names only; the pixels are read from the player's own romfs.
 +items	item_0006	E521F5D2	9EF1BD1D	item_0006_m
 +items	item_0007	12FA9031	D8BC5EFC	item_0007_m
@@ -2315,6 +2551,30 @@ index 0000000..41c1082
 +villagers	villager_0376	9D7DE804	0672984F	icon_poke_1036_00_00_00
 +villagers	villager_0377	8DEF1061	6CD8772C	icon_poke_1121_00_00_00
 +villagers	villager_0378	DBAE8862	274E17AD	icon_poke_1122_00_00_00
++villagers	villager_0379	AC6E44E6	CB48B631	icon_poke_0225_00_00_00
++villagers	villager_0380	81BF79E6	FB7C6B31	icon_poke_0742_00_00_00
++villagers	villager_0381	CF7EF1E7	B5F20BB2	icon_poke_0743_00_00_00
++villagers	villager_0382	C230E080	FF8D2ECB	icon_poke_0010_00_00_00
++villagers	villager_0383	0FF05881	BA02CF4C	icon_poke_0011_00_00_00
++villagers	villager_0384	5DAFD082	74786FCD	icon_poke_0012_00_00_00
++villagers	villager_0385	6DD5DB9D	137E4068	icon_poke_0084_00_00_00
++villagers	villager_0386	BB95539E	CDF3E0E9	icon_poke_0085_00_00_00
++villagers	villager_0387	E6AA1D2C	A917A177	icon_poke_0209_00_00_00
++villagers	villager_0388	A94FE902	20F8C84D	icon_poke_0210_00_00_00
++villagers	villager_0389	1E7E6964	2BAAC9AF	icon_poke_0300_00_00_00
++villagers	villager_0390	6C3DE165	E6206A30	icon_poke_0301_00_00_00
++villagers	villager_0391	31C2D063	7500882E	icon_poke_0387_00_00_00
++villagers	villager_0392	7F824864	2F7628AF	icon_poke_0388_00_00_00
++villagers	villager_0393	CD41C065	E9EBC930	icon_poke_0389_00_00_00
++villagers	villager_0394	7311CCA5	402BF570	icon_poke_0488_00_00_00
++villagers	villager_0395	6D1D416A	38D294B5	icon_poke_0548_00_00_00
++villagers	villager_0396	BADCB96B	F3483536	icon_poke_0549_00_00_00
++villagers	villager_0397	8B59C64E	8DBD2B99	icon_poke_0717_00_00_00
++villagers	villager_0398	D9193E4F	4832CC1A	icon_poke_0718_00_00_00
++villagers	villager_0399	26D8B650	02A86C9B	icon_poke_0719_00_00_00
++villagers	villager_0400	079B6AAC	85CBAEF7	icon_poke_0924_00_00_00
++villagers	villager_0401	4122ED46	DA608E91	icon_poke_0925_11_00_00_nh
++reactions	reaction_0003	93663AF2	0365923D	259_prt_heart_0
 +reactions	reaction_0006	F552E8CF	24E5B69A	icon_emote_001
 +reactions	reaction_0007	F552E8CF	24E5B69A	icon_emote_002
 +reactions	reaction_0008	F552E8CF	24E5B69A	icon_emote_003
@@ -2362,6 +2622,30 @@ index 0000000..41c1082
 +reactions	reaction_0087	1AF17E9E	001D8BE9	icon_emote_045
 +reactions	reaction_0093	1AF17E9E	001D8BE9	icon_emote_046
 +reactions	reaction_0095	1AF17E9E	001D8BE9	icon_emote_047
++reactions	reaction_0097	A321BE7D	F0EE9348	icon_emote_062
++reactions	reaction_0098	A321BE7D	F0EE9348	icon_emote_063
++reactions	reaction_0099	A321BE7D	F0EE9348	icon_emote_064
++reactions	reaction_0100	A321BE7D	F0EE9348	icon_emote_065
++reactions	reaction_0101	A321BE7D	F0EE9348	icon_emote_066
++reactions	reaction_0102	A321BE7D	F0EE9348	icon_emote_067
++reactions	reaction_0103	A321BE7D	F0EE9348	icon_emote_068
++reactions	reaction_0104	A321BE7D	F0EE9348	icon_emote_069
++reactions	reaction_0105	A321BE7D	F0EE9348	icon_emote_070
++reactions	reaction_0106	A321BE7D	F0EE9348	icon_emote_071
++reactions	reaction_0117	A321BE7D	F0EE9348	icon_emote_049
++reactions	reaction_0118	A321BE7D	F0EE9348	icon_emote_052
++reactions	reaction_0119	A321BE7D	F0EE9348	icon_emote_048
++reactions	reaction_0120	A321BE7D	F0EE9348	icon_emote_051
++reactions	reaction_0121	A321BE7D	F0EE9348	icon_emote_050
++reactions	reaction_0122	A321BE7D	F0EE9348	icon_emote_053
++reactions	reaction_0123	A321BE7D	F0EE9348	icon_emote_056
++reactions	reaction_0124	A321BE7D	F0EE9348	icon_emote_058
++reactions	reaction_0125	A321BE7D	F0EE9348	icon_emote_054
++reactions	reaction_0126	A321BE7D	F0EE9348	icon_emote_060
++reactions	reaction_0127	A321BE7D	F0EE9348	icon_emote_057
++reactions	reaction_0128	A321BE7D	F0EE9348	icon_emote_059
++reactions	reaction_0129	A321BE7D	F0EE9348	icon_emote_055
++reactions	reaction_0130	A321BE7D	F0EE9348	icon_emote_061
 +skills	skill_0001	F552E8CF	24E5B69A	icon_skill_001
 +skills	skill_0002	F552E8CF	24E5B69A	icon_skill_002
 +skills	skill_0003	F552E8CF	24E5B69A	icon_skill_003
@@ -2531,9 +2815,17 @@ index 0000000..41c1082
 +photo	photo_frame_25	323417EA	B3D8AB35	icon_photo_frame_25
 +photo	photo_frame_26	CB1B8379	F5AA3644	icon_photo_frame_26
 +photo	photo_frame_27	8C2C23F7	50AAC5C2	icon_photo_frame_27
++photo	photo_frame_28	4D3CC475	DBF66FD8	icon_photo_frame_28
 +photo	photo_frame_29	FDECE535	2509D600	icon_photo_frame_29
 +photo	photo_frame_30	EF5B0F1F	B71D84EA	icon_photo_frame_30
 +photo	photo_frame_31	283B6FBE	214D0D09	icon_photo_frame_31
++photo	photo_frame_32	E94C103C	AC98B71F	icon_photo_frame_32
++photo	photo_frame_33	222C70DB	16C83F3E	icon_photo_frame_33
++photo	photo_frame_34	5B0CD17A	80F7C75D	icon_photo_frame_34
++photo	photo_frame_35	93ED3219	EB274F7C	icon_photo_frame_35
++photo	photo_frame_36	CCCD92B8	5556D79B	icon_photo_frame_36
++photo	photo_frame_37	05ADF357	BF865FBA	icon_photo_frame_37
++photo	photo_frame_38	3E8E53F6	29B5E7D9	icon_photo_frame_38
 +photo	photo_frame_full_01	34BF3F04	29F76F4F	still_photoframe_01
 +photo	photo_frame_full_02	C8FDAEA3	B6E4866E	still_photoframe_02
 +photo	photo_frame_full_03	5D3C1E42	43D19D8D	still_photoframe_03
@@ -2561,12 +2853,20 @@ index 0000000..41c1082
 +photo	photo_frame_full_25	FAA43E82	A8D3DDCD	still_photoframe_25
 +photo	photo_frame_full_26	54A79211	25F550DC	still_photoframe_26
 +photo	photo_frame_full_27	15B8328F	80F5E05A	still_photoframe_27
++photo	photo_frame_full_28	D6C8D30D	DBF66FD8	still_photoframe_28
 +photo	photo_frame_full_29	8778F3CD	5554F098	still_photoframe_29
 +photo	photo_frame_full_30	78E71DB7	E7689F82	still_photoframe_30
 +photo	photo_frame_full_31	B1C77E56	519827A1	still_photoframe_31
++photo	photo_frame_full_32	72D81ED4	AC98B71F	still_photoframe_32
++photo	photo_frame_full_33	ABB87F73	16C83F3E	still_photoframe_33
++photo	photo_frame_full_34	E498E012	80F7C75D	still_photoframe_34
++photo	photo_frame_full_35	1D7940B1	EB274F7C	still_photoframe_35
++photo	photo_frame_full_36	5659A150	5556D79B	still_photoframe_36
++photo	photo_frame_full_37	8F3A01EF	BF865FBA	still_photoframe_37
++photo	photo_frame_full_38	C81A628E	29B5E7D9	still_photoframe_38
 diff --git a/PokoHex.Parsing/Data/villager_portraits.txt b/PokoHex.Parsing/Data/villager_portraits.txt
 new file mode 100644
-index 0000000..9a97394
+index 0000000..8921e5a
 --- /dev/null
 +++ b/PokoHex.Parsing/Data/villager_portraits.txt
 @@ -0,0 +1,1051 @@
@@ -2792,7 +3092,7 @@ index 0000000..9a97394
 +125
 +312
 +275
-+0
++379
 +75
 +77
 +85
@@ -3159,8 +3459,8 @@ index 0000000..9a97394
 +350
 +351
 +352
-+0
-+0
++380
++381
 +374
 +375
 +353
@@ -3185,26 +3485,26 @@ index 0000000..9a97394
 +0
 +0
 +0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
-+0
++382
++383
++384
++385
++386
++387
++388
++389
++390
++391
++392
++393
++394
++395
++396
++397
++398
++399
++400
++401
 +0
 +0
 +0
@@ -3622,10 +3922,10 @@ index 0000000..9a97394
 +0
 +0
 diff --git a/PokoHex.Parsing/GameAbilityDumper.cs b/PokoHex.Parsing/GameAbilityDumper.cs
-index 1ad11b1..cb0de1c 100644
+index 1ad11b1..4f0b1f6 100644
 --- a/PokoHex.Parsing/GameAbilityDumper.cs
 +++ b/PokoHex.Parsing/GameAbilityDumper.cs
-@@ -15,10 +15,14 @@ public static class GameAbilityDumper
+@@ -15,22 +15,37 @@ public static class GameAbilityDumper
          {"es", 5}, {"zht", 6}, {"ko", 7}, {"zhs", 8},
      };
  
@@ -3635,25 +3935,78 @@ index 1ad11b1..cb0de1c 100644
 +    public static IEnumerable<string> LanguageCodes => Languages.Keys;
  
 -    private static string[] ReadNames(string path, string language, int first, int count, int capacity)
-+    public static string[] GetSkillList(string path, string language = GameLanguage.DefaultLanguage) => ReadTextTable(path, language, 4942, 61, PlayerAbilities.SkillCount);
-+    public static string[] GetReactionList(string path, string language = GameLanguage.DefaultLanguage) => ReadTextTable(path, language, 2332, 128, PlayerAbilities.ReactionCount);
++    public static string[] GetSkillList(string path, string language = GameLanguage.DefaultLanguage) => ReadTextTable(path, language, 4942, 5220, 61, PlayerAbilities.SkillCount);
++    public static string[] GetReactionList(string path, string language = GameLanguage.DefaultLanguage)
++    {
++        var reactions = ReadTextTable(path, language, 2332, 2538, 128, PlayerAbilities.ReactionCount, 254);
++        using var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path));
++        if (archive.EntryCount == 12897)
++        {
++            var symbols = ReadTextTable(path, language, 2332, 5373, 128, PlayerAbilities.ReactionCount);
++            Array.Copy(symbols, 1, reactions, 1, 5);
++        }
++        return reactions;
++    }
 +
 +    /// <summary>Reads a text table (u32 count, u32 version 2, then one 8-byte field per string) for <paramref name="language"/>.</summary>
-+    internal static string[] ReadTextTable(string path, string language, int first, int count, int capacity)
++    internal static string[] ReadTextTable(string path, string language, int first, int first300, int count, int capacity, int? count300 = null)
      {
          if (!Languages.TryGetValue(language, out var shift))
              throw new ArgumentException("This language is not supported.", nameof(language));
+         using var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path));
+-        if (archive.EntryCount != 12298)
++        if (archive.EntryCount is not (12298 or 12897))
+             throw new InvalidDataException("The player ability tables are not supported for this game version.");
+-        var data = archive.Read(first + shift);
+-        if (data.Length < 64 + count * 8 || ReadInt32LittleEndian(data) != count || ReadInt32LittleEndian(data.AsSpan(4)) != 2)
++        var tableCount = archive.EntryCount == 12897 ? count300 ?? count : count;
++        var data = archive.Read((archive.EntryCount == 12897 ? first300 : first) + shift);
++        if (data.Length < 64 + tableCount * 8 || ReadInt32LittleEndian(data) != tableCount || ReadInt32LittleEndian(data.AsSpan(4)) != 2)
+             throw new InvalidDataException("The player ability text table is not supported.");
+         var result = new string[capacity];
+         Array.Fill(result, string.Empty);
+-        for (int i = 0; i < count; i++)
++        for (int i = 0; i < tableCount; i++)
+         {
+             var field = 64 + i * 8;
+             var offset = (long)field + ReadUInt32LittleEndian(data.AsSpan(field));
+@@ -40,7 +55,8 @@ public static class GameAbilityDumper
+             var end = text.IndexOf((byte)0);
+             if (end < 0)
+                 throw new InvalidDataException("The ability name is not terminated.");
+-            result[i] = new UTF8Encoding(false, true).GetString(text[..end]);
++            if (i < capacity)
++                result[i] = new UTF8Encoding(false, true).GetString(text[..end]);
+         }
+         return result;
+     }
 diff --git a/PokoHex.Parsing/GameCatalogueDumper.cs b/PokoHex.Parsing/GameCatalogueDumper.cs
-index fa6dbdc..0e0f15c 100644
+index fa6dbdc..ba6284f 100644
 --- a/PokoHex.Parsing/GameCatalogueDumper.cs
 +++ b/PokoHex.Parsing/GameCatalogueDumper.cs
-@@ -30,6 +30,32 @@ public static class GameCatalogueDumper
-     public static byte[] GetRecipeMap(string path) => GetItemMap(path, 493, Catalogue.RecipeCount, 44, 18, 0);
-     public static byte[] GetCookingMap(string path) => GetItemMap(path, 490, Catalogue.CookingCount, 20, 0, 4);
+@@ -11,7 +11,7 @@ public static class GameCatalogueDumper
+ {
+     public static byte[] GetPokedexMap(string path)
+     {
+-        var table = ReadTable(path, 1066, 1024, 3, 104);
++        var table = ReadTable(path, 1066, 1186, 1024, 3, 104);
+         var result = new byte[Catalogue.PokedexCount * 2];
+         result.AsSpan().Fill(0xFF);
+         for (int i = 0; i < 1024; i++)
+@@ -27,17 +27,44 @@ public static class GameCatalogueDumper
+         return result;
+     }
  
+-    public static byte[] GetRecipeMap(string path) => GetItemMap(path, 493, Catalogue.RecipeCount, 44, 18, 0);
+-    public static byte[] GetCookingMap(string path) => GetItemMap(path, 490, Catalogue.CookingCount, 20, 0, 4);
++    public static byte[] GetRecipeMap(string path) => GetItemMap(path, 493, 551, Catalogue.RecipeCount, 44, 18, 0);
++    public static byte[] GetCookingMap(string path) => GetItemMap(path, 490, 548, Catalogue.CookingCount, 20, 0, 4);
+ 
+-    private static byte[] GetItemMap(string path, int index, int count, int stride, int offset, int padding)
 +    public static byte[] GetResidentMap(string path)
-+    {
-+        var table = ReadTable(path, 469, 1024, 3, 48);
+     {
+-        var table = ReadTable(path, index, count, 0, stride, padding);
++        var table = ReadTable(path, 469, 519, 1024, 3, 48);
 +        var dex = GetPokedexMap(path);
 +        var rowToSlot = new ushort[1024];
 +        rowToSlot.AsSpan().Fill(ushort.MaxValue);
@@ -3677,15 +4030,79 @@ index fa6dbdc..0e0f15c 100644
 +        return result;
 +    }
 +
-     private static byte[] GetItemMap(string path, int index, int count, int stride, int offset, int padding)
++    private static byte[] GetItemMap(string path, int index, int index300, int count, int stride, int offset, int padding)
++    {
++        var table = ReadTable(path, index, index300, count, 0, stride, padding);
+         var result = new byte[count * 2];
++        var itemCount = GameItemDumper.GetItemCount(path);
+         for (int i = 0; i < count; i++)
+         {
+             var item = ReadUInt16LittleEndian(table.AsSpan(64 + i * stride + offset));
+-            if (item >= 4600)
++            if (item >= itemCount)
+                 throw new InvalidDataException("The recipe item is outside the supported item table.");
+             WriteUInt16LittleEndian(result.AsSpan(i * 2), item);
+         }
+@@ -46,7 +73,7 @@ public static class GameCatalogueDumper
+ 
+     public static string[] GetPokedexList(string path, string language = GameLanguage.DefaultLanguage)
      {
-         var table = ReadTable(path, index, count, 0, stride, padding);
+-        var names = ReadNames(path, 4933 + GetLanguage(language), 1024, 8);
++        var names = ReadNames(path, 4933 + GetLanguage(language), 5211 + GetLanguage(language), 1024, 8);
+         var map = GetPokedexMap(path);
+         var result = new string[Catalogue.PokedexCount];
+         for (int i = 0; i < result.Length; i++)
+@@ -57,7 +84,8 @@ public static class GameCatalogueDumper
+         return result;
+     }
+ 
+-    public static string[] GetHabitatList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, 4537 + GetLanguage(language), 501, 12);
++    public static string[] GetHabitatList(string path, string language = GameLanguage.DefaultLanguage) =>
++        ReadNames(path, 4537 + GetLanguage(language), 4797 + GetLanguage(language), 501, 12);
+ 
+     private static int GetLanguage(string language) => language switch
+     {
+@@ -66,10 +94,10 @@ public static class GameCatalogueDumper
+         _ => throw new ArgumentException("This language is not supported.", nameof(language)),
+     };
+ 
+-    private static string[] ReadNames(string path, int index, int count, int stride)
++    private static string[] ReadNames(string path, int index, int index300, int count, int stride)
+     {
+         using var archive = OpenArchive(path);
+-        var data = archive.Read(index);
++        var data = archive.Read(archive.EntryCount == 12897 ? index300 : index);
+         if (data.Length < 64 + count * stride || ReadInt32LittleEndian(data) != count || ReadInt32LittleEndian(data.AsSpan(4)) != 2)
+             throw new InvalidDataException("The catalogue text table is not supported.");
+         var result = new string[count];
+@@ -89,10 +117,10 @@ public static class GameCatalogueDumper
+         return result;
+     }
+ 
+-    private static byte[] ReadTable(string path, int index, int count, int version, int stride, int padding = 0)
++    private static byte[] ReadTable(string path, int index, int index300, int count, int version, int stride, int padding = 0)
+     {
+         using var archive = OpenArchive(path);
+-        var data = archive.Read(index);
++        var data = archive.Read(archive.EntryCount == 12897 ? index300 : index);
+         if (data.Length != 64 + count * stride + padding || ReadInt32LittleEndian(data) != count || ReadInt32LittleEndian(data.AsSpan(4)) != version)
+             throw new InvalidDataException("The catalogue parameter table is not supported.");
+         return data;
+@@ -101,7 +129,7 @@ public static class GameCatalogueDumper
+     private static GameArchive OpenArchive(string path)
+     {
+         var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path));
+-        if (archive.EntryCount == 12298)
++        if (archive.EntryCount is 12298 or 12897)
+             return archive;
+         archive.Dispose();
+         throw new InvalidDataException("The catalogue data version is not supported.");
 diff --git a/PokoHex.Parsing/GameDataExporter.cs b/PokoHex.Parsing/GameDataExporter.cs
 new file mode 100644
-index 0000000..6e0bff4
+index 0000000..9641bee
 --- /dev/null
 +++ b/PokoHex.Parsing/GameDataExporter.cs
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,111 @@
 +using System;
 +using System.Buffers.Binary;
 +using System.Globalization;
@@ -3694,6 +4111,7 @@ index 0000000..6e0bff4
 +using System.Reflection;
 +using System.Text.Json;
 +using System.Text.Json.Serialization;
++using PokoHex.Core;
 +
 +namespace PokoHex.Parsing;
 +
@@ -3705,11 +4123,11 @@ index 0000000..6e0bff4
 +public static class GameDataExporter
 +{
 +    /// <summary>Raised when what the export writes changes, so a folder written by an older exporter is made again.</summary>
-+    public const int Version = 2;
++    public const int Version = 8;
 +
 +    public const string ManifestName = "manifest.json";
 +
-+    public sealed record Manifest(int Version, string[] Text, string[] Byte, string[] Images);
++    public sealed record Manifest(int Version, string[] Text, string[] Byte, string[] Images, bool? MapSupported = null);
 +
 +    /// <param name="path">The game dump folder holding romfs, or romfs itself.</param>
 +    /// <param name="destination">The folder to write; written beside it first, so a stopped export never leaves a half folder.</param>
@@ -3724,22 +4142,30 @@ index 0000000..6e0bff4
 +        if (Directory.Exists(work))
 +            Directory.Delete(work, true);
 +        Directory.CreateDirectory(work);
++        using var archive = new GameArchive(romfs);
++        var hasVersion300 = archive.EntryCount == 12897;
 +
 +        GameItemDumper.UpdateDumps(romfs, work);
 +        GameAbilityDumper.UpdateDumps(romfs, work);
 +        GameNameDumper.UpdateDumps(romfs, work);
-+        GameMapDumper.UpdateDumps(romfs, work);
++        if (!hasVersion300)
++            GameMapDumper.UpdateDumps(romfs, work);
 +        GameCatalogueDumper.UpdateDumps(romfs, work);
 +        GamePhotoDumper.UpdateDumps(romfs, work);
 +        var bytes = Path.Combine(work, "byte");
-+        File.WriteAllBytes(Path.Combine(bytes, "map_buildings.bin"), GameBuildingDumper.GetBuildingList(romfs));
-+        File.WriteAllBytes(Path.Combine(bytes, "item_paint.bin"), GamePaintDumper.GetPaintList(romfs));
-+        File.WriteAllBytes(Path.Combine(bytes, "item_menuicon.bin"), GamePictureDumper.GetItemMenuIcons());
++        if (hasVersion300)
++            File.WriteAllBytes(Path.Combine(bytes, "item_paint.bin"), new byte[ItemPaintInfo.ItemCount]);
++        else
++        {
++            File.WriteAllBytes(Path.Combine(bytes, "map_buildings.bin"), GameBuildingDumper.GetBuildingList(romfs));
++            File.WriteAllBytes(Path.Combine(bytes, "item_paint.bin"), GamePaintDumper.GetPaintList(romfs));
++        }
++        File.WriteAllBytes(Path.Combine(bytes, "item_menuicon.bin"), GamePictureDumper.GetItemMenuIcons(romfs));
 +        File.WriteAllBytes(Path.Combine(bytes, "villager_portrait.bin"), GetVillagerPortraits());
 +        File.WriteAllBytes(Path.Combine(bytes, "catalogue_residents.bin"), GameCatalogueDumper.GetResidentMap(romfs));
 +        GamePictureDumper.UpdateDumps(romfs, work, progress);
 +
-+        var manifest = new Manifest(Version, List(work, "text"), List(work, "byte"), List(work, "images"));
++        var manifest = new Manifest(Version, List(work, "text"), List(work, "byte"), List(work, "images"), !hasVersion300);
 +        File.WriteAllText(Path.Combine(work, ManifestName), JsonSerializer.Serialize(manifest, ManifestJson.Default.Manifest));
 +
 +        if (Directory.Exists(destination))
@@ -3788,12 +4214,103 @@ index 0000000..6e0bff4
 +// Source-generated, so the extractor can be published trimmed.
 +[JsonSerializable(typeof(GameDataExporter.Manifest))]
 +internal sealed partial class ManifestJson : JsonSerializerContext;
+diff --git a/PokoHex.Parsing/GameItemDumper.cs b/PokoHex.Parsing/GameItemDumper.cs
+index a352274..6f6ce92 100644
+--- a/PokoHex.Parsing/GameItemDumper.cs
++++ b/PokoHex.Parsing/GameItemDumper.cs
+@@ -21,16 +21,33 @@ public static class GameItemDumper
+         {"zhs", 4461},
+         {"zht", 4459},
+     };
++    private static readonly IReadOnlyDictionary<string, int> ItemNames300 = new Dictionary<string, int>
++    {
++        {"jp", 4914}, {"en", 4915}, {"fr", 4916}, {"it", 4917}, {"de", 4918},
++        {"es", 4919}, {"zht", 4920}, {"ko", 4921}, {"zhs", 4922},
++    };
+ 
+     public static string[] GetItemList(string path, string language = GameLanguage.DefaultLanguage)
+     {
+-        var result = new string[4600];
++        var items = ReadItems(path, language);
++        var result = new string[GetItemCount(path)];
+         Array.Fill(result, string.Empty);
+-        foreach (var item in ReadItems(path, language))
++        foreach (var item in items)
+             result[item.Value] = item.Text;
+         return result;
+     }
+ 
++    public static int GetItemCount(string path)
++    {
++        using var archive = new GameArchive(GetArchiveFolder(path));
++        return archive.EntryCount switch
++        {
++            11783 or 12298 => 4600,
++            12897 => 6000,
++            _ => throw new InvalidDataException("The game archive version is not supported."),
++        };
++    }
++
+     public static void UpdateDumps(string path, string destination)
+     {
+         foreach (var language in ItemNames.Keys)
+@@ -48,30 +65,32 @@ public static class GameItemDumper
+             throw new ArgumentException("This language is not supported.", nameof(language));
+         path = GetArchiveFolder(path);
+         using var archive = new GameArchive(path);
+-        var (itemTable, nameShift, version, stride, nameIndexOffset) = archive.EntryCount switch
++        var (itemTable, nameTableIndex, version, stride, nameIndexOffset, itemCount, nameCount) = archive.EntryCount switch
+         {
+-            11783 => (853, 0, 2, 64, 28),
+-            12298 => (983, 192, 3, 68, 34),
++            11783 => (853, nameTable, 2, 64, 28, 4600, 3001),
++            12298 => (983, nameTable + 192, 3, 68, 34, 4600, 3001),
++            12897 => (1097, ItemNames300[language], 3, 56, 34, 6000, 4000),
+             _ => throw new InvalidDataException("The game archive version is not supported."),
+         };
+         var items = archive.Read(itemTable);
+-        var names = archive.Read(nameTable + nameShift);
++        var names = archive.Read(nameTableIndex);
+         if (items.Length < 64 || names.Length < 64 || ReadInt32LittleEndian(items.AsSpan(4)) != version || ReadInt32LittleEndian(names.AsSpan(4)) != 2)
+             throw new InvalidDataException("The item tables are not supported.");
+         var count = ReadInt32LittleEndian(items);
+-        var nameCount = ReadInt32LittleEndian(names);
+-        if (count != 4600 || items.Length != 64 + (count * stride) || nameCount != 3001 || names.Length < 64 + (nameCount * 32))
++        var actualNameCount = ReadInt32LittleEndian(names);
++        if (count != itemCount || items.Length != 64 + (count * stride) ||
++            actualNameCount != nameCount || names.Length < 64 + (actualNameCount * 32))
+             throw new InvalidDataException("The item table version is not supported.");
+ 
+         var result = new List<ItemInfo> { new(0, "(Empty)") };
+         for (ushort i = 1; i < count; i++)
+         {
+             var nameIndex = ReadUInt16LittleEndian(items.AsSpan(64 + (i * stride) + nameIndexOffset));
+-            if (nameIndex == 0 || nameIndex >= nameCount)
++            if (nameIndex == 0 || nameIndex >= actualNameCount)
+                 continue;
+             var field = 64 + (nameIndex * 32);
+             var offset = (long)field + ReadUInt32LittleEndian(names.AsSpan(field));
+-            if (offset < 64 + (nameCount * 32) || offset >= names.Length)
++            if (offset < 64 + (actualNameCount * 32) || offset >= names.Length)
+                 throw new InvalidDataException("The item name offset is invalid.");
+             var text = names.AsSpan((int)offset);
+             var end = text.IndexOf((byte)0);
+@@ -91,6 +110,9 @@ public static class GameItemDumper
+         var romfs = Path.Combine(path, "romfs");
+         if (File.Exists(Path.Combine(romfs, "LI_C0_R.IDX")))
+             return romfs;
++        var baseRomfs = Path.Combine(path, "base", "romfs");
++        if (File.Exists(Path.Combine(baseRomfs, "LI_C0_R.IDX")))
++            return baseRomfs;
+         throw new FileNotFoundException("Select the game dump folder containing romfs, or romfs itself.");
+     }
+ }
 diff --git a/PokoHex.Parsing/GameNameDumper.cs b/PokoHex.Parsing/GameNameDumper.cs
 new file mode 100644
-index 0000000..e945a94
+index 0000000..2338106
 --- /dev/null
 +++ b/PokoHex.Parsing/GameNameDumper.cs
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,47 @@
 +using System.IO;
 +using System.Text;
 +using System.Text.RegularExpressions;
@@ -3805,12 +4322,13 @@ index 0000000..e945a94
 +public static partial class GameNameDumper
 +{
 +    // Villager n is entry n - 4 of the character name table (1,024 names); PokoHex keeps 1,050 villager slots.
-+    private const int VillagerNames = 2260, VillagerNameCount = 1024, VillagerFirst = 4, VillagerSlots = 1050;
-+    private const int AreaNames = 5086, AreaNameCount = 32;
++    private const int VillagerNames = 2260, VillagerNames300 = 2439, VillagerNameCount = 1024, VillagerFirst = 4, VillagerSlots = 1050;
++    private const int AreaNames = 5086, AreaNames300 = 2457, AreaNameCount = 32;
 +
 +    public static string[] GetVillagerList(string path, string language = GameLanguage.DefaultLanguage)
 +    {
-+        var names = GameAbilityDumper.ReadTextTable(path, language, VillagerNames, VillagerNameCount, VillagerNameCount);
++        var names = GameAbilityDumper.ReadTextTable(path, language, VillagerNames, VillagerNames300,
++            VillagerNameCount, VillagerNameCount);
 +        var result = new string[VillagerSlots];
 +        System.Array.Fill(result, string.Empty);
 +        for (int i = 0; i < names.Length && i + VillagerFirst < VillagerSlots; i++)
@@ -3820,7 +4338,7 @@ index 0000000..e945a94
 +
 +    public static string[] GetAreaList(string path, string language = GameLanguage.DefaultLanguage)
 +    {
-+        var names = GameAbilityDumper.ReadTextTable(path, language, AreaNames, AreaNameCount, AreaNameCount);
++        var names = GameAbilityDumper.ReadTextTable(path, language, AreaNames, AreaNames300, AreaNameCount, AreaNameCount);
 +        for (int i = 0; i < names.Length; i++)
 +            names[i] = Reading().Replace(names[i], "$1"); // "<街:まち>" (text with its reading) -> "街"
 +        return names;
@@ -3840,12 +4358,44 @@ index 0000000..e945a94
 +    [GeneratedRegex("<([^:<>]*):[^<>]*>")]
 +    private static partial Regex Reading();
 +}
+diff --git a/PokoHex.Parsing/GamePhotoDumper.cs b/PokoHex.Parsing/GamePhotoDumper.cs
+index 8f11294..335ff17 100644
+--- a/PokoHex.Parsing/GamePhotoDumper.cs
++++ b/PokoHex.Parsing/GamePhotoDumper.cs
+@@ -8,11 +8,11 @@ namespace PokoHex.Parsing;
+ 
+ public static class GamePhotoDumper
+ {
+-    public static string[] GetPhotoOpList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 5059, 101, PhotoHistory.SIZE);
+-    public static string[] GetFrameList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 4870, PhotoStyleHistory.FrameCount, PhotoStyleHistory.FrameCount);
+-    public static string[] GetFilterList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 4141, PhotoStyleHistory.FilterCount, PhotoStyleHistory.FilterCount);
++    public static string[] GetPhotoOpList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 5059, 5337, 101, PhotoHistory.SIZE);
++    public static string[] GetFrameList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 4870, 5148, PhotoStyleHistory.FrameCount, PhotoStyleHistory.FrameCount);
++    public static string[] GetFilterList(string path, string language = GameLanguage.DefaultLanguage) => ReadNames(path, language, 4141, 4356, PhotoStyleHistory.FilterCount, PhotoStyleHistory.FilterCount);
+ 
+-    private static string[] ReadNames(string path, string language, int first, int count, int capacity)
++    private static string[] ReadNames(string path, string language, int first, int first300, int count, int capacity)
+     {
+         var shift = language switch
+         {
+@@ -21,9 +21,9 @@ public static class GamePhotoDumper
+             _ => throw new ArgumentException("This language is not supported.", nameof(language)),
+         };
+         using var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path));
+-        if (archive.EntryCount != 12298)
++        if (archive.EntryCount is not (12298 or 12897))
+             throw new InvalidDataException("The photo text version is not supported.");
+-        var data = archive.Read(first + shift);
++        var data = archive.Read((archive.EntryCount == 12897 ? first300 : first) + shift);
+         if (data.Length < 64 + count * 8 || ReadInt32LittleEndian(data) != count || ReadInt32LittleEndian(data.AsSpan(4)) != 2)
+             throw new InvalidDataException("The photo text table is not supported.");
+         var result = new string[capacity];
 diff --git a/PokoHex.Parsing/GamePictureDumper.cs b/PokoHex.Parsing/GamePictureDumper.cs
 new file mode 100644
-index 0000000..f6e094f
+index 0000000..63c16d5
 --- /dev/null
 +++ b/PokoHex.Parsing/GamePictureDumper.cs
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,113 @@
 +using System;
 +using System.Collections.Generic;
 +using System.Globalization;
@@ -3900,8 +4450,8 @@ index 0000000..f6e094f
 +        return done;
 +    }
 +
-+    /// <summary><c>item_menuicon.bin</c>: for each item, the number of its menu icon (the item's own number), or 0 when it has none.</summary>
-+    public static byte[] GetItemMenuIcons()
++    /// <summary><c>item_menuicon.bin</c>: for each item, the number of its menu icon, or 0 when it has none.</summary>
++    public static byte[] GetItemMenuIcons(string path)
 +    {
 +        var result = new byte[4600 * 2];
 +        foreach (var entry in Entries.Where(z => z.Set == "items"))
@@ -3909,6 +4459,9 @@ index 0000000..f6e094f
 +            var item = ushort.Parse(entry.File.AsSpan(5), CultureInfo.InvariantCulture);
 +            WriteUInt16LittleEndian(result.AsSpan(item * 2), item);
 +        }
++        foreach (var item in GameItemDumper.ReadItems(path).Where(z => z.Text.StartsWith("♪ ", StringComparison.Ordinal)))
++            if (item.Value < result.Length / 2)
++                WriteUInt16LittleEndian(result.AsSpan(item.Value * 2), 3751);
 +        return result;
 +    }
 +
@@ -3958,10 +4511,10 @@ index 0000000..f6e094f
 +}
 diff --git a/PokoHex.Parsing/GameTexture.cs b/PokoHex.Parsing/GameTexture.cs
 new file mode 100644
-index 0000000..6ec2168
+index 0000000..90a1ef9
 --- /dev/null
 +++ b/PokoHex.Parsing/GameTexture.cs
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,117 @@
 +using System;
 +using System.Collections.Generic;
 +using System.IO;
@@ -3992,7 +4545,7 @@ index 0000000..6ec2168
 +}
 +
 +/// <summary>
-+/// The game's G1T textures (<c>GT1G0600</c>): one or more pages, each block compressed and stored in the Switch's block-linear layout.
++/// The game's G1T textures (<c>GT1G0600</c>): one or more compressed or uncompressed pages in the Switch's block-linear layout.
 +/// </summary>
 +public static class GameTexture
 +{
@@ -4021,6 +4574,12 @@ index 0000000..6ec2168
 +        var width = 1 << (g1t[header + 2] & 15);
 +        var height = 1 << (g1t[header + 2] >> 4);
 +        var start = header + 8 + ReadInt32LittleEndian(g1t.AsSpan(header + 8));
++        if (format == 0x0A)
++        {
++            if (start < 0 || start > g1t.Length)
++                throw new InvalidDataException("The texture is damaged.");
++            return new Rgba(width, height, Untile(g1t.AsSpan(start), width * 4, height, 1));
++        }
 +        var (blockSize, compression) = format switch
 +        {
 +            0x60 => (8, CompressionFormat.Bc1WithAlpha),
@@ -4071,6 +4630,151 @@ index 0000000..6ec2168
 +            }
 +        }
 +        return result;
++    }
++}
+diff --git a/PokoHex.Parsing/GameTextureBrowser.cs b/PokoHex.Parsing/GameTextureBrowser.cs
+new file mode 100644
+index 0000000..6bfcfbe
+--- /dev/null
++++ b/PokoHex.Parsing/GameTextureBrowser.cs
+@@ -0,0 +1,139 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Text;
++using System.Text.Json;
++
++namespace PokoHex.Parsing;
++
++/// <summary>Exports a searchable offline gallery of the game's decodable texture pages.</summary>
++public static class GameTextureBrowser
++{
++    private const int PreviewSize = 256;
++
++    private sealed record Entry(string Id, string File, int Page, int Width, int Height);
++
++    public static int Export(string path, string destination, Action<int, int>? progress = null)
++    {
++        var romfs = GameItemDumper.GetArchiveFolder(path);
++        if (!AssetStore.IsPresent(romfs))
++            throw new FileNotFoundException("The selected game files have no asset store.");
++
++        destination = Path.GetFullPath(destination);
++        var images = Path.Combine(destination, "textures");
++        Directory.CreateDirectory(images);
++        using var store = new AssetStore(romfs);
++        var ids = store.GetIds(AssetStore.TextureType);
++        var entries = new List<Entry>();
++        var failures = new List<string>();
++
++        for (int i = 0; i < ids.Count; i++)
++        {
++            var id = ids[i];
++            try
++            {
++                var data = store.Read(id);
++                if (data is null)
++                {
++                    failures.Add($"0x{id:X8}: texture data file is missing");
++                    progress?.Invoke(i + 1, ids.Count);
++                    continue;
++                }
++                var pages = GameTexture.ReadPages(data);
++                for (int page = 0; page < pages.Count; page++)
++                {
++                    var image = Fit(pages[page], PreviewSize);
++                    var file = $"{id:X8}-p{page:D2}.png";
++                    File.WriteAllBytes(Path.Combine(images, file), PngWriter.Encode(image));
++                    entries.Add(new Entry($"0x{id:X8}", $"textures/{file}", page, pages[page].Width, pages[page].Height));
++                }
++            }
++            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or OverflowException)
++            {
++                failures.Add($"0x{id:X8}: {e.Message.ReplaceLineEndings(" ")}");
++            }
++            progress?.Invoke(i + 1, ids.Count);
++        }
++
++        File.WriteAllText(Path.Combine(destination, "index.html"), MakeHtml(entries));
++        var report = new List<string>
++        {
++            $"Texture assets found: {ids.Count}",
++            $"Decodable texture pages: {entries.Count}",
++            $"Assets skipped: {failures.Count}",
++            "",
++        };
++        report.AddRange(failures);
++        File.WriteAllLines(Path.Combine(destination, "texture-browser-report.txt"), report, new UTF8Encoding(false));
++        return entries.Count;
++    }
++
++    private static Rgba Fit(Rgba source, int limit)
++    {
++        var scale = Math.Min(1.0, Math.Min((double)limit / source.Width, (double)limit / source.Height));
++        var width = Math.Max(1, (int)Math.Round(source.Width * scale));
++        var height = Math.Max(1, (int)Math.Round(source.Height * scale));
++        var pixels = new byte[width * height * 4];
++        for (int y = 0; y < height; y++)
++        for (int x = 0; x < width; x++)
++        {
++            var fromX = Math.Min(source.Width - 1, x * source.Width / width);
++            var fromY = Math.Min(source.Height - 1, y * source.Height / height);
++            source.Pixels.AsSpan((fromY * source.Width + fromX) * 4, 4).CopyTo(pixels.AsSpan((y * width + x) * 4, 4));
++        }
++        return new Rgba(width, height, pixels);
++    }
++
++    private static string MakeHtml(IReadOnlyList<Entry> entries)
++    {
++        var json = new StringBuilder("[");
++        for (int i = 0; i < entries.Count; i++)
++        {
++            if (i > 0)
++                json.Append(',');
++            var entry = entries[i];
++            json.Append("{\"Id\":\"").Append(entry.Id)
++                .Append("\",\"File\":\"").Append(entry.File)
++                .Append("\",\"Page\":").Append(entry.Page)
++                .Append(",\"Width\":").Append(entry.Width)
++                .Append(",\"Height\":").Append(entry.Height).Append('}');
++        }
++        json.Append(']');
++        return """
++            <!doctype html>
++            <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
++            <title>Game texture browser</title>
++            <style>
++            :root{color-scheme:dark;font:15px system-ui;background:#111827;color:#e5e7eb}
++            body{margin:0;padding:24px}.bar{position:sticky;top:0;background:#111827;padding:12px 0;z-index:1}
++            input{box-sizing:border-box;width:min(560px,100%);padding:12px;border:1px solid #475569;border-radius:8px;background:#1f2937;color:inherit}
++            #count{color:#94a3b8;margin:10px 0}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
++            .card{min-width:0;padding:8px;border:1px solid #374151;border-radius:8px;background:#1f2937;color:inherit;text-align:left;cursor:pointer}
++            .card img{display:block;width:100%;height:130px;object-fit:contain;background-color:#f8fafc;background-image:linear-gradient(45deg,#d1d5db 25%,transparent 25%),linear-gradient(-45deg,#d1d5db 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#d1d5db 75%),linear-gradient(-45deg,transparent 75%,#d1d5db 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0}
++            .meta{display:block;overflow-wrap:anywhere;margin-top:8px;font:12px ui-monospace,monospace;color:#cbd5e1}
++            dialog{max-width:min(90vw,900px);max-height:90vh;border:1px solid #64748b;border-radius:12px;background:#111827;color:inherit}
++            dialog::backdrop{background:#000b}dialog img{display:block;max-width:85vw;max-height:72vh;object-fit:contain;background-color:#f8fafc}
++            dialog button{margin:12px 8px 0 0;padding:8px 12px;border-radius:6px;border:1px solid #64748b;background:#1f2937;color:inherit;cursor:pointer}
++            </style>
++            <body><h1>Game texture browser</h1>
++            <p>Search by texture ID, page number, or dimensions. Select a thumbnail to view its page and copy its ID.</p>
++            <div class="bar"><input id="search" type="search" placeholder="Search: texture ID, 0x..., 512, page 2" autofocus><div id="count"></div></div>
++            <div id="grid" class="grid"></div><button id="more" hidden>Show more</button>
++            <dialog id="detail"><img id="preview" alt=""><div id="details" class="meta"></div><button id="copy">Copy texture ID</button><button id="close">Close</button></dialog>
++            <script type="application/json" id="asset-data">__ASSETS__</script>
++            <script>
++            const assets=JSON.parse(document.getElementById("asset-data").textContent),batch=300;
++            const grid=document.getElementById("grid"),search=document.getElementById("search"),count=document.getElementById("count"),more=document.getElementById("more");
++            const dialog=document.getElementById("detail"),preview=document.getElementById("preview"),details=document.getElementById("details");
++            let filtered=assets,shown=0,selected=null;
++            function addBatch(){const end=Math.min(shown+batch,filtered.length);for(;shown<end;shown++){const a=filtered[shown],b=document.createElement("button");b.className="card";b.type="button";const im=document.createElement("img");im.loading="lazy";im.src=a.File;im.alt="";const m=document.createElement("span");m.className="meta";m.textContent=`${a.Id}  page ${a.Page}  ${a.Width}×${a.Height}`;b.append(im,m);b.onclick=()=>open(a);grid.append(b)}more.hidden=shown>=filtered.length}
++            function filter(){const q=search.value.trim().toLowerCase();filtered=q?assets.filter(a=>`${a.Id} ${a.Page} ${a.Width} ${a.Height}`.toLowerCase().includes(q)):assets;shown=0;grid.replaceChildren();count.textContent=`${filtered.length.toLocaleString()} of ${assets.length.toLocaleString()} texture pages`;addBatch()}
++            function open(a){selected=a;preview.src=a.File;details.textContent=`Texture ${a.Id} · page ${a.Page} · ${a.Width} × ${a.Height}`;dialog.showModal()}
++            search.addEventListener("input",filter);more.addEventListener("click",addBatch);document.getElementById("close").onclick=()=>dialog.close();
++            document.getElementById("copy").onclick=async()=>{try{await navigator.clipboard.writeText(selected.Id)}catch{window.prompt("Copy texture ID:",selected.Id)}};
++            dialog.addEventListener("click",e=>{if(e.target===dialog)dialog.close()});filter();
++            </script></body></html>
++            """.Replace("__ASSETS__", json.ToString(), StringComparison.Ordinal);
 +    }
 +}
 diff --git a/PokoHex.Parsing/PngWriter.cs b/PokoHex.Parsing/PngWriter.cs
@@ -4233,10 +4937,88 @@ index 0000000..c1c1136
 +    }
 +}
 diff --git a/PokoHex.Tests/DumpTests.cs b/PokoHex.Tests/DumpTests.cs
-index 88498ad..98930e7 100644
+index 88498ad..df012fe 100644
 --- a/PokoHex.Tests/DumpTests.cs
 +++ b/PokoHex.Tests/DumpTests.cs
-@@ -188,6 +188,36 @@ public static class DumpTests
+@@ -78,11 +78,37 @@ public static class DumpTests
+         Assert.SkipUnless(File.Exists(file), "The save folder has no photo file.");
+         var original = File.ReadAllBytes(file);
+         var photos = ScreenshotSave.Read(original);
+-        Assert.Equal(ScreenshotSave.SlotCount, photos.Entries.Length);
++        var expectedEntries = ReadUInt32LittleEndian(original.AsSpan(4)) == ScreenshotSave.Version300
++            ? ScreenshotSave.Version300EntryCount : ScreenshotSave.SlotCount;
++        Assert.Equal(expectedEntries, photos.Entries.Length);
++        if (expectedEntries == ScreenshotSave.Version300EntryCount)
++            Assert.Contains(photos.Entries, z => !z.IsEmpty && !photos.GetImage(z).IsEmpty);
+         Assert.Equal(original, photos.Write());
+         Assert.Equal(original, File.ReadAllBytes(file));
+     }
+ 
++    [Fact]
++    public static void ResetPhotoOpFromSaveCopy()
++    {
++        var path = Environment.GetEnvironmentVariable("POKOHEX_SAVE_PATH");
++        Assert.SkipUnless(Directory.Exists(path), "Set POKOHEX_SAVE_PATH to a save folder.");
++        var file = Path.Combine(path!, "G00", "SCSHDAT.BIN");
++        var original = File.ReadAllBytes(file);
++        var folder = SaveFolder.Read(path!);
++        var photos = folder.GetPhotoOps();
++        var op = photos.Screenshots.Entries.Where(z => !z.IsEmpty)
++            .Select(z => z.OpId).Where(id => id > 0 && id < PhotoHistory.SIZE)
++            .Select(id => (int)id).Distinct()
++            .FirstOrDefault(id => photos.CanReset(id) && !photos.GetPreview(id).IsEmpty);
++        Assert.NotEqual(0, op);
++        photos.Reset(op);
++        Assert.Empty(photos.GetPhotos(op));
++        var reopened = SaveFolder.ReadFiles(folder.ExportFiles()).GetPhotoOps();
++        Assert.Empty(reopened.GetPhotos(op));
++        Assert.False(reopened.IsCompleted(op));
++        Assert.Equal(original, File.ReadAllBytes(file));
++    }
++
+     [Fact]
+     public static void DumpPhotoOpResources()
+     {
+@@ -137,14 +163,36 @@ public static class DumpTests
+     {
+         var path = Environment.GetEnvironmentVariable("POKOHEX_GAME_PATH");
+         Assert.SkipUnless(Directory.Exists(path), "Set POKOHEX_GAME_PATH to the update game dump.");
++        using var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path!));
+         for (int i = 0; i < GameLanguage.LanguageCount; i++)
+         {
+             var language = GameLanguage.Language2Char(i);
+             var strings = GameInfo.GetStrings(language);
+             Assert.Equal(GameAbilityDumper.GetSkillList(path!, language), strings.skilllist);
+-            Assert.Equal(GameAbilityDumper.GetReactionList(path!, language), strings.reactionlist);
++            var reactions = GameAbilityDumper.GetReactionList(path!, language);
++            if (archive.EntryCount == 12897)
++            {
++                Assert.Equal(strings.reactionlist.Skip(6).Take(91), reactions.Skip(6).Take(91));
++                if (language == "en")
++                {
++                    Assert.Equal("Star", reactions[1]);
++                    Assert.Equal("Colorful stars", reactions[2]);
++                    Assert.Equal("Heart", reactions[3]);
++                    Assert.Equal("Colorful hearts", reactions[4]);
++                    Assert.Equal("Sparkle", reactions[5]);
++                    Assert.Equal("Celebrate", reactions[6]);
++                    Assert.Equal("Hug", reactions[97]);
++                    Assert.Equal("Heart Cheeks", reactions[98]);
++                    Assert.Equal("Clasp Knees", reactions[99]);
++                    Assert.Equal("Show Off", reactions[100]);
++                }
++            }
++            else
++            {
++                Assert.Equal(reactions, strings.reactionlist);
++                Assert.Equal(47, strings.ReactionDataSource.Length);
++            }
+             Assert.Equal(10, strings.SkillDataSource.Length);
+-            Assert.Equal(47, strings.ReactionDataSource.Length);
+         }
+     }
+ 
+@@ -188,6 +236,36 @@ public static class DumpTests
          Assert.Equal(GameMapDumper.GetPartList(path!), File.ReadAllBytes(Path.Combine(destination!, "byte", "map_parts.bin")));
      }
  
@@ -4273,29 +5055,549 @@ index 88498ad..98930e7 100644
      [Fact]
      public static void ReadStageSave()
      {
+@@ -210,12 +288,53 @@ public static class DumpTests
+         var path = Environment.GetEnvironmentVariable("POKOHEX_GAME_PATH");
+         Assert.SkipUnless(Directory.Exists(path), "Set POKOHEX_GAME_PATH to a game dump.");
+         var items = GameItemDumper.ReadItems(path!);
+-        Assert.InRange(items.Length, 1000, 4600);
++        Assert.InRange(items.Length, 1000, 6000);
+         Assert.Equal(items.Length, items.Select(z => z.Value).Distinct().Count());
+         Assert.Contains(items, z => z.Value == 404 && z.Text.Length != 0);
+         Assert.Contains(items, z => z.Value == 1419 && z.Text.Length != 0);
+     }
+ 
++    [Fact]
++    public static void ReadVersion300GameData()
++    {
++        var path = Environment.GetEnvironmentVariable("POKOHEX_GAME_300_PATH");
++        Assert.SkipUnless(Directory.Exists(path), "Set POKOHEX_GAME_300_PATH to a 3.0.0 game dump.");
++        using var archive = new GameArchive(GameItemDumper.GetArchiveFolder(path!));
++        Assert.Equal(12897, archive.EntryCount);
++        Assert.Equal(6000, GameItemDumper.GetItemCount(path!));
++        Assert.Equal(6000, GameItemDumper.GetItemList(path!, "en").Length);
++        Assert.Contains(GameItemDumper.ReadItems(path!), z => z.Value >= 4600 && z.Text.Length != 0);
++        Assert.Contains("Leafage", GameAbilityDumper.GetSkillList(path!, "en"));
++        Assert.Contains(GameAbilityDumper.GetReactionList(path!, "en"), z => z.Length != 0);
++        Assert.Contains(GameNameDumper.GetVillagerList(path!, "en"), z => z.Length != 0);
++        Assert.Contains("Beach", GameNameDumper.GetAreaList(path!, "en"));
++        Assert.Contains(GameCatalogueDumper.GetPokedexList(path!, "en"), z => z.Length != 0);
++        Assert.Contains(GameCatalogueDumper.GetHabitatList(path!, "en"), z => z.Length != 0);
++        Assert.Contains("A Hypnotizing Lullaby", GamePhotoDumper.GetPhotoOpList(path!, "en"));
++        Assert.Contains(GamePhotoDumper.GetFrameList(path!, "en"), z => z.Length != 0);
++        Assert.Contains("Vivid", GamePhotoDumper.GetFilterList(path!, "en"));
++        Assert.Equal(Catalogue.PokedexCount * 2, GameCatalogueDumper.GetPokedexMap(path!).Length);
++        Assert.Equal(Catalogue.RecipeCount * 2, GameCatalogueDumper.GetRecipeMap(path!).Length);
++        Assert.Equal(Catalogue.CookingCount * 2, GameCatalogueDumper.GetCookingMap(path!).Length);
++        Assert.Equal(Catalogue.PokedexCount * 2, GameCatalogueDumper.GetResidentMap(path!).Length);
++        var destination = Path.Combine(Path.GetTempPath(), $"pokohex-3.0-{Guid.NewGuid():N}");
++        try
++        {
++            GameDataExporter.Export(path!, destination);
++            var manifest = GameDataExporter.ReadManifest(destination);
++            Assert.NotNull(manifest);
++            Assert.Equal(false, manifest.MapSupported);
++            Assert.Contains("byte/item_paint.bin", manifest.Byte);
++            Assert.DoesNotContain("byte/map_parts.bin", manifest.Byte);
++            Assert.DoesNotContain("byte/map_buildings.bin", manifest.Byte);
++        }
++        finally
++        {
++            if (Directory.Exists(destination))
++                Directory.Delete(destination, true);
++        }
++    }
++
+     [Fact]
+     public static void DumpItemResources()
+     {
+diff --git a/PokoHex.Tests/SaveLayoutTests.cs b/PokoHex.Tests/SaveLayoutTests.cs
+new file mode 100644
+index 0000000..3f68098
+--- /dev/null
++++ b/PokoHex.Tests/SaveLayoutTests.cs
+@@ -0,0 +1,122 @@
++using System;
++using System.IO;
++using System.IO.Compression;
++using System.Text;
++using PokoHex.Core;
++using Xunit;
++using static System.Buffers.Binary.BinaryPrimitives;
++
++namespace PokoHex.Tests;
++
++public static class SaveLayoutTests
++{
++    [Fact]
++    public static void ReadAndWriteVersion300CommonSave()
++    {
++        var previousLayout = SaveLayout.Version381;
++        Assert.Equal(0x426EFF, previousLayout.PokedexOffset);
++        Assert.Equal(0x4256FF, previousLayout.HabitatOffset);
++        Assert.Equal(0x3FCB4C, previousLayout.RecipeOffset);
++        Assert.Equal(0x3FEE74, previousLayout.CookingOffset);
++        Assert.Equal(0x402ED9, previousLayout.ObtainedItemsOffset);
++        Assert.Equal(0x46D080, previousLayout.LifeCoinsOffset);
++
++        var layout = SaveLayout.Version300;
++        Assert.Equal(0x47BAA5, layout.DataSize);
++        Assert.Equal(0x478A9A, layout.PlayerNameOffset);
++        Assert.Equal(0x479AA2, layout.InventoryOffset);
++        Assert.Equal(130, layout.InventoryCount);
++        Assert.Equal(0x40F911, layout.PlayerAbilitiesOffset);
++        Assert.Equal(0x227DEA, layout.FunctionFlagsOffset);
++        Assert.Equal(0x430048, layout.HabitatOffset);
++        Assert.Equal(0x431848, layout.PokedexOffset);
++        Assert.Equal(0x406E9E, layout.RecipeOffset);
++        Assert.Equal(0x4091C6, layout.CookingOffset);
++        Assert.Equal(0x40D22B, layout.ObtainedItemsOffset);
++        Assert.Equal(0x477A35, layout.LifeCoinsOffset);
++        Assert.Equal(0x4727A7, layout.PhotoHistoryOffset);
++        Assert.Equal(0x472827, layout.PhotoStyleOffset);
++
++        var raw = new byte[layout.DataSize];
++        Encoding.UTF8.GetBytes("Test").CopyTo(raw.AsSpan(layout.PlayerNameOffset));
++        WriteUInt32LittleEndian(raw.AsSpan(layout.InventoryOffset), 42);
++        raw[layout.InventoryOffset + Item.SIZE - 1] = 3;
++        var barOffset = layout.InventoryOffset + 123 * Item.SIZE;
++        WriteUInt32LittleEndian(raw.AsSpan(barOffset), 112);
++        raw[barOffset + Item.SIZE - 1] = 93;
++        var original = Pack(raw, layout);
++        var save = SaveFile.Read(original);
++        Assert.True(save.LifeCoinsEditable);
++        Assert.Equal(0, save.LifeCoins);
++        Assert.Equal("Test", save.PlayerName);
++        Assert.Equal((ushort)42, save.Inventory[0].ItemId);
++        Assert.Equal((byte)3, save.Inventory[0].Count);
++        Assert.Equal((ushort)112, save.Inventory[123].ItemId);
++        Assert.Equal((byte)93, save.Inventory[123].Count);
++        Assert.True(save.Inventory[0].PaintEditable);
++        Assert.NotNull(save.Catalogue);
++        Assert.NotNull(save.Abilities);
++        Assert.NotNull(save.Flags);
++        Assert.NotNull(save.PhotoStyles);
++        save.PhotoStyles!.SetUnlocked(33, true);
++        Assert.True(save.PhotoStyles.IsUnlocked(33));
++        Assert.False(save.PhotoStyles.IsUnlocked(32));
++        var photoEdited = SaveFile.Read(save.Write());
++        Assert.True(photoEdited.PhotoStyles!.IsUnlocked(33));
++        Assert.False(photoEdited.PhotoStyles.IsUnlocked(32));
++
++        save.PlayerName = "Updated";
++        save.LifeCoins = 82930;
++        var reopened = SaveFile.Read(save.Write());
++        Assert.Equal(82930, reopened.LifeCoins);
++        Assert.Equal("Updated", reopened.PlayerName);
++        Assert.Equal((ushort)42, reopened.Inventory[0].ItemId);
++        Assert.Equal((byte)3, reopened.Inventory[0].Count);
++        Assert.Equal((ushort)112, reopened.Inventory[123].ItemId);
++        Assert.Equal((byte)93, reopened.Inventory[123].Count);
++    }
++
++    [Fact]
++    public static void ReadProvidedVersion300SaveFolder()
++    {
++        var path = Environment.GetEnvironmentVariable("POKOHEX_SAVE_300_PATH");
++        Assert.SkipUnless(Directory.Exists(path), "Set POKOHEX_SAVE_300_PATH to a 3.0.0 save folder.");
++        var save = SaveFolder.Read(path!);
++        Assert.Equal(SaveLayout.Version300.Version, save.Common.Layout.Version);
++        var common = File.ReadAllBytes(Path.Combine(path!, "G00", "CMNDAT.BIN"));
++        Assert.True(save.Common.LifeCoinsEditable);
++        Assert.True(save.Common.PhotoStyles!.IsUnlocked(25));
++        Assert.False(save.Common.PhotoStyles.IsUnlocked(33));
++        var coins = save.Common.LifeCoins;
++        Assert.Equal(2190, coins);
++        Assert.InRange(coins, 0, 999999);
++        Assert.Equal(common, save.Common.Write());
++        Assert.Equal(common, save.ExportFiles()[Path.Combine("G00", "CMNDAT.BIN")]);
++
++        var originalData = (byte[])save.Common.Data.Clone();
++        save.Common.LifeCoins = coins + 1;
++        save.Common.PhotoStyles.SetUnlocked(33, true);
++        var expectedData = (byte[])originalData.Clone();
++        WriteInt32LittleEndian(expectedData.AsSpan(SaveLayout.Version300.LifeCoinsOffset), coins + 1);
++        expectedData[SaveLayout.Version300.PhotoStyleOffset + 33] |= 1;
++        Assert.Equal(expectedData, save.Common.Data);
++        var editedCommon = save.ExportFiles()[Path.Combine("G00", "CMNDAT.BIN")];
++        Assert.Equal(coins + 1, SaveFile.Read(editedCommon).LifeCoins);
++        Assert.True(SaveFile.Read(editedCommon).PhotoStyles!.IsUnlocked(33));
++        Assert.Equal(common, File.ReadAllBytes(Path.Combine(path!, "G00", "CMNDAT.BIN")));
++    }
++
++    private static byte[] Pack(byte[] raw, SaveLayout layout)
++    {
++        using var output = new MemoryStream();
++        output.Write(new byte[layout.HeaderSize]);
++        using (var zlib = new ZLibStream(output, CompressionLevel.Fastest, true))
++            zlib.Write(raw);
++        var data = output.ToArray();
++        WriteUInt32LittleEndian(data, 0x31227687);
++        WriteUInt32LittleEndian(data.AsSpan(4), layout.Version);
++        WriteUInt32LittleEndian(data.AsSpan(8), 0x40001);
++        WriteInt32LittleEndian(data.AsSpan(0x10), data.Length);
++        return data;
++    }
++}
+diff --git a/PokoHex.Web/Controls/AbilityEditor.razor b/PokoHex.Web/Controls/AbilityEditor.razor
+index b083d90..7872933 100644
+--- a/PokoHex.Web/Controls/AbilityEditor.razor
++++ b/PokoHex.Web/Controls/AbilityEditor.razor
+@@ -1,6 +1,6 @@
+ @if (Abilities == null)
+ {
+-    <p class="empty-state">Skills and reactions aren’t available for this save version.</p>
++    <p class="empty-state">@EditorText.Get(Language, "Skills and reactions aren’t available for this save version.")</p>
+ }
+ else
+ {
+@@ -8,13 +8,13 @@ else
+         <div class="list-pane">
+             <div class="table-scroll">
+                 <table class="inventory">
+-                    <thead><tr><th>@(Reactions ? "Reaction" : "Move")</th><th>Learned</th>@if (!Reactions) { <th>Uses</th> }</tr></thead>
++                    <thead><tr><th>@EditorText.Get(Language, Reactions ? "Reaction" : "Move")</th><th>@EditorText.Get(Language, "Learned")</th>@if (!Reactions) { <th>@EditorText.Get(Language, "Uses")</th> }</tr></thead>
+                     <tbody>
+                         @foreach (var entry in Entries)
+                         {
+                             <tr class="@(SelectedAbility == entry.Value ? "selected" : "")">
+                                 <td><button class="row-button" aria-pressed="@(SelectedAbility == entry.Value)" @onclick="() => SelectedAbility = entry.Value"><Sprite Source="@(Reactions ? SpriteUtil.GetReaction(entry.Value) : SpriteUtil.GetSkill(entry.Value))" />@entry.Text</button></td>
+-                                <td>@(IsLearned(entry.Value) ? "Yes" : "No")</td>
++                                <td>@EditorText.Get(Language, IsLearned(entry.Value) ? "Yes" : "No")</td>
+                                 @if (!Reactions) { <td>@Abilities.Skills[entry.Value].Uses</td> }
+                             </tr>
+                         }
+@@ -22,39 +22,39 @@ else
+                 </table>
+             </div>
+             <div class="buttons">
+-                <button @onclick="() => LearnAbilities(false)" disabled="@(SelectedAbility == 0 || IsLearned(SelectedAbility))">Learn</button>
+-                <button @onclick="() => LearnAbilities(true)" disabled="@(LearnedCount == Entries.Length)">Learn all</button>
++                <button @onclick="() => LearnAbilities(false)" disabled="@(SelectedAbility == 0 || IsLearned(SelectedAbility))">@EditorText.Get(Language, "Learn")</button>
++                <button @onclick="() => LearnAbilities(true)" disabled="@(LearnedCount == Entries.Length)">@EditorText.Get(Language, "Learn all")</button>
+                 @if (!Reactions && SelectedAbility == 10)
+                 {
+-                    <button @onclick="B_UnlockDive_Click" disabled="@(!Abilities.IsSkillLearned(10) || Abilities.DiveUnlocked)">@(Abilities.DiveUnlocked ? "Dive unlocked" : "Unlock Dive")</button>
++                    <button @onclick="B_UnlockDive_Click" disabled="@(!Abilities.IsSkillLearned(10) || Abilities.DiveUnlocked)">@EditorText.Get(Language, Abilities.DiveUnlocked ? "Dive unlocked" : "Unlock Dive")</button>
+                 }
+                 @if (!Reactions && PlayerAbilities.HasFoodBoost(SelectedAbility))
+                 {
+-                    <button @onclick="B_UnlockFood_Click" disabled="@(!Abilities.CanUnlockFoodBoost(SelectedAbility) || Abilities.IsFoodBoostUnlocked(SelectedAbility))">@(Abilities.IsFoodBoostUnlocked(SelectedAbility) ? "Food boost unlocked" : "Unlock food boost")</button>
++                    <button @onclick="B_UnlockFood_Click" disabled="@(!Abilities.CanUnlockFoodBoost(SelectedAbility) || Abilities.IsFoodBoostUnlocked(SelectedAbility))">@EditorText.Get(Language, Abilities.IsFoodBoostUnlocked(SelectedAbility) ? "Food boost unlocked" : "Unlock food boost")</button>
+                 }
+                 @if (!Reactions && SelectedAbility == 3)
+                 {
+-                    <button @onclick="B_UnlockAbsorption_Click" disabled="@(!Abilities.Skills[3].Learned || Abilities.LiquidAbsorptionUnlocked)">@(Abilities.LiquidAbsorptionUnlocked ? "Absorption unlocked" : "Unlock absorption")</button>
++                    <button @onclick="B_UnlockAbsorption_Click" disabled="@(!Abilities.Skills[3].Learned || Abilities.LiquidAbsorptionUnlocked)">@EditorText.Get(Language, Abilities.LiquidAbsorptionUnlocked ? "Absorption unlocked" : "Unlock absorption")</button>
+                 }
+             </div>
+-            <div class="list-status">@LearnedCount of @Entries.Length @(Reactions ? "reactions" : "moves") learned</div>
++            <div class="list-status">@EditorText.Format(Language, "{0} of {1} {2} learned", LearnedCount, Entries.Length, EditorText.Get(Language, Reactions ? "reactions" : "moves"))</div>
+         </div>
+-        <fieldset class="details"><legend>@(Reactions ? "Reaction wheel order" : "Skill wheel order")</legend>
+-            <label for="@WheelId">Slot:</label>
++        <fieldset class="details"><legend>@EditorText.Get(Language, Reactions ? "Reaction wheel order" : "Skill wheel order")</legend>
++            <label for="@WheelId">@EditorText.Get(Language, "Slot:")</label>
+             <select id="@WheelId" class="wheel-slots" size="8" @bind:get="SelectedSlot" @bind:set="LB_Wheel_Changed">
+                 @for (int i = 0; i < WheelCount; i++)
+                 {
+                     <option value="@i">@(i + 1): @GetName(GetSlot(i))</option>
+                 }
+             </select>
+-            <label for="@(WheelId + "-ability")">@(Reactions ? "Reaction:" : "Move:")</label>
++            <label for="@(WheelId + "-ability")">@EditorText.Get(Language, Reactions ? "Reaction:" : "Move:")</label>
+             <select id="@(WheelId + "-ability")" @bind="WheelAbility" @bind:after="NotifyChanged">
+                 @foreach (var entry in Choices)
+                 {
+                     <option value="@entry.Value">@entry.Text</option>
+                 }
+             </select>
+-            <div class="buttons"><button class="primary" @onclick="B_Set_Click" disabled="@(!HasChanges)">Set</button></div>
++            <div class="buttons"><button class="primary" @onclick="B_Set_Click" disabled="@(!HasChanges)">@EditorText.Get(Language, "Set")</button></div>
+         </fieldset>
+     </div>
+ }
+diff --git a/PokoHex.Web/Controls/AbilityEditor.razor.cs b/PokoHex.Web/Controls/AbilityEditor.razor.cs
+index c5fe263..157c8ab 100644
+--- a/PokoHex.Web/Controls/AbilityEditor.razor.cs
++++ b/PokoHex.Web/Controls/AbilityEditor.razor.cs
+@@ -31,7 +31,7 @@ public partial class AbilityEditor
+     private Task NotifyChanged() => Changed.InvokeAsync();
+     private byte GetSlot(int slot) => Reactions ? Abilities!.GetReactionSlot(slot) : Abilities!.GetSkillSlot(slot);
+     private bool IsLearned(int index) => Reactions ? Abilities!.Reactions[index].Learned : Abilities!.IsSkillLearned(index);
+-    private string GetName(byte index) => index == 0 ? "(Empty)" : Entries.FirstOrDefault(z => z.Value == index)?.Text ?? $"Saved {(Reactions ? "reaction" : "move")} {index}";
++    private string GetName(byte index) => index == 0 ? EditorText.Get(Language, "(Empty)") : Entries.FirstOrDefault(z => z.Value == index)?.Text ?? $"{EditorText.Get(Language, "Saved")} {EditorText.Get(Language, Reactions ? "reaction" : "move")} {index}";
+ 
+     protected override void OnParametersSet()
+     {
+@@ -60,7 +60,7 @@ public partial class AbilityEditor
+             return;
+         }
+         var choices = Entries.Where(z => IsLearned(z.Value) && (Reactions || Skill.CanUseWheel(z.Value))).ToList();
+-        choices.Insert(0, new AbilityInfo(0, "(Empty)"));
++        choices.Insert(0, new AbilityInfo(0, EditorText.Get(Language, "(Empty)")));
+         var current = GetSlot(SelectedSlot);
+         if (choices.All(z => z.Value != current))
+             choices.Add(new AbilityInfo(current, GetName(current)));
+diff --git a/PokoHex.Web/Controls/CatalogueEditor.razor b/PokoHex.Web/Controls/CatalogueEditor.razor
+index 1f7ab51..82efbd1 100644
+--- a/PokoHex.Web/Controls/CatalogueEditor.razor
++++ b/PokoHex.Web/Controls/CatalogueEditor.razor
+@@ -1,58 +1,79 @@
+ @if (Catalogue == null)
+ {
+-    <p class="empty-state">Catalogue isn’t available for this save version.</p>
++    <p class="empty-state">@EditorText.Get(Language, "Catalogue isn’t available for this save version.")</p>
+ }
+ else
+ {
+     <div class="split catalogue-editor">
+         <div class="list-pane">
+             <div class="filterbar">
+-                <label>View:
+-                    <select aria-label="Catalogue" value="@((int)View)" @onchange="CB_View_Changed">
++                <label>@EditorText.Get(Language, "View:")
++                    <select aria-label="@EditorText.Get(Language, "Catalogue")" value="@((int)View)" @onchange="CB_View_Changed">
+                         @foreach (var view in Enum.GetValues<CatalogueType>())
+                         {
+-                            <option value="@((int)view)">@CatalogueInfo.GetTitle(view)</option>
++                            <option value="@((int)view)">@EditorText.Get(Language, CatalogueInfo.GetTitle(view))</option>
+                         }
+                     </select>
+                 </label>
+-                <input type="search" aria-label="Search catalogue" placeholder="Search name or ID" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
++                <input type="search" aria-label="@EditorText.Get(Language, "Search catalogue")" placeholder="@EditorText.Get(Language, "Search name or ID")" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
+             </div>
+-            <div class="table-scroll">
+-                <table class="inventory">
+-                    <thead><tr><th>ID</th><th>Name</th><th>Status</th></tr></thead>
+-                    <tbody>
+-                        @foreach (var entry in Filtered)
+-                        {
+-                            <tr @key="(View, entry.Value)" class="@(SelectedEntry == entry.Value ? "selected" : "")">
+-                                <td>@entry.Value</td>
+-                                <td><button class="row-button" aria-pressed="@(SelectedEntry == entry.Value)" @onclick="() => SelectEntry(entry.Value)"><img class="sprite" src="@SpriteUtil.GetCatalogue(View, entry.Value)" alt="" loading="lazy" />@entry.Text</button></td>
+-                                <td>@CatalogueInfo.GetStatus(View, Catalogue.GetState(View, entry.Value))</td>
+-                            </tr>
+-                        }
+-                    </tbody>
+-                </table>
+-            </div>
+-            <div class="list-status">@Filtered.Length of @Entries.Length entries · @Complete complete</div>
++            @if (View == CatalogueType.Pokedex)
++            {
++                <div class="resident-list pokedex-list" role="listbox" aria-label="@EditorText.Get(Language, "Pokédex")">
++                    @foreach (var entry in Filtered)
++                    {
++                        var status = EditorText.Get(Language, CatalogueInfo.GetStatus(View, Catalogue.GetState(View, entry.Value)));
++                        <button @key="entry.Value" type="button" class="resident-grid-item pokedex-grid-item @(SelectedEntry == entry.Value ? "selected" : null)" role="option" aria-selected="@(SelectedEntry == entry.Value)" aria-label="@($"{entry.Text} ({status})")" title="@($"{entry.Text} · {status}")" @onclick="() => SelectEntry(entry.Value)">
++                            <img class="sprite" src="@SpriteUtil.GetCatalogue(View, entry.Value)" alt="" loading="lazy" />
++                            <span>@entry.Text</span>
++                            <small class="pokedex-entry-status">@status</small>
++                        </button>
++                    }
++                    @if (Filtered.Length == 0)
++                    {
++                        <p class="empty-state">@EditorText.Get(Language, "No matching Pokédex entries.")</p>
++                    }
++                </div>
++            }
++            else
++            {
++                <div class="table-scroll">
++                    <table class="inventory">
++                        <thead><tr><th>ID</th><th>@EditorText.Get(Language, "Name")</th><th>@EditorText.Get(Language, "Status")</th></tr></thead>
++                        <tbody>
++                            @foreach (var entry in Filtered)
++                            {
++                                <tr @key="(View, entry.Value)" class="@(SelectedEntry == entry.Value ? "selected" : "")">
++                                    <td>@entry.Value</td>
++                                    <td><button class="row-button" aria-pressed="@(SelectedEntry == entry.Value)" @onclick="() => SelectEntry(entry.Value)"><img class="sprite" src="@SpriteUtil.GetCatalogue(View, entry.Value)" alt="" loading="lazy" />@entry.Text</button></td>
++                                    <td>@EditorText.Get(Language, CatalogueInfo.GetStatus(View, Catalogue.GetState(View, entry.Value)))</td>
++                                </tr>
++                            }
++                        </tbody>
++                    </table>
++                </div>
++            }
++            <div class="list-status">@EditorText.Format(Language, "{0} of {1} entries · {2} complete", Filtered.Length, Entries.Length, Complete)</div>
+         </div>
+         <fieldset class="details">
+-            <legend>@CatalogueInfo.GetTitle(View)</legend>
++            <legend>@EditorText.Get(Language, CatalogueInfo.GetTitle(View))</legend>
+             @if (SelectedEntry > 0)
+             {
+                 <div class="portrait"><img class="sprite" src="@SpriteUtil.GetCatalogue(View, SelectedEntry)" alt="" /></div>
+                 <h3>@CatalogueInfo.GetName(View, SelectedEntry)</h3>
+-                <p>@CatalogueInfo.GetStatus(View, Catalogue.GetState(View, SelectedEntry))</p>
++                <p>@EditorText.Get(Language, CatalogueInfo.GetStatus(View, Catalogue.GetState(View, SelectedEntry)))</p>
+             }
+             <div class="buttons">
+-                <button class="primary" @onclick="B_Unlock_Click" disabled="@(!CanUnlock)">@CatalogueInfo.GetAction(View)</button>
++                <button class="primary" @onclick="B_Unlock_Click" disabled="@(!CanUnlock)">@EditorText.Get(Language, CatalogueInfo.GetAction(View))</button>
+                 @if (View is CatalogueType.Pokedex or CatalogueType.Habitats)
+                 {
+-                    <button @onclick="B_Partial_Click" disabled="@(!CanPartial)">@(View == CatalogueType.Pokedex ? "Mark seen" : "Discover")</button>
++                    <button @onclick="B_Partial_Click" disabled="@(!CanPartial)">@(EditorText.Get(Language, View == CatalogueType.Pokedex ? "Mark seen" : "Discover"))</button>
+                 }
+             </div>
+-            <div class="buttons"><button @onclick="B_All_Click" disabled="@(!CanUnlockAll)" title="Applies to the whole selected catalogue.">@CatalogueInfo.GetAction(View, true)</button></div>
++            <div class="buttons"><button @onclick="B_All_Click" disabled="@(!CanUnlockAll)" title="@EditorText.Get(Language, "Applies to the whole selected catalogue.")">@EditorText.Get(Language, CatalogueInfo.GetAction(View, true))</button></div>
+             <div class="buttons">
+-                <button @onclick="B_Undo_Click" disabled="@(!Catalogue.CanUndo)">Undo</button>
+-                <button @onclick="B_Redo_Click" disabled="@(!Catalogue.CanRedo)">Redo</button>
++                <button @onclick="B_Undo_Click" disabled="@(!Catalogue.CanUndo)">@EditorText.Get(Language, "Undo")</button>
++                <button @onclick="B_Redo_Click" disabled="@(!Catalogue.CanRedo)">@EditorText.Get(Language, "Redo")</button>
+             </div>
+         </fieldset>
+     </div>
+diff --git a/PokoHex.Web/Controls/FlagEditor.razor b/PokoHex.Web/Controls/FlagEditor.razor
+index b263542..0bf6aad 100644
+--- a/PokoHex.Web/Controls/FlagEditor.razor
++++ b/PokoHex.Web/Controls/FlagEditor.razor
+@@ -1,20 +1,20 @@
+-<p>Warning: Flags may affect gameplay progression, toggle these at your own risk.</p>
++<p>@EditorText.Get(Language, "Warning: Flags may affect gameplay progression, toggle these at your own risk.")</p>
+ 
+ @if (Flags == null)
+ {
+-    <p class="empty-state">Flags aren’t available for this save version.</p>
++    <p class="empty-state">@EditorText.Get(Language, "Flags aren’t available for this save version.")</p>
+ }
+ else
+ {
+     <div class="split flag-editor">
+         <div class="list-pane">
+             <div class="filterbar">
+-                <input type="search" aria-label="Search flags" placeholder="Search name or ID" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
+-                <label class="check"><input type="checkbox" @bind:get="KnownOnly" @bind:set="CHK_Known_Changed" />Known only</label>
++                <input type="search" aria-label="@EditorText.Get(Language, "Search flags")" placeholder="@EditorText.Get(Language, "Search name or ID")" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
++                <label class="check"><input type="checkbox" @bind:get="KnownOnly" @bind:set="CHK_Known_Changed" />@EditorText.Get(Language, "Known only")</label>
+             </div>
+             <div class="table-scroll">
+                 <table class="inventory">
+-                    <thead><tr><th>ID</th><th>Name</th><th>Enabled</th></tr></thead>
++                    <thead><tr><th>ID</th><th>@EditorText.Get(Language, "Name")</th><th>@EditorText.Get(Language, "Enabled")</th></tr></thead>
+                     <tbody>
+                         @foreach (var index in Entries)
+                         {
+@@ -32,9 +32,9 @@ else
+             <div class="list-status">@Entries.Length of @(FunctionFlags.Count - 1) flags</div>
+         </div>
+         <fieldset class="details" disabled="@(SelectedFlag < 1)">
+-            <legend>@(SelectedFlag > 0 ? FunctionFlagInfo.GetName(SelectedFlag) : "Flag")</legend>
+-            <label class="check"><input type="checkbox" @bind="Enabled" @bind:after="NotifyChanged" />Enabled</label>
+-            <div class="buttons"><button class="primary" @onclick="B_Set_Click" disabled="@(!HasChanges)">Set</button></div>
++            <legend>@(SelectedFlag > 0 ? FunctionFlagInfo.GetName(SelectedFlag) : EditorText.Get(Language, "Flag"))</legend>
++            <label class="check"><input type="checkbox" @bind="Enabled" @bind:after="NotifyChanged" />@EditorText.Get(Language, "Enabled")</label>
++            <div class="buttons"><button class="primary" @onclick="B_Set_Click" disabled="@(!HasChanges)">@EditorText.Get(Language, "Set")</button></div>
+         </fieldset>
+     </div>
+ }
 diff --git a/PokoHex.Web/Controls/InventoryEditor.razor b/PokoHex.Web/Controls/InventoryEditor.razor
-index 8ef9675..50be3ea 100644
+index 8ef9675..2e48d44 100644
 --- a/PokoHex.Web/Controls/InventoryEditor.razor
 +++ b/PokoHex.Web/Controls/InventoryEditor.razor
-@@ -5,7 +5,7 @@
-                 <option value="0">Main inventory</option><option value="120">Secondary bar</option>
-             </select>
-         </div>
+@@ -1,22 +1,24 @@
+-<div class="split inventory-editor">
+-    <div class="list-pane">
+-        <div class="filterbar"><label for="inventory-bank">Inventory:</label>
+-            <select id="inventory-bank" @bind:get="InventoryStart" @bind:set="CB_Inventory_Changed">
+-                <option value="0">Main inventory</option><option value="120">Secondary bar</option>
+-            </select>
+-        </div>
 -        <InventoryList SAV="SAV" Start="InventoryStart" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
-+        <InventoryList Inventory="Inventory" Start="InventoryStart" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
++﻿<div class="split inventory-editor">
++    <div class="list-pane inventory-banks">
++        <section class="inventory-bank">
++            <h3>@EditorText.Get(Language, "Main inventory")</h3>
++            <InventoryList Inventory="Inventory" Start="0" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
++        </section>
++        <section class="inventory-bank">
++            <h3>@EditorText.Get(Language, "Secondary bar")</h3>
++            <InventoryList Inventory="Inventory" Start="@SaveLayout.MainInventoryCount" SelectedSlot="SelectedSlot" Revision="Revision" Language="Language" SelectedSlotChanged="SelectSlot" />
++        </section>
      </div>
-     <fieldset class="details"><legend>Selected slot</legend>
-         <p>@(InventoryStart == 0 ? "Slot" : "Secondary bar slot") @(SelectedSlot - InventoryStart + 1) of @InventoryCount</p>
-@@ -59,7 +59,7 @@
+-    <fieldset class="details"><legend>Selected slot</legend>
+-        <p>@(InventoryStart == 0 ? "Slot" : "Secondary bar slot") @(SelectedSlot - InventoryStart + 1) of @InventoryCount</p>
++    <fieldset class="details"><legend>@EditorText.Get(Language, "Selected slot")</legend>
++        <p>@(EditorText.Get(Language, InventoryStart == 0 ? "Slot" : "Secondary bar slot")) @EditorText.Format(Language, "{0} / {1}", SelectedSlot - InventoryStart + 1, InventoryCount)</p>
+         <ItemSelect Choices="Choices" Value="ItemId" ValueChanged="CB_Item_Changed" Language="Language" />
+-        <label for="item-count">Count:</label><input id="item-count" type="number" min="0" max="255" @bind="Count" @bind:event="oninput" @bind:after="NotifyChanged" />
++        <label for="item-count">@EditorText.Get(Language, "Count:")</label><input id="item-count" type="number" min="0" max="255" @bind="Count" @bind:event="oninput" @bind:after="NotifyChanged" />
+         @if (PaintCount != 0)
+         {
+-            <fieldset class="item-paint"><legend>Paint</legend>
++            <fieldset class="item-paint"><legend>@EditorText.Get(Language, "Paint")</legend>
+                 @if (!GalleryOpen)
+                 {
+-                    <label>Color 1:<select @bind="Color1" @bind:after="NotifyChanged" disabled="@(Pattern != 0)">
++                    <label>@EditorText.Format(Language, "Color {0}:", 1)<select @bind="Color1" @bind:after="NotifyChanged" disabled="@(Pattern != 0)">
+                         @for (int i = 0; i <= ItemPaintInfo.ColorCount; i++)
+                         {
+                             <option value="@i">@ItemPaintInfo.GetColorName(i)</option>
+@@ -26,7 +28,7 @@
+                         @if (SpriteUtil.GetPaint(Color1) is { } color1Image) { <img class="paint-preview" src="@color1Image" alt="@ItemPaintInfo.GetColorName(Color1)" /> }</label>
+                     @if (PaintCount > 1)
+                     {
+-                        <label>Color 2:<select @bind="Color2" @bind:after="NotifyChanged">
++                        <label>@EditorText.Format(Language, "Color {0}:", 2)<select @bind="Color2" @bind:after="NotifyChanged">
+                             @for (int i = 0; i <= ItemPaintInfo.ColorCount; i++)
+                             {
+                                 <option value="@i">@ItemPaintInfo.GetColorName(i)</option>
+@@ -37,7 +39,7 @@
+                     }
+                     @if (PaintCount > 2)
+                     {
+-                        <label>Color 3:<select @bind="Color3" @bind:after="NotifyChanged">
++                        <label>@EditorText.Format(Language, "Color {0}:", 3)<select @bind="Color3" @bind:after="NotifyChanged">
+                             @for (int i = 0; i <= ItemPaintInfo.ColorCount; i++)
+                             {
+                                 <option value="@i">@ItemPaintInfo.GetColorName(i)</option>
+@@ -48,33 +50,33 @@
+                     }
+                     @if (AllowsPattern || Pattern != 0)
+                     {
+-                        <label>Pattern:<select @bind="Pattern" @bind:after="NotifyChanged">
+-                            <option value="0">None</option>
++                        <label>@EditorText.Get(Language, "Pattern:")<select @bind="Pattern" @bind:after="NotifyChanged">
++                            <option value="0">@EditorText.Get(Language, "None")</option>
+                             @if (AllowsPattern)
+                             {
+                                 @for (int i = 1; i <= ItemPaintInfo.PatternCount; i++)
+                                 {
+-                                    <option value="@i">Pattern @i</option>
++                                    <option value="@i">@EditorText.Format(Language, "Pattern {0}", i)</option>
+                                 }
                              }
-                             @if (Pattern > ItemPaintInfo.PatternCount || !AllowsPattern && Pattern != 0) { <option value="@Pattern">Unknown (@Pattern)</option> }
+-                            @if (Pattern > ItemPaintInfo.PatternCount || !AllowsPattern && Pattern != 0) { <option value="@Pattern">Unknown (@Pattern)</option> }
++                            @if (Pattern > ItemPaintInfo.PatternCount || !AllowsPattern && Pattern != 0) { <option value="@Pattern">@EditorText.Format(Language, "Unknown ({0})", Pattern)</option> }
                          </select>
 -                        @if (Pattern is > 0 and <= ItemPaintInfo.PatternCount) { <img class="pattern-preview" src="@($"images/patterns/pattern_{Pattern}.png")" alt="@($"Pattern {Pattern}")" /> }
-+                        @if (Pattern is > 0 and <= ItemPaintInfo.PatternCount) { <img class="pattern-preview" src="@(SpriteUtil.GetPattern(Pattern))" alt="@($"Pattern {Pattern}")" /> }
++                        @if (Pattern is > 0 and <= ItemPaintInfo.PatternCount) { <img class="pattern-preview" src="@(SpriteUtil.GetPattern(Pattern))" alt="@EditorText.Format(Language, "Pattern {0}", Pattern)" /> }
                          </label>
                      }
                  }
-@@ -82,7 +82,7 @@
+                 <div class="paint-gallery">
+-                    <button type="button" aria-expanded="@GalleryOpen" @onclick="() => GalleryOpen = !GalleryOpen">@(GalleryOpen ? "Hide gallery" : "Gallery")</button>
++                    <button type="button" aria-expanded="@GalleryOpen" @onclick="() => GalleryOpen = !GalleryOpen">@EditorText.Get(Language, GalleryOpen ? "Hide gallery" : "Gallery")</button>
+                     @if (GalleryOpen)
+                     {
+-                        <label>Area:<select @bind="PaintArea">
++                        <label>@EditorText.Get(Language, "Area:")<select @bind="PaintArea">
+                             @for (int i = 0; i < PaintCount; i++)
+                             {
+-                                <option value="@i">Color @(i + 1)</option>
++                                <option value="@i">@EditorText.Format(Language, "Color {0}:", i + 1)</option>
+                             }
+-                            @if (AllowsPattern || Pattern != 0) { <option value="3">Pattern</option> }
++                            @if (AllowsPattern || Pattern != 0) { <option value="3">@EditorText.Get(Language, "Pattern")</option> }
+                         </select></label>
+-                        <div class="paint-swatches" role="group" aria-label="@((PaintArea == 3 ? "Patterns" : $"Color {PaintArea + 1}"))">
++                        <div class="paint-swatches" role="group" aria-label="@(PaintArea == 3 ? EditorText.Get(Language, "Patterns") : EditorText.Format(Language, "Color {0}:", PaintArea + 1))">
+                             @for (int i = 0; i <= SwatchCount; i++)
+                             {
+                                 var value = (ushort)i;
+@@ -82,7 +84,7 @@
                                  <button type="button" class="@(SelectedSwatch == value ? "selected" : null)" aria-label="@name" aria-pressed="@(SelectedSwatch == value)" title="@name" @onclick="() => SelectSwatch(value)">
                                      @if (value != 0)
                                      {
@@ -4304,11 +5606,20 @@ index 8ef9675..50be3ea 100644
                                      }
                                      <span>@(PaintArea == 3 && value != 0 ? value.ToString() : name)</span>
                                  </button>
+@@ -92,7 +94,7 @@
+                 </div>
+             </fieldset>
+         }
+-        <div class="buttons"><button class="primary" @onclick="B_Set_Click">Set</button><button @onclick="B_Clear_Click">Clear</button></div>
++        <div class="buttons"><button class="primary" @onclick="B_Set_Click">@EditorText.Get(Language, "Set")</button><button @onclick="B_Clear_Click">@EditorText.Get(Language, "Clear")</button></div>
+         <p class="muted">@((GameInfo.Strings.ItemDataSource.Length - 1).ToString("N0")) items are available.</p>
+     </fieldset>
+ </div>
 diff --git a/PokoHex.Web/Controls/InventoryEditor.razor.cs b/PokoHex.Web/Controls/InventoryEditor.razor.cs
-index f411c3a..bd87b6b 100644
+index f411c3a..62fb5ed 100644
 --- a/PokoHex.Web/Controls/InventoryEditor.razor.cs
 +++ b/PokoHex.Web/Controls/InventoryEditor.razor.cs
-@@ -9,14 +9,14 @@ namespace PokoHex.Web.Controls;
+@@ -9,16 +9,16 @@ namespace PokoHex.Web.Controls;
  
  public partial class InventoryEditor
  {
@@ -4323,8 +5634,11 @@ index f411c3a..bd87b6b 100644
 -    private SaveFile? Loaded;
 +    private Item[]? Loaded;
      private int SelectedSlot;
-     private int InventoryStart;
+-    private int InventoryStart;
++    private int InventoryStart => SelectedSlot < SaveLayout.MainInventoryCount ? 0 : SaveLayout.MainInventoryCount;
      private ushort ItemId;
+     private int Count;
+     private ushort Color1;
 @@ -31,15 +31,15 @@ public partial class InventoryEditor
      private int SelectedSwatch => PaintArea switch { 0 => Pattern == 0 ? Color1 : -1, 1 => Color2, 2 => Color3, _ => Pattern };
      private ItemPaint LoadedPaint;
@@ -4345,7 +5659,7 @@ index f411c3a..bd87b6b 100644
      private ItemInfo[] Choices
      {
          get
-@@ -51,26 +51,26 @@ public partial class InventoryEditor
+@@ -51,35 +51,35 @@ public partial class InventoryEditor
                  CatalogIds = strings.ItemDataSource.Select(z => z.Value).ToHashSet();
              }
              var extra = CatalogIds.Contains(ItemId) ? (ushort)0 : ItemId;
@@ -4376,8 +5690,10 @@ index f411c3a..bd87b6b 100644
 +        Loaded = Inventory;
          Revision = 0;
          ChoiceRevision = 0;
-         SelectedSlot = InventoryStart = 0;
-@@ -79,7 +79,7 @@ public partial class InventoryEditor
+-        SelectedSlot = InventoryStart = 0;
++        SelectedSlot = 0;
+         LoadSlot();
+     }
  
      private void LoadSlot()
      {
@@ -4386,6 +5702,15 @@ index f411c3a..bd87b6b 100644
          ItemId = item.ItemId;
          Count = item.Count;
          LoadPaint(item);
+@@ -97,7 +97,7 @@ public partial class InventoryEditor
+     }
+ 
+     private string GetSwatchName(int value) => PaintArea == 3
+-        ? value == 0 ? "None" : $"Pattern {value}" : ItemPaintInfo.GetColorName(value);
++        ? value == 0 ? EditorText.Get(Language, "None") : EditorText.Format(Language, "Pattern {0}", value) : ItemPaintInfo.GetColorName(value);
+ 
+     private async Task SelectSwatch(ushort value)
+     {
 @@ -123,8 +123,8 @@ public partial class InventoryEditor
              throw new ArgumentException($"Enter a count between 0 and {Item.MaxCount}.");
          if (HasChanges)
@@ -4406,7 +5731,26 @@ index f411c3a..bd87b6b 100644
                  ChoiceRevision++;
          }
      }
-@@ -163,7 +163,7 @@ public partial class InventoryEditor
+@@ -144,18 +144,6 @@ public partial class InventoryEditor
+         catch (ArgumentException ex) { Error(ex.Message); }
+     }
+ 
+-    private void CB_Inventory_Changed(int start)
+-    {
+-        try
+-        {
+-            SaveChanges();
+-            InventoryStart = start == SaveLayout.MainInventoryCount ? SaveLayout.MainInventoryCount : 0;
+-            SelectedSlot = InventoryStart;
+-            LoadSlot();
+-        }
+-        catch (ArgumentException ex) { Error(ex.Message); }
+-    }
+-
+     private void CB_Item_Changed(ushort id)
+     {
+         ItemId = id;
+@@ -163,7 +151,7 @@ public partial class InventoryEditor
              Count = 0;
          else if (Count == 0)
              Count = 1;
@@ -4415,7 +5759,7 @@ index f411c3a..bd87b6b 100644
          var pending = new Item(new byte[Item.SIZE], slot.PaintEditable) { RawValue = slot.RawValue, Count = slot.Count };
          pending.Set(ItemId, Count);
          LoadPaint(pending);
-@@ -177,9 +177,9 @@ public partial class InventoryEditor
+@@ -177,9 +165,9 @@ public partial class InventoryEditor
  
      private void B_Clear_Click()
      {
@@ -4428,19 +5772,62 @@ index f411c3a..bd87b6b 100644
          LoadSlot();
      }
 diff --git a/PokoHex.Web/Controls/InventoryList.razor b/PokoHex.Web/Controls/InventoryList.razor
-index 05d17a5..be6e956 100644
+index 05d17a5..b1d113a 100644
 --- a/PokoHex.Web/Controls/InventoryList.razor
 +++ b/PokoHex.Web/Controls/InventoryList.razor
-@@ -6,7 +6,7 @@
-     </tr></thead><tbody>
+@@ -1,58 +1,84 @@
+-<div class="table-scroll">
+-    <table class="inventory"><thead><tr>
+-        <th aria-sort="@GetSort(0)"><button class="sort-button" @onclick="() => SortItems(0)">Slot @GetSortMark(0)</button></th><th></th>
+-        <th aria-sort="@GetSort(2)"><button class="sort-button" @onclick="() => SortItems(2)">Item @GetSortMark(2)</button></th>
+-        <th aria-sort="@GetSort(3)"><button class="sort-button" @onclick="() => SortItems(3)">Count @GetSortMark(3)</button></th><th>Paint</th>
+-    </tr></thead><tbody>
++<div class="table-scroll inventory-slot-panel">
++    <div class="inventory-slots" role="group" aria-label="@(Start == 0 ? EditorText.Format(Language, "Main inventory, page {0} of {1}", Page + 1, PageCount) : EditorText.Get(Language, "Secondary bar"))">
          @foreach (var slot in Slots)
          {
 -            var item = SAV.Inventory[slot];
+-            <tr @key="slot" class="@(SelectedSlot == slot ? "selected" : "")" aria-selected="@(SelectedSlot == slot)">
+-                <td>@(slot - Start + 1)</td><td><Sprite Source="@SpriteUtil.GetItem(item.ItemId)" /></td>
+-                <td><button class="row-button" @onclick="() => SelectedSlotChanged.InvokeAsync(slot)">@SpriteUtil.GetItemName(item.ItemId)</button></td><td>@item.Count</td><td>@ItemPaintInfo.GetDescription(item)</td>
+-            </tr>
 +            var item = Inventory[slot];
-             <tr @key="slot" class="@(SelectedSlot == slot ? "selected" : "")" aria-selected="@(SelectedSlot == slot)">
-                 <td>@(slot - Start + 1)</td><td><Sprite Source="@SpriteUtil.GetItem(item.ItemId)" /></td>
-                 <td><button class="row-button" @onclick="() => SelectedSlotChanged.InvokeAsync(slot)">@SpriteUtil.GetItemName(item.ItemId)</button></td><td>@item.Count</td><td>@ItemPaintInfo.GetDescription(item)</td>
-@@ -16,7 +16,7 @@
++            var itemName = SpriteUtil.GetItemName(item.ItemId);
++            var paintDescription = ItemPaintInfo.GetDescription(item);
++            var slotLabel = EditorText.Format(Language, "Slot {0}: {1}", slot - Start + 1, itemName);
++            if (item.Count > 1)
++                slotLabel += $", {EditorText.Format(Language, "quantity {0}", item.Count)}";
++            if (!string.IsNullOrEmpty(paintDescription))
++                slotLabel += $", {paintDescription}";
++            <button @key="slot" type="button" class="inventory-slot" aria-label="@slotLabel" title="@slotLabel" aria-pressed="@(SelectedSlot == slot)" @onclick="() => SelectedSlotChanged.InvokeAsync(slot)">
++                <Sprite Source="@SpriteUtil.GetItem(item.ItemId)" />
++                @if (item.Count > 1)
++                {
++                    <span class="inventory-slot-count" aria-hidden="true">@item.Count</span>
++                }
++                @if (!string.IsNullOrEmpty(paintDescription))
++                {
++                    <span class="inventory-slot-painted" aria-hidden="true"></span>
++                }
++            </button>
+         }
+-    </tbody></table>
++    </div>
++    @if (PageCount > 1)
++    {
++        <nav class="inventory-pages" aria-label="@EditorText.Get(Language, "Inventory pages")">
++            <div class="inventory-page-buttons">
++                <button type="button" aria-label="@EditorText.Get(Language, "Previous page")" disabled="@(Page == 0)" @onclick="() => SetPage(Page - 1)">&#x2039;</button>
++                @for (var page = 0; page < PageCount; page++)
++                {
++                    var pageNumber = page;
++                    <button type="button" class="inventory-page-dot" aria-label="@($"Page {pageNumber + 1}")" aria-current="@(Page == pageNumber ? "page" : null)" @onclick="() => SetPage(pageNumber)"><span aria-hidden="true"></span></button>
++                }
++                <button type="button" aria-label="@EditorText.Get(Language, "Next page")" disabled="@(Page >= PageCount - 1)" @onclick="() => SetPage(Page + 1)">&#x203A;</button>
++            </div>
++            <span class="inventory-page-count">@(Page + 1) / @PageCount</span>
++        </nav>
++    }
  </div>
  
  @code {
@@ -4449,97 +5836,655 @@ index 05d17a5..be6e956 100644
      [Parameter] public int Start { get; set; }
      [Parameter] public int SelectedSlot { get; set; }
      [Parameter] public int Revision { get; set; }
-@@ -24,9 +24,9 @@
+     [Parameter] public int Language { get; set; }
      [Parameter] public EventCallback<int> SelectedSlotChanged { get; set; }
-     private int SortColumn;
-     private bool SortDescending;
+-    private int SortColumn;
+-    private bool SortDescending;
 -    private (SaveFile Save, int Start, int Slot, int Revision, GameStrings Strings, int Sort, bool Descending)? LastRender;
 -    private int Count => Start == 0 ? SaveLayout.MainInventoryCount : SAV.Inventory.Length - Start;
 -    private (SaveFile, int, int, int, GameStrings, int, bool) GetRenderState() => (SAV, Start, SelectedSlot, Revision, GameInfo.Strings, SortColumn, SortDescending);
-+    private (Item[] Save, int Start, int Slot, int Revision, GameStrings Strings, int Sort, bool Descending)? LastRender;
+-    private IEnumerable<int> Slots
++    private int Page;
++    private int LastStart = -1;
++    private int LastSelectedSlot = -1;
++    private (Item[] Inventory, int Start, int Slot, int Revision, GameStrings Strings, int Page, int Language)? LastRender;
 +    private int Count => Start == 0 ? SaveLayout.MainInventoryCount : Inventory.Length - Start;
-+    private (Item[], int, int, int, GameStrings, int, bool) GetRenderState() => (Inventory, Start, SelectedSlot, Revision, GameInfo.Strings, SortColumn, SortDescending);
-     private IEnumerable<int> Slots
++    private int PageSize => Start == 0 ? 30 : 10;
++    private int PageCount => Math.Max(1, (Count + PageSize - 1) / PageSize);
++    private (Item[], int, int, int, GameStrings, int, int) GetRenderState() => (Inventory, Start, SelectedSlot, Revision, GameInfo.Strings, Page, Language);
++    private IEnumerable<int> Slots => Enumerable.Range(Start + Page * PageSize, Math.Min(PageSize, Count - Page * PageSize));
++    private async Task SetPage(int page)
      {
-         get
-@@ -34,15 +34,15 @@
-             var slots = Enumerable.Range(Start, Count);
-             if (SortColumn == 0)
-                 return SortDescending ? slots.OrderByDescending(z => z) : slots;
+-        get
+-        {
+-            var slots = Enumerable.Range(Start, Count);
+-            if (SortColumn == 0)
+-                return SortDescending ? slots.OrderByDescending(z => z) : slots;
 -            var order = slots.OrderBy(z => SAV.Inventory[z].IsEmpty);
-+            var order = slots.OrderBy(z => Inventory[z].IsEmpty);
-             if (SortColumn == 2)
-                 order = SortDescending
+-            if (SortColumn == 2)
+-                order = SortDescending
 -                    ? order.ThenByDescending(z => SAV.Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(SAV.Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase)
 -                    : order.ThenBy(z => SAV.Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(SAV.Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase);
-+                    ? order.ThenByDescending(z => Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase)
-+                    : order.ThenBy(z => Inventory[z].IsEmpty ? string.Empty : SpriteUtil.GetItemName(Inventory[z].ItemId), StringComparer.CurrentCultureIgnoreCase);
-             else
-                 order = SortDescending
+-            else
+-                order = SortDescending
 -                    ? order.ThenByDescending(z => SAV.Inventory[z].IsEmpty ? 0 : SAV.Inventory[z].Count)
 -                    : order.ThenBy(z => SAV.Inventory[z].IsEmpty ? 0 : SAV.Inventory[z].Count);
-+                    ? order.ThenByDescending(z => Inventory[z].IsEmpty ? 0 : Inventory[z].Count)
-+                    : order.ThenBy(z => Inventory[z].IsEmpty ? 0 : Inventory[z].Count);
-             return order.ThenBy(z => z);
-         }
+-            return order.ThenBy(z => z);
+-        }
++        var nextPage = Math.Clamp(page, 0, PageCount - 1);
++        if (nextPage == Page)
++            return;
++        Page = nextPage;
++        await SelectedSlotChanged.InvokeAsync(Start + Page * PageSize);
      }
+-    private void SortItems(int column)
++    protected override void OnParametersSet()
+     {
+-        SortDescending = SortColumn == column && !SortDescending;
+-        SortColumn = column;
++        var startChanged = LastStart != Start;
++        var selectionChanged = LastSelectedSlot != SelectedSlot;
++        if (startChanged)
++        {
++            Page = 0;
++            LastStart = Start;
++        }
++        Page = Math.Clamp(Page, 0, PageCount - 1);
++        var selectedOffset = SelectedSlot - Start;
++        if (selectedOffset >= 0 && selectedOffset < Count && (startChanged || selectionChanged))
++            Page = selectedOffset / PageSize;
++        LastSelectedSlot = SelectedSlot;
+     }
+-    private string GetSort(int column) => SortColumn != column ? "none" : SortDescending ? "descending" : "ascending";
+-    private string GetSortMark(int column) => SortColumn != column ? string.Empty : SortDescending ? "▼" : "▲";
+     protected override bool ShouldRender() => LastRender != GetRenderState();
+     protected override void OnAfterRender(bool firstRender) => LastRender = GetRenderState();
+ }
+diff --git a/PokoHex.Web/Controls/ItemSelect.razor b/PokoHex.Web/Controls/ItemSelect.razor
+index 127e923..d10f961 100644
+--- a/PokoHex.Web/Controls/ItemSelect.razor
++++ b/PokoHex.Web/Controls/ItemSelect.razor
+@@ -1,7 +1,7 @@
+ <div class="item-select">
+     <div class="item-preview"><Sprite Source="@SpriteUtil.GetItem(Selected?.Value ?? 0)" /><span>@Selected?.Display</span></div>
+-    <label>Search items:<input type="search" @bind="Search" @bind:event="oninput" placeholder="Name or item ID" /></label>
+-    <div class="item-choices" role="listbox" aria-label="Items">
++    <label>@EditorText.Get(Language, "Search items:")<input type="search" @bind="Search" @bind:event="oninput" placeholder="@EditorText.Get(Language, "Name or item ID")" /></label>
++    <div class="item-choices" role="listbox" aria-label="@EditorText.Get(Language, "Items")">
+         @foreach (var item in Filtered)
+         {
+             <button @key="item.Value" type="button" class="item-choice @(item.Value == Value ? "selected" : "")" role="option" aria-selected="@(item.Value == Value)" @onclick="() => ValueChanged.InvokeAsync(item.Value)">
+@@ -10,10 +10,10 @@
+         }
+         @if (Filtered.Length == 0)
+         {
+-            <p class="muted">No matching items.</p>
++            <p class="muted">@EditorText.Get(Language, "No matching items.")</p>
+         }
+     </div>
+-    <small class="muted">Showing up to 80 matches. Search to narrow the list.</small>
++    <small class="muted">@EditorText.Get(Language, "Showing up to 80 matches. Search to narrow the list.")</small>
+ </div>
+ 
+ @code {
 diff --git a/PokoHex.Web/Controls/PhotoOpEditor.razor b/PokoHex.Web/Controls/PhotoOpEditor.razor
-index 1ae4be4..965d954 100644
+index 1ae4be4..78bd913 100644
 --- a/PokoHex.Web/Controls/PhotoOpEditor.razor
 +++ b/PokoHex.Web/Controls/PhotoOpEditor.razor
-@@ -1,7 +1,7 @@
+@@ -1,20 +1,20 @@
  @inject Microsoft.JSInterop.IJSRuntime JS
  
  <div class="photo-views">
 -    <img src="images/photo/photo_camera.png" alt="" />
+-    <label for="photo-view">View:</label>
 +    <img src="@SpriteUtil.GetPhoto("photo_camera")" alt="" />
-     <label for="photo-view">View:</label>
++    <label for="photo-view">@EditorText.Get(Language, "View:")</label>
      <select id="photo-view" @bind:get="View" @bind:set="CB_View_Changed">
-         <option value="0">Photo Ops</option><option value="1">Frames</option><option value="2">Filters</option>
-@@ -61,7 +61,7 @@ else
+-        <option value="0">Photo Ops</option><option value="1">Frames</option><option value="2">Filters</option>
++        <option value="0">@EditorText.Get(Language, "Photo Ops")</option><option value="1">@EditorText.Get(Language, "Frames")</option><option value="2">@EditorText.Get(Language, "Filters")</option>
+     </select>
+ </div>
+ @if (StylesOpened)
+ {
+-    <section hidden="@(View == 0)"><PhotoStyleEditor SAV="SAV.Common" Filters="@(View == 2)" Language="Language" Active="@(Active && View != 0)" /></section>
++    <section hidden="@(View == 0)"><PhotoStyleEditor SAV="SAV.Common" Filters="@(View == 2)" Language="Language" Active="@(Active && View != 0)" Changed="Changed" /></section>
+ }
+ <section hidden="@(View != 0)">
+ @if (Loading)
+ {
+-    <p class="empty-state" role="status">Loading photos…</p>
++    <p class="empty-state" role="status">@EditorText.Get(Language, "Loading photos…")</p>
+ }
+ else if (Photos == null)
+ {
+@@ -25,17 +25,17 @@ else
+     <div class="split photo-editor">
+         <div class="list-pane">
+             <div class="filterbar">
+-                <input type="search" aria-label="Search Photo Ops" placeholder="Search name or ID" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
++                <input type="search" aria-label="@EditorText.Get(Language, "Search Photo Ops")" placeholder="@EditorText.Get(Language, "Search name or ID")" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
+             </div>
+             <div class="table-scroll">
+                 <table class="inventory">
+-                    <thead><tr><th>Name</th><th>Completed</th><th>Photos</th></tr></thead>
++                    <thead><tr><th>@EditorText.Get(Language, "Name")</th><th>@EditorText.Get(Language, "Completed")</th><th>@EditorText.Get(Language, "Photos")</th></tr></thead>
+                     <tbody>
+                         @foreach (var index in Entries)
+                         {
+                             <tr @key="index" class="@(SelectedOp == index ? "selected" : "")">
+                                 <td><button class="row-button" aria-pressed="@(SelectedOp == index)" @onclick="() => SelectPhoto(index)">@PhotoOpInfo.GetName(index)</button></td>
+-                                <td>@(Photos.IsCompleted(index) ? "Yes" : "No")</td>
++                                <td>@EditorText.Get(Language, Photos.IsCompleted(index) ? "Yes" : "No")</td>
+                                 <td>@Photos.GetPhotos(index).Length</td>
+                             </tr>
+                         }
+@@ -44,14 +44,14 @@ else
+             </div>
+         </div>
+         <fieldset class="details photo-details">
+-            <legend>@(SelectedOp > 0 ? PhotoOpInfo.GetName(SelectedOp) : "Photo Op")</legend>
++            <legend>@(SelectedOp > 0 ? PhotoOpInfo.GetName(SelectedOp) : EditorText.Get(Language, "Photo Op"))</legend>
+             @if (SelectedOp > 0)
+             {
+-                <label for="photo-capture">Photo:</label>
++                <label for="photo-capture">@EditorText.Get(Language, "Photo:")</label>
+                 <select id="photo-capture" @bind:get="SelectedPhoto" @bind:set="SelectCapture" disabled="@(Captures.Length < 2)">
+                     @for (int i = 0; i < Captures.Length; i++)
+                     {
+-                        <option value="@Captures[i].Index">Photo @(i + 1)</option>
++                        <option value="@Captures[i].Index">@EditorText.Format(Language, "Photo {0}", i + 1)</option>
+                     }
+                 </select>
+                 <div class="photo-preview">
+@@ -61,8 +61,8 @@ else
                      }
                      else
                      {
 -                        <img src="images/photo/@(Captures.Length == 0 ? "photo_empty.png" : "photo_unavailable.png")" alt="" />
+-                        <span>@(Photos.GetPhotos(SelectedOp).Length == 0 ? "No photo" : "Preview unavailable")</span>
 +                        <img src="@SpriteUtil.GetPhoto(Captures.Length == 0 ? "photo_empty" : "photo_unavailable")" alt="" />
-                         <span>@(Photos.GetPhotos(SelectedOp).Length == 0 ? "No photo" : "Preview unavailable")</span>
++                        <span>@EditorText.Get(Language, Photos.GetPhotos(SelectedOp).Length == 0 ? "No photo" : "Preview unavailable")</span>
                      }
                  </div>
+                 @if (Photos.GetResetError(SelectedOp) is { } error)
+@@ -71,10 +71,10 @@ else
+                 }
+             }
+             <div class="buttons">
+-                <button class="primary" @onclick="B_Reset_Click" disabled="@(SelectedOp < 1 || !Photos.CanReset(SelectedOp))">Reset</button>
+-                <button @onclick="B_Undo_Click" disabled="@(!Photos.CanUndo)">Undo</button>
+-                <button @onclick="B_Redo_Click" disabled="@(!Photos.CanRedo)">Redo</button>
+-                <button @onclick="B_ExportPhoto_Click" disabled="@(SelectedImage.IsEmpty)">Export photo…</button>
++                <button class="primary" @onclick="B_Reset_Click" disabled="@(SelectedOp < 1 || !Photos.CanReset(SelectedOp))">@EditorText.Get(Language, "Reset")</button>
++                <button @onclick="B_Undo_Click" disabled="@(!Photos.CanUndo)">@EditorText.Get(Language, "Undo")</button>
++                <button @onclick="B_Redo_Click" disabled="@(!Photos.CanRedo)">@EditorText.Get(Language, "Redo")</button>
++                <button @onclick="B_ExportPhoto_Click" disabled="@(SelectedImage.IsEmpty)">@EditorText.Get(Language, "Export photo…")</button>
+             </div>
+         </fieldset>
+     </div>
+diff --git a/PokoHex.Web/Controls/PhotoStyleEditor.razor b/PokoHex.Web/Controls/PhotoStyleEditor.razor
+index 4c7fdeb..e33d368 100644
+--- a/PokoHex.Web/Controls/PhotoStyleEditor.razor
++++ b/PokoHex.Web/Controls/PhotoStyleEditor.razor
+@@ -1,7 +1,7 @@
+ <div class="split photo-style-editor">
+     <div class="list-pane">
+         <div class="filterbar">
+-            <input type="search" aria-label="@(Filters ? "Search filters" : "Search frames")" placeholder="Search name or ID" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
++            <input type="search" aria-label="@EditorText.Get(Language, Filters ? "Search filters" : "Search frames")" placeholder="@EditorText.Get(Language, "Search name or ID")" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
+         </div>
+         <div class="photo-gallery">
+             @foreach (var item in Entries)
+@@ -16,6 +16,10 @@
+     <fieldset class="details photo-details">
+         <legend>@PhotoStyleInfo.GetName(SelectedStyle, Filters)</legend>
+         <div class="photo-preview photo-style-preview @(Filters ? "photo-filter-preview" : "")"><img src="@Preview" alt="@PhotoStyleInfo.GetName(SelectedStyle, Filters)" /></div>
++        @if (!Filters && SAV.PhotoStyles is { } styles)
++        {
++            <label class="check"><input type="checkbox" checked="@styles.IsUnlocked(SelectedStyle)" @onchange="e => SetUnlocked((bool)e.Value!)" disabled="@(SelectedStyle == 0)" />@EditorText.Get(Language, "Unlocked")</label>
++        }
+         <p>@Status</p>
+     </fieldset>
+ </div>
+diff --git a/PokoHex.Web/Controls/PhotoStyleEditor.razor.cs b/PokoHex.Web/Controls/PhotoStyleEditor.razor.cs
+index 077acc6..e2bbac2 100644
+--- a/PokoHex.Web/Controls/PhotoStyleEditor.razor.cs
++++ b/PokoHex.Web/Controls/PhotoStyleEditor.razor.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Linq;
++using System.Threading.Tasks;
+ using Microsoft.AspNetCore.Components;
+ using PokoHex.Core;
+ 
+@@ -11,6 +12,7 @@ public partial class PhotoStyleEditor
+     [Parameter] public bool Filters { get; set; }
+     [Parameter] public int Language { get; set; }
+     [Parameter] public bool Active { get; set; } = true;
++    [Parameter] public EventCallback Changed { get; set; }
+     private SaveFile? Loaded;
+     private bool PreviousFilters;
+     private int PreviousLanguage = -1;
+@@ -20,7 +22,7 @@ public partial class PhotoStyleEditor
+     private ItemInfo[] Entries = [];
+     private int SelectedStyle => Filters ? SelectedFilter : SelectedFrame;
+     private string Preview => SpriteUtil.GetPhotoStyle(SelectedStyle, Filters, true)!;
+-    private string Status => SAV.PhotoStyles == null ? "Unlocks aren’t available for this save version." : SAV.PhotoStyles.IsUnlocked(SelectedStyle, Filters) ? "Unlocked" : "Locked";
++    private string Status => SAV.PhotoStyles == null ? EditorText.Get(Language, "Unlocks aren’t available for this save version.") : EditorText.Get(Language, SAV.PhotoStyles.IsUnlocked(SelectedStyle, Filters) ? "Unlocked" : "Locked");
+ 
+     protected override bool ShouldRender() => Active;
+ 
+@@ -62,4 +64,12 @@ public partial class PhotoStyleEditor
+         Search = value ?? string.Empty;
+         LoadStyles();
+     }
++
++    private async Task SetUnlocked(bool value)
++    {
++        if (SAV.PhotoStyles is not { } styles || SelectedStyle == 0)
++            return;
++        styles.SetUnlocked(SelectedStyle, value);
++        await Changed.InvokeAsync();
++    }
+ }
+diff --git a/PokoHex.Web/Controls/VillagerEditor.razor b/PokoHex.Web/Controls/VillagerEditor.razor
+index 756bd43..219c291 100644
+--- a/PokoHex.Web/Controls/VillagerEditor.razor
++++ b/PokoHex.Web/Controls/VillagerEditor.razor
+@@ -1,15 +1,15 @@
+-@if (SAV.Villagers.Length == 0)
++﻿@if (SAV.Villagers.Length == 0)
+ {
+-    <p class="empty-state">Villager editing is not available for this save version.</p>
++    <p class="empty-state">@EditorText.Get(Language, "Villager editing is not available for this save version.")</p>
+ }
+ else
+ {
+     <div class="split villager-editor">
+         <div class="list-pane">
+             <div class="filterbar">
+-                <input type="search" aria-label="Search villagers" placeholder="Search name or resident ID" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
+-                <select aria-label="Villager home area" @bind:get="Area" @bind:set="CB_Area_Changed">
+-                    <option value="-1">All areas</option>
++                <input type="search" aria-label="@EditorText.Get(Language, "Search villagers")" placeholder="@EditorText.Get(Language, "Search name or resident ID")" @bind:get="Search" @bind:set="TB_Search_Changed" @bind:event="oninput" />
++                <select aria-label="@EditorText.Get(Language, "Villager home area")" @bind:get="Area" @bind:set="CB_Area_Changed">
++                    <option value="-1">@EditorText.Get(Language, "All areas")</option>
+                     @foreach (var area in Areas)
+                     {
+                         <option value="@area">@SpriteUtil.GetAreaName(area)</option>
+@@ -17,27 +17,27 @@ else
+                 </select>
+             </div>
+             <VillagerList Entries="Entries" SelectedVillager="SelectedVillager" Language="Language" SelectedVillagerChanged="SelectVillager" />
+-            <div class="list-status">@Entries.Length of @TotalVillagers villagers</div>
++            <div class="list-status">@EditorText.Format(Language, "{0} / {1} {2}", Entries.Length, TotalVillagers, EditorText.Get(Language, "villagers"))</div>
+         </div>
+-        <fieldset class="details" disabled="@(SelectedVillager < 0)"><legend>@(Selected == null ? "Villager" : SpriteUtil.GetVillagerName(SelectedVillager))</legend>
++        <fieldset class="details" disabled="@(SelectedVillager < 0)"><legend>@(Selected == null ? EditorText.Get(Language, "Villager") : SpriteUtil.GetVillagerName(SelectedVillager))</legend>
+             @if (Selected is { } resident)
+             {
+                 <div class="portrait"><Sprite Source="@SpriteUtil.GetVillager(SelectedVillager)" /></div>
+-                <p>Resident ID: @SelectedVillager.ToString("D4")</p>
+-                <label for="friendship">Friendship points:</label><input id="friendship" type="number" min="0" max="@FriendshipMaximum" @bind="Friendship" @bind:event="oninput" @bind:after="NotifyChanged" />
+-                <label class="check"><input type="checkbox" @bind="NameConversation" @bind:after="NotifyChanged" />Name conversation finished</label>
+-                <div class="buttons"><button class="primary" @onclick="B_Set_Click">Set</button></div>
+-                <dl><dt>Thank points</dt><dd>@resident.ThankPoints</dd><dt>Present level received</dt><dd>@resident.ReceivedPresentLevel</dd><dt>Waiting for a present</dt><dd>@(resident.WaitingForPresent ? "Yes" : "No")</dd></dl>
+-                <h3>Home</h3>
++                <p>@EditorText.Get(Language, "Resident ID:") @SelectedVillager.ToString("D4")</p>
++                <label for="friendship">@EditorText.Get(Language, "Friendship points:")</label><input id="friendship" type="number" min="0" max="@FriendshipMaximum" @bind="Friendship" @bind:event="oninput" @bind:after="NotifyChanged" />
++                <label class="check"><input type="checkbox" @bind="NameConversation" @bind:after="NotifyChanged" />@EditorText.Get(Language, "Name conversation finished")</label>
++                <div class="buttons"><button class="primary" @onclick="B_Set_Click">@EditorText.Get(Language, "Set")</button></div>
++                <dl><dt>@EditorText.Get(Language, "Thank points")</dt><dd>@resident.ThankPoints</dd><dt>@EditorText.Get(Language, "Present level received")</dt><dd>@resident.ReceivedPresentLevel</dd><dt>@EditorText.Get(Language, "Waiting for a present")</dt><dd>@(resident.WaitingForPresent ? EditorText.Get(Language, "Yes") : EditorText.Get(Language, "No"))</dd></dl>
++                <h3>@EditorText.Get(Language, "Home")</h3>
+                 @if (resident.Home.Type == 0)
+                 {
+-                    <p>No home assigned.</p>
++                    <p>@EditorText.Get(Language, "No home assigned.")</p>
+                 }
+                 else
+                 {
+-                    <p>@SpriteUtil.GetAreaName(resident.Home.StageId)<br />Home ID: @resident.Home.UniqueId<br />Last home block: @resident.Home.BlockX, @resident.Home.BlockY, @resident.Home.BlockZ</p>
++                    <p>@SpriteUtil.GetAreaName(resident.Home.StageId)<br />@EditorText.Get(Language, "Home ID:") @resident.Home.UniqueId<br />@EditorText.Get(Language, "Last home block:") @resident.Home.BlockX, @resident.Home.BlockY, @resident.Home.BlockZ</p>
+                 }
+-                <p class="muted">The conversation flag alone does not confirm how a villager will address you in dialogue.</p>
++                <p class="muted">@EditorText.Get(Language, "The conversation flag alone does not confirm how a villager will address you in dialogue.")</p>
+             }
+         </fieldset>
+     </div>
+diff --git a/PokoHex.Web/Controls/VillagerList.razor b/PokoHex.Web/Controls/VillagerList.razor
+index 7c5a302..d84b96d 100644
+--- a/PokoHex.Web/Controls/VillagerList.razor
++++ b/PokoHex.Web/Controls/VillagerList.razor
+@@ -1,14 +1,15 @@
+-@using Microsoft.AspNetCore.Components.Web.Virtualization
+-
+-<div class="resident-list" role="listbox" aria-label="Villagers">
+-    <Virtualize Items="Entries" Context="villager" ItemSize="46">
+-        <button @key="villager.Index" class="resident-row @(SelectedVillager == villager.Index ? "selected" : "")" role="option" aria-selected="@(SelectedVillager == villager.Index)" @onclick="() => SelectedVillagerChanged.InvokeAsync(villager.Index)">
+-            <Sprite Source="@SpriteUtil.GetVillager(villager.Index)" /><span title="@SpriteUtil.GetVillagerName(villager.Index)">@SpriteUtil.GetVillagerName(villager.Index) <small>(@villager.Index.ToString("D4"))</small></span>
++<div class="resident-list" role="listbox" aria-label="@EditorText.Get(Language, "Villagers")">
++    @foreach (var villager in Entries)
++    {
++        var name = SpriteUtil.GetVillagerName(villager.Index);
++        <button @key="villager.Index" type="button" class="resident-grid-item @(SelectedVillager == villager.Index ? "selected" : null)" role="option" aria-selected="@(SelectedVillager == villager.Index)" aria-label="@($"{name} ({villager.Index:D4})")" title="@($"{name} ({villager.Index:D4})")" @onclick="() => SelectedVillagerChanged.InvokeAsync(villager.Index)">
++            <Sprite Source="@SpriteUtil.GetVillager(villager.Index)" />
++            <span>@name</span>
+         </button>
+-    </Virtualize>
++    }
+     @if (Entries.Length == 0)
+     {
+-        <p class="empty-state">No matching villagers.</p>
++        <p class="empty-state">@EditorText.Get(Language, "No matching villagers.")</p>
+     }
+ </div>
+ 
+@@ -17,8 +18,8 @@
+     [Parameter] public int SelectedVillager { get; set; }
+     [Parameter] public int Language { get; set; }
+     [Parameter] public EventCallback<int> SelectedVillagerChanged { get; set; }
+-    private (Villager[] Entries, int Selected, GameStrings Strings)? LastRender;
+-    private (Villager[], int, GameStrings) GetRenderState() => (Entries, SelectedVillager, GameInfo.Strings);
++    private (Villager[] Entries, int Selected, GameStrings Strings, int Language)? LastRender;
++    private (Villager[], int, GameStrings, int) GetRenderState() => (Entries, SelectedVillager, GameInfo.Strings, Language);
+     protected override bool ShouldRender() => LastRender != GetRenderState();
+     protected override void OnAfterRender(bool firstRender) => LastRender = GetRenderState();
+ }
+diff --git a/PokoHex.Web/EditorText.cs b/PokoHex.Web/EditorText.cs
+new file mode 100644
+index 0000000..93f171c
+--- /dev/null
++++ b/PokoHex.Web/EditorText.cs
+@@ -0,0 +1,196 @@
++﻿using System.Collections.Generic;
++using System.Globalization;
++using PokoHex.Core;
++
++namespace PokoHex.Web;
++
++public static class EditorText
++{
++    private static readonly IReadOnlyDictionary<string, string[]> Text = new Dictionary<string, string[]>
++    {
++        ["Save Editor"] = ["Save Editor", "セーブエディター", "Save-Editor", "Editor de guardado", "Éditeur de sauvegarde", "Editor salvataggi", "세이브 에디터", "存档编辑器", "存檔編輯器"],
++        ["Source"] = ["Source", "ソース", "Quellcode", "Código fuente", "Code source", "Sorgente", "소스", "源代码", "原始碼"],
++        ["Language:"] = ["Language:", "言語:", "Sprache:", "Idioma:", "Langue :", "Lingua:", "언어:", "语言：", "語言："],
++        ["Open save folder…"] = ["Open save folder…", "セーブフォルダーを開く…", "Spielstandordner öffnen…", "Abrir carpeta de guardado…", "Ouvrir le dossier de sauvegarde…", "Apri cartella salvataggio…", "세이브 폴더 열기…", "打开存档文件夹…", "開啟存檔資料夾…"],
++        ["Open ZIP…"] = ["Open ZIP…", "ZIPを開く…", "ZIP öffnen…", "Abrir ZIP…", "Ouvrir un ZIP…", "Apri ZIP…", "ZIP 열기…", "打开 ZIP…", "開啟 ZIP…"],
++        ["Export save copy…"] = ["Export save copy…", "セーブのコピーをエクスポート…", "Spielstandkopie exportieren…", "Exportar copia del guardado…", "Exporter une copie de la sauvegarde…", "Esporta copia del salvataggio…", "세이브 사본 내보내기…", "导出存档副本…", "匯出存檔副本…"],
++        ["Player"] = ["Player", "プレイヤー", "Spieler", "Jugador", "Joueur", "Giocatore", "플레이어", "玩家", "玩家"],
++        ["Items"] = ["Items", "アイテム", "Gegenstände", "Objetos", "Objets", "Oggetti", "아이템", "物品", "物品"],
++        ["Villagers"] = ["Villagers", "住民", "Bewohner", "Residentes", "Habitants", "Abitanti", "주민", "居民", "居民"],
++        ["Flags"] = ["Flags", "フラグ", "Flags", "Banderas", "Drapeaux", "Flag", "플래그", "标志", "旗標"],
++        ["Photo Ops"] = ["Photo Ops", "撮影スポット", "Fotoaktionen", "Sesiones de fotos", "Séances photo", "Set fotografici", "포토 스팟", "拍照任务", "拍照任務"],
++        ["Catalogue"] = ["Catalogue", "カタログ", "Katalog", "Catálogo", "Catalogue", "Catalogo", "카탈로그", "图鉴", "圖鑑"],
++        ["Editor tabs"] = ["Editor tabs", "エディタータブ", "Editor-Tabs", "Pestañas del editor", "Onglets de l’éditeur", "Schede dell’editor", "에디터 탭", "编辑器标签", "編輯器索引標籤"],
++        ["PokoHex Save Editor"] = ["PokoHex Save Editor", "PokoHex セーブエディター", "PokoHex-Spielstandeditor", "Editor de guardado de PokoHex", "Éditeur de sauvegarde PokoHex", "Editor salvataggi PokoHex", "PokoHex 세이브 에디터", "PokoHex 存档编辑器", "PokoHex 存檔編輯器"],
++        ["Load"] = ["Load", "読み込む", "Laden", "Cargar", "Charger", "Carica", "불러오기", "加载", "載入"],
++        ["save"] = ["save", "セーブ", "Spielstand", "partida", "sauvegarde", "salvataggio", "세이브", "存档", "存檔"],
++        ["Write to"] = ["Write to", "書き込む", "Schreiben auf", "Escribir en", "Écrire dans", "Scrivi su", "저장 위치", "写入", "寫入"],
++        ["Load {0} save"] = ["Load {0} save", "{0}のセーブを読み込む", "{0}-Spielstand laden", "Cargar partida de {0}", "Charger la sauvegarde {0}", "Carica il salvataggio di {0}", "{0} 세이브 불러오기", "加载{0}存档", "載入{0}存檔"],
++        ["Write to {0}"] = ["Write to {0}", "{0}に書き込む", "In {0} schreiben", "Escribir en {0}", "Écrire dans {0}", "Scrivi su {0}", "{0}에 저장", "写入{0}", "寫入{0}"],
++        ["Search filters"] = ["Search filters", "フィルターを検索", "Filter suchen", "Buscar filtros", "Rechercher des filtres", "Cerca filtri", "필터 검색", "搜索滤镜", "搜尋濾鏡"],
++        ["Search frames"] = ["Search frames", "フレームを検索", "Rahmen suchen", "Buscar marcos", "Rechercher des cadres", "Cerca cornici", "액자 검색", "搜索相框", "搜尋相框"],
++        ["Search villagers"] = ["Search villagers", "住民を検索", "Bewohner suchen", "Buscar residentes", "Rechercher des habitants", "Cerca abitanti", "주민 검색", "搜索居民", "搜尋居民"],
++        ["Search name or resident ID"] = ["Search name or resident ID", "名前または住民IDを検索", "Name oder Bewohner-ID suchen", "Buscar nombre o ID de residente", "Rechercher un nom ou un ID d’habitant", "Cerca nome o ID abitante", "이름 또는 주민 ID 검색", "搜索名称或居民 ID", "搜尋名稱或居民 ID"],
++        ["Villager editing is not available for this save version."] = ["Villager editing is not available for this save version.", "このセーブのバージョンでは住民を編集できません。", "Bewohner können in dieser Spielstandversion nicht bearbeitet werden.", "No se pueden editar residentes en esta versión del guardado.", "Les habitants ne peuvent pas être modifiés dans cette version de la sauvegarde.", "Gli abitanti non sono modificabili in questa versione del salvataggio.", "이 세이브 버전에서는 주민을 편집할 수 없습니다.", "此存档版本不支持编辑居民。", "此存檔版本不支援編輯居民。"],
++        ["Search catalogue"] = ["Search catalogue", "カタログを検索", "Katalog durchsuchen", "Buscar catálogo", "Rechercher dans le catalogue", "Cerca nel catalogo", "카탈로그 검색", "搜索图鉴", "搜尋圖鑑"],
++        ["Status"] = ["Status", "状態", "Status", "Estado", "Statut", "Stato", "상태", "状态", "狀態"],
++        ["Photo"] = ["Photo", "写真", "Foto", "Foto", "Photo", "Foto", "사진", "照片", "相片"],
++        ["Frames"] = ["Frames", "フレーム", "Rahmen", "Marcos", "Cadres", "Cornici", "액자", "相框", "相框"],
++        ["Filters"] = ["Filters", "フィルター", "Filter", "Filtros", "Filtres", "Filtri", "필터", "滤镜", "濾鏡"],
++        ["Reaction"] = ["Reaction", "リアクション", "Reaktion", "Reacción", "Réaction", "Reazione", "리액션", "表情动作", "表情動作"],
++        ["Move"] = ["Move", "わざ", "Aktion", "Movimiento", "Action", "Mossa", "기술", "招式", "招式"],
++        ["Learned"] = ["Learned", "習得", "Erlernt", "Aprendido", "Appris", "Appreso", "습득", "已学会", "已學會"],
++        ["Uses"] = ["Uses", "使用回数", "Verwendungen", "Usos", "Utilisations", "Utilizzi", "사용 횟수", "使用次数", "使用次數"],
++        ["Yes"] = ["Yes", "はい", "Ja", "Sí", "Oui", "Sì", "예", "是", "是"],
++        ["No"] = ["No", "いいえ", "Nein", "No", "Non", "No", "아니요", "否", "否"],
++        ["Learn"] = ["Learn", "習得", "Lernen", "Aprender", "Apprendre", "Impara", "배우기", "学习", "學習"],
++        ["Learn all"] = ["Learn all", "すべて習得", "Alle erlernen", "Aprender todo", "Tout apprendre", "Impara tutto", "모두 배우기", "全部学习", "全部學習"],
++        ["Dive unlocked"] = ["Dive unlocked", "ダイブ解放済み", "Tauchen freigeschaltet", "Buceo desbloqueado", "Plongée débloquée", "Immersione sbloccata", "다이빙 해제됨", "已解锁潜水", "已解鎖潛水"],
++        ["Unlock Dive"] = ["Unlock Dive", "ダイブを解放", "Tauchen freischalten", "Desbloquear buceo", "Débloquer la plongée", "Sblocca immersione", "다이빙 해제", "解锁潜水", "解鎖潛水"],
++        ["Food boost unlocked"] = ["Food boost unlocked", "食事ブースト解放済み", "Essensbonus freigeschaltet", "Impulso de comida desbloqueado", "Bonus de nourriture débloqué", "Bonus cibo sbloccato", "음식 강화 해제됨", "已解锁食物强化", "已解鎖食物強化"],
++        ["Unlock food boost"] = ["Unlock food boost", "食事ブーストを解放", "Essensbonus freischalten", "Desbloquear impulso de comida", "Débloquer le bonus de nourriture", "Sblocca bonus cibo", "음식 강화 해제", "解锁食物强化", "解鎖食物強化"],
++        ["Absorption unlocked"] = ["Absorption unlocked", "吸収解放済み", "Absorption freigeschaltet", "Absorción desbloqueada", "Absorption débloquée", "Assorbimento sbloccato", "흡수 해제됨", "已解锁吸收", "已解鎖吸收"],
++        ["Unlock absorption"] = ["Unlock absorption", "吸収を解放", "Absorption freischalten", "Desbloquear absorción", "Débloquer l’absorption", "Sblocca assorbimento", "흡수 해제", "解锁吸收", "解鎖吸收"],
++        ["reactions"] = ["reactions", "リアクション", "Reaktionen", "reacciones", "réactions", "reazioni", "리액션", "表情动作", "表情動作"],
++        ["moves"] = ["moves", "わざ", "Aktionen", "movimientos", "actions", "mosse", "기술", "招式", "招式"],
++        ["Reaction wheel order"] = ["Reaction wheel order", "リアクションホイールの順序", "Reihenfolge des Reaktionsrads", "Orden de la rueda de reacciones", "Ordre de la roue des réactions", "Ordine ruota reazioni", "리액션 휠 순서", "表情动作轮顺序", "表情動作輪順序"],
++        ["Skill wheel order"] = ["Skill wheel order", "スキルホイールの順序", "Reihenfolge des Fähigkeitsrads", "Orden de la rueda de habilidades", "Ordre de la roue des compétences", "Ordine ruota abilità", "기술 휠 순서", "技能轮顺序", "技能輪順序"],
++        ["Slot:"] = ["Slot:", "スロット:", "Slot:", "Ranura:", "Emplacement :", "Slot:", "슬롯:", "槽位：", "欄位："],
++        ["Reaction:"] = ["Reaction:", "リアクション:", "Reaktion:", "Reacción:", "Réaction :", "Reazione:", "리액션:", "表情动作：", "表情動作："],
++        ["Move:"] = ["Move:", "わざ:", "Aktion:", "Movimiento:", "Action :", "Mossa:", "기술:", "招式：", "招式："],
++        ["(Empty)"] = ["(Empty)", "（空）", "(Leer)", "(Vacío)", "(Vide)", "(Vuoto)", "(비어 있음)", "（空）", "（空）"],
++        ["Mark seen"] = ["Mark seen", "見たことにする", "Als gesehen markieren", "Marcar como visto", "Marquer comme vu", "Segna come visto", "본 것으로 표시", "标记为已见", "標記為已見"],
++        ["Discover"] = ["Discover", "発見", "Entdecken", "Descubrir", "Découvrir", "Scopri", "발견", "发现", "發現"],
++        ["Pokédex"] = ["Pokédex", "ポケモン図鑑", "Pokédex", "Pokédex", "Pokédex", "Pokédex", "포켓몬 도감", "宝可梦图鉴", "寶可夢圖鑑"],
++        ["Habitats"] = ["Habitats", "生息地", "Lebensräume", "Hábitats", "Habitats", "Habitat", "서식지", "栖息地", "棲息地"],
++        ["Crafting"] = ["Crafting", "クラフト", "Herstellen", "Fabricación", "Fabrication", "Creazione", "제작", "制作", "製作"],
++        ["Cooking"] = ["Cooking", "料理", "Kochen", "Cocina", "Cuisine", "Cucina", "요리", "烹饪", "烹飪"],
++        ["Registered"] = ["Registered", "登録済み", "Registriert", "Registrado", "Enregistré", "Registrato", "등록됨", "已登记", "已登錄"],
++        ["Seen"] = ["Seen", "見た", "Gesehen", "Visto", "Vu", "Visto", "본 적 있음", "已见", "已見"],
++        ["Not seen"] = ["Not seen", "未発見", "Nicht gesehen", "No visto", "Non vu", "Non visto", "보지 않음", "未见", "未見"],
++        ["Built"] = ["Built", "建設済み", "Gebaut", "Construido", "Construit", "Costruito", "건설됨", "已建成", "已建成"],
++        ["Discovered"] = ["Discovered", "発見済み", "Entdeckt", "Descubierto", "Découvert", "Scoperto", "발견됨", "已发现", "已發現"],
++        ["Undiscovered"] = ["Undiscovered", "未発見", "Unentdeckt", "Sin descubrir", "Non découvert", "Non scoperto", "미발견", "未发现", "未發現"],
++        ["Not learned"] = ["Not learned", "未習得", "Nicht erlernt", "No aprendido", "Non appris", "Non appreso", "미습득", "未学会", "未學會"],
++        ["Known"] = ["Known", "既知", "Bekannt", "Conocido", "Connu", "Noto", "알려짐", "已知", "已知"],
++        ["Unknown"] = ["Unknown", "不明", "Unbekannt", "Desconocido", "Inconnu", "Sconosciuto", "알 수 없음", "未知", "未知"],
++        ["Register"] = ["Register", "登録", "Registrieren", "Registrar", "Enregistrer", "Registra", "등록", "登记", "登錄"],
++        ["Register all"] = ["Register all", "すべて登録", "Alle registrieren", "Registrar todo", "Tout enregistrer", "Registra tutto", "모두 등록", "全部登记", "全部登錄"],
++        ["Record built"] = ["Record built", "建設済みを記録", "Gebautes eintragen", "Registrar construidos", "Enregistrer les constructions", "Registra costruiti", "건설 기록", "记录已建成", "記錄已建成"],
++        ["Record all built"] = ["Record all built", "建設済みをすべて記録", "Alles Gebaute eintragen", "Registrar todos los construidos", "Tout enregistrer", "Registra tutti i costruiti", "모든 건설 기록", "记录全部已建成", "記錄全部已建成"],
++        ["Mark known"] = ["Mark known", "既知にする", "Als bekannt markieren", "Marcar como conocido", "Marquer comme connu", "Segna come noto", "알려짐으로 표시", "标记为已知", "標記為已知"],
++        ["Mark all known"] = ["Mark all known", "すべて既知にする", "Alle als bekannt markieren", "Marcar todo como conocido", "Tout marquer comme connu", "Segna tutto come noto", "모두 알려짐으로 표시", "全部标记为已知", "全部標記為已知"],
++        ["Applies to the whole selected catalogue."] = ["Applies to the whole selected catalogue.", "選択中のカタログ全体に適用します。", "Wird auf den gesamten ausgewählten Katalog angewendet.", "Se aplica a todo el catálogo seleccionado.", "S’applique à l’ensemble du catalogue sélectionné.", "Si applica all’intero catalogo selezionato.", "선택한 카탈로그 전체에 적용됩니다.", "应用于当前选中的整个图鉴。", "套用至目前選取的整個圖鑑。"],
++        ["No matching items."] = ["No matching items.", "一致するアイテムはありません。", "Keine passenden Gegenstände.", "No hay objetos coincidentes.", "Aucun objet correspondant.", "Nessun oggetto corrispondente.", "일치하는 아이템이 없습니다.", "没有匹配的物品。", "沒有相符的物品。"],
++        ["Showing up to 80 matches. Search to narrow the list."] = ["Showing up to 80 matches. Search to narrow the list.", "最大80件を表示します。検索して絞り込んでください。", "Es werden bis zu 80 Treffer angezeigt. Suche, um die Liste einzugrenzen.", "Se muestran hasta 80 resultados. Busca para acotar la lista.", "Jusqu’à 80 résultats affichés. Recherchez pour affiner la liste.", "Sono mostrati fino a 80 risultati. Cerca per restringere l’elenco.", "최대 80개 결과를 표시합니다. 검색하여 목록을 좁히세요.", "最多显示 80 个结果。搜索以缩小列表范围。", "最多顯示 80 個結果。搜尋以縮小清單範圍。"],
++        ["Flag"] = ["Flag", "フラグ", "Flag", "Bandera", "Drapeau", "Flag", "플래그", "标志", "旗標"],
++        ["Inventory pages"] = ["Inventory pages", "インベントリページ", "Inventarseiten", "Páginas del inventario", "Pages de l’inventaire", "Pagine inventario", "인벤토리 페이지", "背包页", "背包頁"],
++        ["Previous page"] = ["Previous page", "前のページ", "Vorherige Seite", "Página anterior", "Page précédente", "Pagina precedente", "이전 페이지", "上一页", "上一頁"],
++        ["Next page"] = ["Next page", "次のページ", "Nächste Seite", "Página siguiente", "Page suivante", "Pagina successiva", "다음 페이지", "下一页", "下一頁"],
++        ["Main inventory, page {0} of {1}"] = ["Main inventory, page {0} of {1}", "メインインベントリ {0}/{1} ページ", "Hauptinventar, Seite {0} von {1}", "Inventario principal, página {0} de {1}", "Inventaire principal, page {0} sur {1}", "Inventario principale, pagina {0} di {1}", "메인 인벤토리 {0}/{1} 페이지", "主背包，第 {0}/{1} 页", "主背包，第 {0}/{1} 頁"],
++        ["Slot {0}: {1}"] = ["Slot {0}: {1}", "スロット {0}: {1}", "Slot {0}: {1}", "Ranura {0}: {1}", "Emplacement {0} : {1}", "Slot {0}: {1}", "슬롯 {0}: {1}", "槽位 {0}：{1}", "欄位 {0}：{1}"],
++        ["quantity {0}"] = ["quantity {0}", "数量 {0}", "Menge {0}", "cantidad {0}", "quantité {0}", "quantità {0}", "수량 {0}", "数量 {0}", "數量 {0}"],
++        ["No matching villagers."] = ["No matching villagers.", "一致する住民はいません。", "Keine passenden Bewohner.", "No hay residentes coincidentes.", "Aucun habitant correspondant.", "Nessun abitante corrispondente.", "일치하는 주민이 없습니다.", "没有匹配的居民。", "沒有相符的居民。"],
++        ["No matching Pokédex entries."] = ["No matching Pokédex entries.", "一致するポケモン図鑑の項目はありません。", "Keine passenden Pokédex-Einträge.", "No hay entradas coincidentes en la Pokédex.", "Aucune entrée correspondante dans le Pokédex.", "Nessuna voce corrispondente nel Pokédex.", "일치하는 포켓몬 도감 항목이 없습니다.", "没有匹配的宝可梦图鉴条目。", "沒有相符的寶可夢圖鑑條目。"],
++        ["Dismiss error"] = ["Dismiss error", "エラーを閉じる", "Fehler schließen", "Cerrar error", "Fermer l’erreur", "Ignora errore", "오류 닫기", "关闭错误", "關閉錯誤"],
++        ["Local save editing"] = ["Local save editing", "ローカルセーブを編集中", "Lokale Spielstandbearbeitung", "Edición local de guardados", "Modification locale de sauvegarde", "Modifica locale salvataggi", "로컬 세이브 편집", "本地存档编辑", "本機存檔編輯"],
++        ["Unsaved changes"] = ["Unsaved changes", "未保存の変更", "Ungespeicherte Änderungen", "Cambios sin guardar", "Modifications non enregistrées", "Modifiche non salvate", "저장하지 않은 변경 사항", "未保存的更改", "未儲存的變更"],
++        ["No pending changes"] = ["No pending changes", "未保存の変更はありません", "Keine ausstehenden Änderungen", "No hay cambios pendientes", "Aucune modification en attente", "Nessuna modifica in sospeso", "저장할 변경 사항 없음", "没有待处理的更改", "沒有待處理的變更"],
++        ["Player editor"] = ["Player editor", "プレイヤーエディター", "Spielereditor", "Editor del jugador", "Éditeur du joueur", "Editor giocatore", "플레이어 편집기", "玩家编辑器", "玩家編輯器"],
++        ["Drop a save folder or ZIP to open it."] = ["Drop a save folder or ZIP to open it.", "セーブフォルダーまたはZIPをドロップして開きます。", "Ziehe einen Spielstandordner oder eine ZIP-Datei hierher.", "Suelta una carpeta de guardado o un ZIP para abrirlo.", "Déposez un dossier de sauvegarde ou un ZIP pour l’ouvrir.", "Trascina una cartella di salvataggio o uno ZIP per aprirlo.", "세이브 폴더 또는 ZIP을 놓아 여세요.", "拖入存档文件夹或 ZIP 以打开。", "拖曳存檔資料夾或 ZIP 以開啟。"],
++        ["Name conversation finished"] = ["Name conversation finished", "名前の会話を完了", "Namensgespräch abgeschlossen", "Conversación sobre el nombre finalizada", "Conversation sur le nom terminée", "Conversazione sul nome completata", "이름 대화 완료", "已完成名称对话", "已完成名稱對話"],
++        ["Thank points"] = ["Thank points", "感謝ポイント", "Dankespunkte", "Puntos de agradecimiento", "Points de gratitude", "Punti di gratitudine", "감사 포인트", "感谢点数", "感謝點數"],
++        ["Present level received"] = ["Present level received", "受け取ったプレゼントレベル", "Erhaltene Geschenkstufe", "Nivel de regalo recibido", "Niveau de cadeau reçu", "Livello regalo ricevuto", "받은 선물 레벨", "已收礼物等级", "已收禮物等級"],
++        ["Waiting for a present"] = ["Waiting for a present", "プレゼント待ち", "Wartet auf ein Geschenk", "Esperando un regalo", "En attente d’un cadeau", "In attesa di un regalo", "선물 대기 중", "正在等待礼物", "正在等待禮物"],
++        ["Home ID:"] = ["Home ID:", "自宅ID:", "Zuhause-ID:", "ID del hogar:", "ID du domicile :", "ID casa:", "집 ID:", "家园 ID：", "家園 ID："],
++        ["Last home block:"] = ["Last home block:", "最後の自宅ブロック:", "Letzter Wohnblock:", "Último bloque del hogar:", "Dernier bloc du domicile :", "Ultimo blocco casa:", "마지막 집 블록:", "上次家园区块：", "上次家園區塊："],
++        ["The conversation flag alone does not confirm how a villager will address you in dialogue."] = ["The conversation flag alone does not confirm how a villager will address you in dialogue.", "会話フラグだけでは、住民が会話でどのように呼びかけるかは確定しません。", "Das Gesprächs-Flag allein bestimmt nicht, wie dich ein Bewohner im Dialog anspricht.", "La bandera de conversación por sí sola no confirma cómo te llamará un residente.", "Le drapeau de conversation ne confirme pas à lui seul comment un habitant s’adressera à vous.", "Il flag della conversazione da solo non determina come un abitante ti chiamerà nei dialoghi.", "대화 플래그만으로 주민이 대화에서 어떻게 부를지는 확정되지 않습니다.", "仅凭对话标志无法确定居民会在对话中如何称呼你。", "僅憑對話旗標無法確定居民會在對話中如何稱呼你。"],
++        ["villagers"] = ["villagers", "住民", "Bewohner", "residentes", "habitants", "abitanti", "주민", "居民", "居民"],
++        ["Search Photo Ops"] = ["Search Photo Ops", "撮影スポットを検索", "Fotoaktionen suchen", "Buscar sesiones de fotos", "Rechercher des séances photo", "Cerca set fotografici", "포토 스팟 검색", "搜索拍照任务", "搜尋拍照任務"],
++        ["Loading photos…"] = ["Loading photos…", "写真を読み込み中…", "Fotos werden geladen…", "Cargando fotos…", "Chargement des photos…", "Caricamento foto…", "사진 불러오는 중…", "正在加载照片…", "正在載入相片…"],
++        ["No photo"] = ["No photo", "写真なし", "Kein Foto", "Sin foto", "Aucune photo", "Nessuna foto", "사진 없음", "没有照片", "沒有相片"],
++        ["Preview unavailable"] = ["Preview unavailable", "プレビューを利用できません", "Vorschau nicht verfügbar", "Vista previa no disponible", "Aperçu indisponible", "Anteprima non disponibile", "미리보기를 사용할 수 없습니다", "预览不可用", "預覽無法使用"],
++        ["Pattern:"] = ["Pattern:", "模様:", "Muster:", "Patrón:", "Motif :", "Motivo:", "무늬:", "图案：", "圖案："],
++        ["Saved"] = ["Saved", "保存済み", "Gespeichert", "Guardado", "Enregistré", "Salvato", "저장됨", "已保存", "已儲存"],
++        ["reaction"] = ["reaction", "リアクション", "Reaktion", "reacción", "réaction", "reazione", "리액션", "表情动作", "表情動作"],
++        ["None"] = ["None", "なし", "Keine", "Ninguno", "Aucun", "Nessuno", "없음", "无", "無"],
++        ["Hide gallery"] = ["Hide gallery", "ギャラリーを隠す", "Galerie ausblenden", "Ocultar galería", "Masquer la galerie", "Nascondi galleria", "갤러리 숨기기", "隐藏图库", "隱藏圖庫"],
++        ["Gallery"] = ["Gallery", "ギャラリー", "Galerie", "Galería", "Galerie", "Galleria", "갤러리", "图库", "圖庫"],
++        ["Area:"] = ["Area:", "エリア:", "Bereich:", "Zona:", "Zone :", "Area:", "영역:", "区域：", "區域："],
++        ["Patterns"] = ["Patterns", "模様", "Muster", "Patrones", "Motifs", "Motivi", "무늬", "图案", "圖案"],
++        ["Color {0}:"] = ["Color {0}:", "色{0}:", "Farbe {0}:", "Color {0}:", "Couleur {0} :", "Colore {0}:", "색상 {0}:", "颜色 {0}：", "顏色 {0}："],
++        ["Pattern {0}"] = ["Pattern {0}", "模様{0}", "Muster {0}", "Patrón {0}", "Motif {0}", "Motivo {0}", "무늬 {0}", "图案 {0}", "圖案 {0}"],
++        ["Unknown ({0})"] = ["Unknown ({0})", "不明 ({0})", "Unbekannt ({0})", "Desconocido ({0})", "Inconnu ({0})", "Sconosciuto ({0})", "알 수 없음 ({0})", "未知（{0}）", "未知（{0}）"],
++        ["Search to narrow the list."] = ["Search to narrow the list.", "検索してリストを絞り込んでください。", "Suche, um die Liste einzugrenzen.", "Busca para acotar la lista.", "Recherchez pour affiner la liste.", "Cerca per restringere l’elenco.", "검색하여 목록을 좁히세요.", "搜索以缩小列表范围。", "搜尋以縮小清單範圍。"],
++        ["Search items"] = ["Search items", "アイテムを検索", "Gegenstände suchen", "Buscar objetos", "Rechercher des objets", "Cerca oggetti", "아이템 검색", "搜索物品", "搜尋物品"],
++        ["Catalog language"] = ["Catalog language", "カタログの言語", "Katalogsprache", "Idioma del catálogo", "Langue du catalogue", "Lingua catalogo", "카탈로그 언어", "图鉴语言", "圖鑑語言"],
++        ["Open or drag in the save folder containing G00 and S00, or a ZIP of that folder."] = ["Open or drag in the save folder containing G00 and S00, or a ZIP of that folder.", "G00とS00を含むセーブフォルダー、またはそのフォルダーのZIPを開くか、ここにドロップしてください。", "Öffne den Spielstandordner mit G00 und S00 oder dessen ZIP-Datei, oder ziehe sie hierher.", "Abre o arrastra la carpeta de guardado con G00 y S00, o un ZIP de esa carpeta.", "Ouvrez ou déposez le dossier de sauvegarde contenant G00 et S00, ou son fichier ZIP.", "Apri o trascina qui la cartella di salvataggio contenente G00 e S00, oppure il relativo ZIP.", "G00과 S00이 있는 세이브 폴더 또는 해당 폴더의 ZIP을 열거나 끌어다 놓으세요.", "打开或拖入包含 G00 和 S00 的存档文件夹，或该文件夹的 ZIP 文件。", "開啟或拖曳包含 G00 和 S00 的存檔資料夾，或該資料夾的 ZIP 檔。"],
++        ["Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!"] = ["Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!", "すべての処理はローカルで行われ、セーブデータがブラウザーの外へ送信されることはありません。エクスポートではZIPをダウンロードします。元のファイルは上書きされませんが、バックアップも保管してください。", "Alles geschieht lokal. Deine Spielstände bleiben im Browser. Beim Export wird eine ZIP-Datei heruntergeladen; Originaldateien werden nie überschrieben. Bewahre trotzdem Sicherungen auf!", "Todo se procesa localmente. Tus partidas permanecen en el navegador. La exportación descarga un ZIP; los archivos originales nunca se sobrescriben, pero conserva copias de seguridad.", "Tout est traité localement. Vos sauvegardes restent dans votre navigateur. L’export télécharge un ZIP ; les fichiers d’origine ne sont jamais écrasés, mais conservez des copies de sauvegarde !", "Tutto avviene localmente. I salvataggi restano nel browser. L’esportazione scarica uno ZIP; i file originali non vengono mai sovrascritti, ma conserva comunque i backup!", "모든 작업은 로컬에서 처리됩니다. 세이브 파일은 브라우저에 남습니다. 내보내기하면 ZIP이 다운로드되며 원본 파일은 덮어쓰지 않습니다. 백업도 보관하세요!", "所有操作均在本地进行，存档文件保留在浏览器中。导出会下载 ZIP；原始文件不会被覆盖，但请保留备份！", "所有作業都在本機進行，存檔檔案會留在瀏覽器中。匯出會下載 ZIP；原始檔案不會被覆寫，但請保留備份！"],
++        ["Press Load {0} save to edit the save the game plays, then Write to {0} when you are done. A backup is made before anything is written."] = ["Press Load {0} save to edit the save the game plays, then Write to {0} when you are done. A backup is made before anything is written.", "ゲームで使用中のセーブを編集するには{0}のセーブを読み込み、編集後に{0}へ書き込みます。書き込み前にバックアップを作成します。", "Lade den {0}-Spielstand zum Bearbeiten des aktiven Spielstands. Schreibe ihn anschließend zurück. Vor dem Schreiben wird eine Sicherung erstellt.", "Carga la partida de {0} para editar la que usa el juego y, al terminar, escríbela en {0}. Se creará una copia de seguridad antes de escribir.", "Chargez la sauvegarde {0} utilisée par le jeu, puis réécrivez-la une fois les modifications terminées. Une copie de sauvegarde sera créée avant toute écriture.", "Carica il salvataggio di {0} usato dal gioco e, al termine, riscrivilo su {0}. Prima della scrittura verrà creato un backup.", "게임에서 사용하는 세이브를 편집하려면 {0} 세이브를 불러오고, 완료 후 {0}에 저장하세요. 저장 전에 백업이 생성됩니다.", "加载游戏正在使用的{0}存档进行编辑，完成后写回{0}。写入前会创建备份。", "載入遊戲正在使用的{0}存檔進行編輯，完成後寫回{0}。寫入前會建立備份。"],
++        ["Loaded: {0}."] = ["Loaded: {0}.", "読み込み完了: {0}。", "Geladen: {0}.", "Cargado: {0}.", "Chargé : {0}.", "Caricato: {0}.", "불러옴: {0}.", "已加载：{0}。", "已載入：{0}。"],
++        ["Photo Op"] = ["Photo Op", "撮影スポット", "Fotoaktion", "Sesión de fotos", "Séance photo", "Set fotografico", "포토 스팟", "拍照任务", "拍照任務"],
++        ["Photo {0}"] = ["Photo {0}", "写真{0}", "Foto {0}", "Foto {0}", "Photo {0}", "Foto {0}", "사진 {0}", "照片 {0}", "相片 {0}"],
++        ["Open or drop a save folder or ZIP to begin."] = ["Open or drop a save folder or ZIP to begin.", "セーブフォルダーまたはZIPを開くかドロップして開始してください。", "Öffne oder ziehe einen Spielstandordner oder eine ZIP-Datei hierher.", "Abre o suelta una carpeta de guardado o un ZIP para empezar.", "Ouvrez ou déposez un dossier de sauvegarde ou un ZIP pour commencer.", "Apri o trascina una cartella di salvataggio o uno ZIP per iniziare.", "세이브 폴더 또는 ZIP을 열거나 놓아 시작하세요.", "打开或拖入存档文件夹或 ZIP 以开始。", "開啟或拖曳存檔資料夾或 ZIP 以開始。"],
++        ["Load the {0} save, or open a save folder or ZIP."] = ["Load the {0} save, or open a save folder or ZIP.", "{0}のセーブを読み込むか、セーブフォルダーまたはZIPを開いてください。", "Lade den {0}-Spielstand oder öffne einen Spielstandordner bzw. eine ZIP-Datei.", "Carga la partida de {0} o abre una carpeta de guardado o un ZIP.", "Chargez la sauvegarde {0} ou ouvrez un dossier de sauvegarde ou un ZIP.", "Carica il salvataggio di {0} oppure apri una cartella o uno ZIP.", "{0} 세이브를 불러오거나 세이브 폴더 또는 ZIP을 여세요.", "加载{0}存档，或打开存档文件夹或 ZIP。", "載入{0}存檔，或開啟存檔資料夾或 ZIP。"],
++        ["Reading save folder…"] = ["Reading save folder…", "セーブフォルダーを読み込み中…", "Spielstandordner wird gelesen…", "Leyendo carpeta de guardado…", "Lecture du dossier de sauvegarde…", "Lettura cartella salvataggio…", "세이브 폴더 읽는 중…", "正在读取存档文件夹…", "正在讀取存檔資料夾…"],
++        ["Reading save ZIP…"] = ["Reading save ZIP…", "セーブZIPを読み込み中…", "Spielstand-ZIP wird gelesen…", "Leyendo ZIP del guardado…", "Lecture du ZIP de sauvegarde…", "Lettura ZIP salvataggio…", "세이브 ZIP 읽는 중…", "正在读取存档 ZIP…", "正在讀取存檔 ZIP…"],
++        ["Verifying and exporting save…"] = ["Verifying and exporting save…", "セーブを検証してエクスポート中…", "Spielstand wird überprüft und exportiert…", "Verificando y exportando el guardado…", "Vérification et exportation de la sauvegarde…", "Verifica ed esportazione salvataggio…", "세이브 확인 및 내보내는 중…", "正在验证并导出存档…", "正在驗證並匯出存檔…"],
++        ["Verifying and writing to {0}…"] = ["Verifying and writing to {0}…", "{0}に検証して書き込み中…", "Überprüfen und Schreiben auf {0}…", "Verificando y escribiendo en {0}…", "Vérification et écriture dans {0}…", "Verifica e scrittura su {0}…", "{0}에 저장하기 전 확인 중…", "正在验证并写入{0}…", "正在驗證並寫入{0}…"],
++        ["Exported and verified: PokoHex-edited.zip."] = ["Exported and verified: PokoHex-edited.zip.", "エクスポートして検証しました: PokoHex-edited.zip。", "Exportiert und überprüft: PokoHex-edited.zip.", "Exportado y verificado: PokoHex-edited.zip.", "Exporté et vérifié : PokoHex-edited.zip.", "Esportato e verificato: PokoHex-edited.zip.", "내보내고 확인함: PokoHex-edited.zip.", "已导出并验证：PokoHex-edited.zip。", "已匯出並驗證：PokoHex-edited.zip。"],
++        ["Written to {0}."] = ["Written to {0}.", "{0}に書き込みました。", "Auf {0} geschrieben.", "Escrito en {0}.", "Écrit dans {0}.", "Scritto su {0}.", "{0}에 저장했습니다.", "已写入{0}。", "已寫入{0}。"],
++        ["Search name or ID"] = ["Search name or ID", "名前またはIDを検索", "Name oder ID suchen", "Buscar nombre o ID", "Rechercher un nom ou un ID", "Cerca nome o ID", "이름 또는 ID 검색", "搜索名称或 ID", "搜尋名稱或 ID"],
++        ["Player name:"] = ["Player name:", "プレイヤー名:", "Spielername:", "Nombre del jugador:", "Nom du joueur :", "Nome giocatore:", "플레이어 이름:", "玩家名称：", "玩家名稱："],
++        ["Life Coins:"] = ["Life Coins:", "ライフコイン:", "Lebensmünzen:", "Monedas de vida:", "Pièces de vie :", "Monete vita:", "라이프 코인:", "生命硬币：", "生命硬幣："],
++        ["Skills"] = ["Skills", "スキル", "Fähigkeiten", "Habilidades", "Compétences", "Abilità", "기술", "技能", "技能"],
++        ["Reactions"] = ["Reactions", "リアクション", "Reaktionen", "Reacciones", "Réactions", "Reazioni", "리액션", "表情动作", "表情動作"],
++        ["Main inventory"] = ["Main inventory", "メインインベントリ", "Hauptinventar", "Inventario principal", "Inventaire principal", "Inventario principale", "메인 인벤토리", "主背包", "主背包"],
++        ["Secondary bar"] = ["Secondary bar", "サブバー", "Sekundärleiste", "Barra secundaria", "Barre secondaire", "Barra secondaria", "보조 바", "快捷栏", "快捷列"],
++        ["Selected slot"] = ["Selected slot", "選択中のスロット", "Ausgewählter Slot", "Ranura seleccionada", "Emplacement sélectionné", "Slot selezionato", "선택한 슬롯", "已选槽位", "已選欄位"],
++        ["Slot"] = ["Slot", "スロット", "Slot", "Ranura", "Emplacement", "Slot", "슬롯", "槽位", "欄位"],
++        ["Secondary bar slot"] = ["Secondary bar slot", "サブバースロット", "Slot der Sekundärleiste", "Ranura de la barra secundaria", "Emplacement de la barre secondaire", "Slot della barra secondaria", "보조 바 슬롯", "快捷栏槽位", "快捷列欄位"],
++        ["Count:"] = ["Count:", "個数:", "Anzahl:", "Cantidad:", "Quantité :", "Quantità:", "개수:", "数量：", "數量："],
++        ["Paint"] = ["Paint", "ペイント", "Farbe", "Pintura", "Peinture", "Colore", "염색", "涂装", "塗裝"],
++        ["Set"] = ["Set", "設定", "Festlegen", "Aplicar", "Définir", "Imposta", "설정", "设置", "設定"],
++        ["Clear"] = ["Clear", "クリア", "Leeren", "Vaciar", "Effacer", "Svuota", "비우기", "清空", "清除"],
++        ["Search items:"] = ["Search items:", "アイテム検索:", "Gegenstände suchen:", "Buscar objetos:", "Rechercher des objets :", "Cerca oggetti:", "아이템 검색:", "搜索物品：", "搜尋物品："],
++        ["Name or item ID"] = ["Name or item ID", "名前またはアイテムID", "Name oder Gegenstands-ID", "Nombre o ID del objeto", "Nom ou ID de l’objet", "Nome o ID oggetto", "이름 또는 아이템 ID", "名称或物品 ID", "名稱或物品 ID"],
++        ["Name"] = ["Name", "名前", "Name", "Nombre", "Nom", "Nome", "이름", "名称", "名稱"],
++        ["Enabled"] = ["Enabled", "有効", "Aktiviert", "Activada", "Activé", "Attivo", "활성화", "已启用", "已啟用"],
++        ["Known only"] = ["Known only", "既知のみ", "Nur bekannte", "Solo conocidas", "Connus uniquement", "Solo note", "알려진 항목만", "仅显示已知", "僅顯示已知"],
++        ["View:"] = ["View:", "表示:", "Ansicht:", "Vista:", "Vue :", "Vista:", "보기:", "查看：", "檢視："],
++        ["Undo"] = ["Undo", "元に戻す", "Rückgängig", "Deshacer", "Annuler", "Annulla", "실행 취소", "撤销", "復原"],
++        ["Redo"] = ["Redo", "やり直す", "Wiederholen", "Rehacer", "Rétablir", "Ripristina", "다시 실행", "重做", "重做"],
++        ["Completed"] = ["Completed", "完了", "Abgeschlossen", "Completado", "Terminé", "Completato", "완료", "已完成", "已完成"],
++        ["Photos"] = ["Photos", "写真", "Fotos", "Fotos", "Photos", "Foto", "사진", "照片", "相片"],
++        ["Photo:"] = ["Photo:", "写真:", "Foto:", "Foto:", "Photo :", "Foto:", "사진:", "照片：", "相片："],
++        ["Reset"] = ["Reset", "リセット", "Zurücksetzen", "Restablecer", "Réinitialiser", "Reimposta", "초기화", "重置", "重設"],
++        ["Export photo…"] = ["Export photo…", "写真をエクスポート…", "Foto exportieren…", "Exportar foto…", "Exporter la photo…", "Esporta foto…", "사진 내보내기…", "导出照片…", "匯出相片…"],
++        ["Unlocked"] = ["Unlocked", "解放済み", "Freigeschaltet", "Desbloqueado", "Débloqué", "Sbloccato", "해제됨", "已解锁", "已解鎖"],
++        ["Locked"] = ["Locked", "未解放", "Gesperrt", "Bloqueado", "Verrouillé", "Bloccato", "잠김", "未解锁", "未解鎖"],
++        ["All areas"] = ["All areas", "すべてのエリア", "Alle Bereiche", "Todas las zonas", "Toutes les zones", "Tutte le aree", "모든 지역", "所有区域", "所有區域"],
++        ["Friendship points:"] = ["Friendship points:", "なかよし度:", "Freundschaftspunkte:", "Puntos de amistad:", "Points d’amitié :", "Punti amicizia:", "친밀도:", "友好度：", "友好度："],
++        ["Home"] = ["Home", "自宅", "Zuhause", "Hogar", "Maison", "Casa", "집", "家园", "家園"],
++        ["Villager home area"] = ["Villager home area", "住民の居住エリア", "Wohnbereich des Bewohners", "Zona de residencia", "Zone d’habitation", "Area abitativa", "주민 거주 지역", "居民居住区域", "居民居住區域"],
++        ["Unlocks aren’t available for this save version."] = ["Unlocks aren’t available for this save version.", "このセーブのバージョンでは解放状態を編集できません。", "Freischaltungen sind für diese Spielstandversion nicht verfügbar.", "Los desbloqueos no están disponibles para esta versión del guardado.", "Les déblocages ne sont pas disponibles pour cette version de la sauvegarde.", "Gli sblocchi non sono disponibili per questa versione del salvataggio.", "이 세이브 버전에서는 해제 상태를 편집할 수 없습니다.", "此存档版本不支持编辑解锁状态。", "此存檔版本不支援編輯解鎖狀態。"],
++        ["No home assigned."] = ["No home assigned.", "自宅が割り当てられていません。", "Kein Zuhause zugewiesen.", "No tiene un hogar asignado.", "Aucun domicile attribué.", "Nessuna casa assegnata.", "배정된 집이 없습니다.", "未分配家园。", "未分配家園。"],
++        ["Villager"] = ["Villager", "住民", "Bewohner", "Residente", "Habitant", "Abitante", "주민", "居民", "居民"],
++        ["Resident ID:"] = ["Resident ID:", "住民ID:", "Bewohner-ID:", "ID de residente:", "ID de l’habitant :", "ID abitante:", "주민 ID:", "居民 ID：", "居民 ID："],
++        ["Flags aren’t available for this save version."] = ["Flags aren’t available for this save version.", "このセーブのバージョンではフラグを利用できません。", "Flags sind für diese Spielstandversion nicht verfügbar.", "Las banderas no están disponibles para esta versión del guardado.", "Les drapeaux ne sont pas disponibles pour cette version de la sauvegarde.", "I flag non sono disponibili per questa versione del salvataggio.", "이 세이브 버전에서는 플래그를 사용할 수 없습니다.", "此存档版本不支持编辑标志。", "此存檔版本不支援編輯旗標。"],
++        ["Skills and reactions aren’t available for this save version."] = ["Skills and reactions aren’t available for this save version.", "このセーブのバージョンではスキルとリアクションを利用できません。", "Fähigkeiten und Reaktionen sind für diese Spielstandversion nicht verfügbar.", "Las habilidades y reacciones no están disponibles para esta versión del guardado.", "Les compétences et réactions ne sont pas disponibles pour cette version de la sauvegarde.", "Abilità e reazioni non sono disponibili per questa versione del salvataggio.", "이 세이브 버전에서는 기술과 리액션을 사용할 수 없습니다.", "此存档版本不支持编辑技能和表情动作。", "此存檔版本不支援編輯技能和表情動作。"],
++        ["Catalogue isn’t available for this save version."] = ["Catalogue isn’t available for this save version.", "このセーブのバージョンではカタログを利用できません。", "Der Katalog ist für diese Spielstandversion nicht verfügbar.", "El catálogo no está disponible para esta versión del guardado.", "Le catalogue n’est pas disponible pour cette version de la sauvegarde.", "Il catalogo non è disponibile per questa versione del salvataggio.", "이 세이브 버전에서는 카탈로그를 사용할 수 없습니다.", "此存档版本不支持图鉴。", "此存檔版本不支援圖鑑。"],
++        ["Search flags"] = ["Search flags", "フラグを検索", "Flags suchen", "Buscar banderas", "Rechercher des drapeaux", "Cerca flag", "플래그 검색", "搜索标志", "搜尋旗標"],
++        ["Warning: Flags may affect gameplay progression, toggle these at your own risk."] = ["Warning: Flags may affect gameplay progression, toggle these at your own risk.", "警告: フラグはゲームの進行に影響する場合があります。自己責任で切り替えてください。", "Warnung: Flags können den Spielfortschritt beeinflussen. Ändere sie auf eigene Gefahr.", "Aviso: Las banderas pueden afectar al progreso del juego. Cámbialas bajo tu responsabilidad.", "Attention : les drapeaux peuvent affecter la progression. Modifiez-les à vos risques et périls.", "Attenzione: i flag possono influire sui progressi di gioco. Modificali a tuo rischio.", "경고: 플래그는 게임 진행에 영향을 줄 수 있습니다. 신중하게 변경하세요.", "警告：标志可能影响游戏进度，请自行承担切换风险。", "警告：旗標可能影響遊戲進度，請自行承擔切換風險。"],
++        ["Discard changes to the opened save?"] = ["Discard changes to the opened save?", "???????????????????", "?nderungen am ge?ffneten Spielstand verwerfen?", "?Descartar los cambios de la partida abierta?", "Abandonner les modifications de la sauvegarde ouverte ?", "Annullare le modifiche al salvataggio aperto?", "?? ???? ?? ??? ??????", "????????????", "???????????"],
++        ["Reading the {0} save?"] = ["Reading the {0} save?", "{0}???????????", "{0}-Spielstand wird gelesen?", "Leyendo la partida de {0}?", "Lecture de la sauvegarde {0}?", "Lettura del salvataggio di {0}?", "{0} ??? ?? ??", "????{0}???", "????{0}???"],
++        ["{0} of {1} {2} learned"] = ["{0} of {1} {2} learned", "{1}??{0}??{2}???", "{0} von {1} {2} erlernt", "{0} de {1} {2} aprendidos", "{0} sur {1} {2} appris", "{0} di {1} {2} appresi", "{1}? ? {0}? {2} ??", "??? {0}/{1} ?{2}", "??? {0}/{1} ?{2}"],
++        ["{0} of {1} entries ? {2} complete"] = ["{0} of {1} entries ? {2} complete", "{1}??{0}? ? {2}???", "{0} von {1} Eintr?gen ? {2} abgeschlossen", "{0} de {1} entradas ? {2} completadas", "{0} sur {1} entr?es ? {2} termin?es", "{0} di {1} voci ? {2} completate", "?? {0}/{1} ? {2}? ??", "??? {0}/{1} ?? ? ?? {2} ?", "??? {0}/{1} ? ? ? {2} ?"],
++        ["{0} / {1} {2}"] = ["{0} / {1} {2}", "{0}/{1} {2}", "{0} / {1} {2}", "{0} / {1} {2}", "{0} / {1} {2}", "{0} / {1} {2}", "{0} / {1} {2}", "{0} / {1} {2}", "{0} / {1} {2}"],
++
++    };
++
++    public static string Get(int language, string text) =>
++        (uint)language < GameLanguage.LanguageCount && Text.TryGetValue(text, out var translations) ? translations[language] : text;
++
++    public static string Format(int language, string text, params object?[] values) =>
++        string.Format(CultureInfo.CurrentCulture, Get(language, text), values);
++}
 diff --git a/PokoHex.Web/Main.razor b/PokoHex.Web/Main.razor
-index 5e6c98a..022dc99 100644
+index 5e6c98a..52a2d1a 100644
 --- a/PokoHex.Web/Main.razor
 +++ b/PokoHex.Web/Main.razor
-@@ -4,6 +4,11 @@
+@@ -2,17 +2,22 @@
+ 
+ <PageTitle>PokoHex@(SAV == null ? "" : $" / {SaveName}")</PageTitle>
  <main @ref="EditorWindow" class="application" aria-busy="@Busy">
-     <header class="titlebar"><strong>PokoHex</strong><span>Save Editor</span><a class="edition" href="https://github.com/berichan/PokoHex" target="_blank" rel="noopener noreferrer">Source</a></header>
+-    <header class="titlebar"><strong>PokoHex</strong><span>Save Editor</span><a class="edition" href="https://github.com/berichan/PokoHex" target="_blank" rel="noopener noreferrer">Source</a></header>
++    <header class="titlebar"><strong>PokoHex</strong><span>@EditorText.Get(Language, "Save Editor")</span><a class="edition" href="https://github.com/berichan/PokoHex" target="_blank" rel="noopener noreferrer">@EditorText.Get(Language, "Source")</a></header>
      <div class="menubar">
+-        <label class="file-button" aria-disabled="@Busy">Open save folder…
 +        @if (HostAvailable)
 +        {
-+            <button class="host-button" @onclick="Host_Open_Click" disabled="@Busy">Load @HostName save</button>
-+            <button class="host-button" @onclick="Host_Write_Click" disabled="@(SAV == null || Busy)">Write to @HostName</button>
++            <button class="host-button" @onclick="Host_Open_Click" disabled="@Busy">@EditorText.Format(Language, "Load {0} save", HostName)</button>
++            <button class="host-button" @onclick="Host_Write_Click" disabled="@(SAV == null || Busy)">@EditorText.Format(Language, "Write to {0}", HostName)</button>
 +        }
-         <label class="file-button" aria-disabled="@Busy">Open save folder…
++        <label class="file-button" aria-disabled="@Busy">@EditorText.Get(Language, "Open save folder…")
              <InputFile id="open-folder" OnChange="OpenFolder" webkitdirectory="" multiple disabled="@Busy" />
          </label>
-@@ -35,6 +40,10 @@
+-        <label class="file-button" aria-disabled="@Busy">Open ZIP…
++        <label class="file-button" aria-disabled="@Busy">@EditorText.Get(Language, "Open ZIP…")
+             <InputFile id="open-zip" OnChange="OpenZip" accept=".zip" disabled="@Busy" />
+         </label>
+-        <button @onclick="Menu_Export_Click" disabled="@(SAV == null || Busy)">Export save copy…</button>
+-        <label class="language">Language:
+-            <select aria-label="Catalog language" value="@Language" @onchange="Menu_Language_Changed" disabled="@Busy">
++        <button @onclick="Menu_Export_Click" disabled="@(SAV == null || Busy)">@EditorText.Get(Language, "Export save copy…")</button>
++        <label class="language">@EditorText.Get(Language, "Language:")
++            <select aria-label="@EditorText.Get(Language, "Catalog language")" value="@Language" @onchange="Menu_Language_Changed" disabled="@Busy">
+                 @for (int i = 0; i < GameLanguage.LanguageCount; i++)
+                 {
+                     <option value="@i">@LanguageNames[i]</option>
+@@ -22,21 +27,25 @@
+     </div>
+     @if (Error.Length != 0)
+     {
+-        <div class="error" role="alert"><span>@Error</span><button @onclick="() => Error = string.Empty" aria-label="Dismiss error">×</button></div>
++        <div class="error" role="alert"><span>@Error</span><button @onclick="() => Error = string.Empty" aria-label="@EditorText.Get(Language, "Dismiss error")">×</button></div>
+     }
+-    <nav class="tabs" aria-label="Editor tabs">
++    <nav class="tabs" aria-label="@EditorText.Get(Language, "Editor tabs")">
+         @foreach (var tab in Tabs)
+         {
+-            <button class="@(SelectedTab == tab ? "active" : "")" aria-current="@(SelectedTab == tab ? "page" : null)" disabled="@Busy" @onclick="() => SelectTab(tab)">@tab</button>
++            <button class="@(SelectedTab == tab ? "active" : "")" aria-current="@(SelectedTab == tab ? "page" : null)" disabled="@Busy" @onclick="() => SelectTab(tab)">@EditorText.Get(Language, tab)</button>
+         }
+     </nav>
+     <section class="workspace" inert="@(Busy ? string.Empty : null)">
+         @if (SAV == null)
          {
              <div class="welcome">
-                 <h1>PokoHex Save Editor</h1>
+-                <h1>PokoHex Save Editor</h1>
+-                <p>Open or drag in the save folder containing <strong>G00</strong> and <strong>S00</strong>, or a ZIP of that folder.</p>
+-                <p class="muted">Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!</p>
++                <h1>@EditorText.Get(Language, "PokoHex Save Editor")</h1>
 +                @if (HostAvailable)
 +                {
-+                    <p>Press <strong>Load @HostName save</strong> to edit the save the game plays, then <strong>Write to @HostName</strong> when you are done. A backup is made before anything is written.</p>
++                    <p>@EditorText.Format(Language, "Press Load {0} save to edit the save the game plays, then Write to {0} when you are done. A backup is made before anything is written.", HostName)</p>
 +                }
-                 <p>Open or drag in the save folder containing <strong>G00</strong> and <strong>S00</strong>, or a ZIP of that folder.</p>
-                 <p class="muted">Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!</p>
++                <p>@EditorText.Get(Language, "Open or drag in the save folder containing G00 and S00, or a ZIP of that folder.")</p>
++                <p class="muted">@EditorText.Get(Language, "Everything happens locally. Your save files stay in your browser. Export downloads a ZIP; your original files are never overwritten but keep backups!")</p>
              </div>
-@@ -59,7 +68,14 @@
+         }
+         else
+@@ -44,22 +53,29 @@
+             <div @key="SAV" class="editors" @onchange="Controls_Changed" @onclick="Controls_Changed">
+                 <section hidden="@(SelectedTab != "Player")" class="player-editor">
+                     <div class="player-header">
+-                        <label for="player-name">Player name:</label>
++                        <label for="player-name">@EditorText.Get(Language, "Player name:")</label>
+                         <input id="player-name" @bind="PlayerName" @bind:event="oninput" />
+                         @if (SAV.Common.LifeCoinsEditable)
+                         {
+-                            <label for="life-coins">Life Coins:</label>
++                            <label for="life-coins">@EditorText.Get(Language, "Life Coins:")</label>
+                             <input id="life-coins" type="number" min="0" @bind="LifeCoins" @bind:event="oninput" @bind:after="Controls_Changed" />
+                         }
+-                        <div class="player-sections" role="group" aria-label="Player editor">
+-                            <button aria-pressed="@(PlayerSection == "Skills")" @onclick='() => PlayerSection = "Skills"'>Skills</button>
+-                            <button aria-pressed="@(PlayerSection == "Reactions")" @onclick='() => PlayerSection = "Reactions"'>Reactions</button>
++                        <div class="player-sections" role="group" aria-label="@EditorText.Get(Language, "Player editor")">
++                            <button aria-pressed="@(PlayerSection == "Skills")" @onclick='() => PlayerSection = "Skills"'>@EditorText.Get(Language, "Skills")</button>
++                            <button aria-pressed="@(PlayerSection == "Reactions")" @onclick='() => PlayerSection = "Reactions"'>@EditorText.Get(Language, "Reactions")</button>
+                         </div>
+                     </div>
                      <section hidden="@(PlayerSection != "Skills")"><AbilityEditor @ref="Editor_Skills" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Player" && PlayerSection == "Skills")" Error="ShowError" Changed="Controls_Changed" /></section>
                      <section hidden="@(PlayerSection != "Reactions")"><AbilityEditor @ref="Editor_Reactions" SAV="SAV.Common" Reactions="true" Language="Language" Active="@(SelectedTab == "Player" && PlayerSection == "Reactions")" Error="ShowError" Changed="Controls_Changed" /></section>
                  </section>
 -                <section hidden="@(SelectedTab != "Items")"><InventoryEditor @ref="Editor_Items" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Items")" Error="ShowError" Changed="Controls_Changed" /></section>
 +                <section hidden="@(SelectedTab != "Items")">@if (Bags.Length != 0)
 +                {
-+                    <div class="filterbar"><label for="inventory-player">Player:</label>
++                    <div class="filterbar"><label for="inventory-player">@EditorText.Get(Language, "Player"):</label>
 +                        <select id="inventory-player" @bind:get="BagIndex" @bind:set="SelectBag">
 +                            @for (int i = 0; i < HostBags.Length; i++) { <option value="@i">@HostBags[i].Name</option> }
 +                        </select>
@@ -4548,11 +6493,46 @@ index 5e6c98a..022dc99 100644
                  <section hidden="@(SelectedTab != "Villagers")"><VillagerEditor @ref="Editor_Villagers" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Villagers")" Error="ShowError" Changed="Controls_Changed" /></section>
                  <section hidden="@(SelectedTab != "Flags")"><FlagEditor @ref="Editor_Flags" SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Flags")" Error="ShowError" Changed="Controls_Changed" /></section>
                  <section hidden="@(SelectedTab != "Catalogue")"><CatalogueEditor SAV="SAV.Common" Language="Language" Active="@(SelectedTab == "Catalogue")" Error="ShowError" Changed="Controls_Changed" /></section>
+@@ -67,17 +83,13 @@
+                 {
+                     <section hidden="@(SelectedTab != "Photo Ops")"><PhotoOpEditor SAV="SAV" Language="Language" Active="@(SelectedTab == "Photo Ops")" Error="ShowError" Changed="Controls_Changed" /></section>
+                 }
+-                @if (MapOpened)
+-                {
+-                    <section hidden="@(SelectedTab != "Map")"><MapEditor @ref="Editor_Map" SAV="SAV" Language="Language" Active="@(SelectedTab == "Map")" Error="ShowError" Changed="Controls_Changed" /></section>
+-                }
+             </div>
+         }
+     </section>
+-    <footer class="statusbar" role="status"><span>@Status</span><span>@(SAV == null ? "Local save editing" : HasChanges ? "Unsaved changes" : "No pending changes")</span></footer>
+-    <div class="drop-target" aria-hidden="true"><span>Drop a save folder or ZIP to open it.</span></div>
++    <footer class="statusbar" role="status"><span>@EditorText.Get(Language, Status)</span><span>@(SAV == null ? EditorText.Get(Language, "Local save editing") : HasChanges ? EditorText.Get(Language, "Unsaved changes") : EditorText.Get(Language, "No pending changes"))</span></footer>
++    <div class="drop-target" aria-hidden="true"><span>@EditorText.Get(Language, "Drop a save folder or ZIP to open it.")</span></div>
+     @if (Busy)
+     {
+-        <div class="busy" role="status">@Status</div>
++        <div class="busy" role="status">@EditorText.Get(Language, Status)</div>
+     }
+ </main>
 diff --git a/PokoHex.Web/Main.razor.cs b/PokoHex.Web/Main.razor.cs
-index 21b2b98..e3768e9 100644
+index 21b2b98..aef10e1 100644
 --- a/PokoHex.Web/Main.razor.cs
 +++ b/PokoHex.Web/Main.razor.cs
-@@ -31,21 +31,31 @@ public partial class Main : IAsyncDisposable
+@@ -13,12 +13,11 @@ namespace PokoHex.Web;
+ 
+ public partial class Main : IAsyncDisposable
+ {
+-    private static readonly string[] Tabs = ["Player", "Items", "Villagers", "Map", "Flags", "Photo Ops", "Catalogue"];
++    private static readonly string[] Tabs = ["Player", "Items", "Villagers", "Flags", "Photo Ops", "Catalogue"];
+     private static readonly string[] LanguageNames = ["English", "日本語", "Deutsch", "Español", "Français", "Italiano", "한국어", "简体中文", "繁體中文"];
+     private SaveFolder? SAV;
+     private InventoryEditor? Editor_Items;
+     private VillagerEditor? Editor_Villagers;
+-    private MapEditor? Editor_Map;
+     private FlagEditor? Editor_Flags;
+     private AbilityEditor? Editor_Skills;
+     private AbilityEditor? Editor_Reactions;
+@@ -31,21 +30,30 @@ public partial class Main : IAsyncDisposable
      private string SelectedTab = "Player";
      private string PlayerSection = "Skills";
      private string Status = "Open or drop a save folder or ZIP to begin.";
@@ -4560,7 +6540,7 @@ index 21b2b98..e3768e9 100644
 +    private string Error = GameDataLoader.Error ?? string.Empty;
      private int Language;
      private bool Busy;
-     private bool MapOpened;
+-    private bool MapOpened;
      private bool PhotosOpened;
      private bool? BrowserDirty;
 +    private bool HostAvailable;
@@ -4576,18 +6556,19 @@ index 21b2b98..e3768e9 100644
      private RenderState? LastRender;
      private readonly record struct RenderState(SaveFolder? Save, string Name, string SaveName, string Tab, string PlayerSection,
 -        string Status, string Error, int Language, bool Busy, bool MapOpened, bool PhotosOpened, bool Dirty);
-+        string Status, string Error, int Language, bool Busy, bool MapOpened, bool PhotosOpened, bool Dirty, bool Host, int Bag);
++        string Status, string Error, int Language, bool Busy, bool PhotosOpened, bool Dirty, bool Host, int Bag);
      private bool HasChanges => SAV != null && (PlayerName != SAV.Common.PlayerName ||
          SAV.Common.LifeCoinsEditable && LifeCoins != SAV.Common.LifeCoins ||
-         Editor_Items?.HasChanges == true || Editor_Villagers?.HasChanges == true || Editor_Map?.HasChanges == true ||
+-        Editor_Items?.HasChanges == true || Editor_Villagers?.HasChanges == true || Editor_Map?.HasChanges == true ||
++        Editor_Items?.HasChanges == true || Editor_Villagers?.HasChanges == true ||
          Editor_Skills?.HasChanges == true || Editor_Reactions?.HasChanges == true || Editor_Flags?.HasChanges == true || SAV.IsEdited);
  
 -    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, PhotosOpened, HasChanges);
-+    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, MapOpened, PhotosOpened, HasChanges, HostAvailable, BagIndex);
++    private RenderState GetRenderState() => new(SAV, PlayerName, SaveName, SelectedTab, PlayerSection, Status, Error, Language, Busy, PhotosOpened, HasChanges, HostAvailable, BagIndex);
      protected override bool ShouldRender() => LastRender != GetRenderState();
  
      protected override async Task OnAfterRenderAsync(bool firstRender)
-@@ -54,6 +64,13 @@ public partial class Main : IAsyncDisposable
+@@ -54,6 +62,13 @@ public partial class Main : IAsyncDisposable
          {
              DropReference = DotNetObjectReference.Create(this);
              await JS.InvokeVoidAsync("pokohexDrop.initialize", EditorWindow, DropReference, SaveArchive.MaximumFiles);
@@ -4595,13 +6576,38 @@ index 21b2b98..e3768e9 100644
 +            {
 +                HostName = await JS.InvokeAsync<string>("pokohex.host.name");
 +                HostAvailable = true;
-+                Status = $"Load the {HostName} save, or open a save folder or ZIP.";
++                Status = EditorText.Format(Language, "Load the {0} save, or open a save folder or ZIP.", HostName);
 +                StateHasChanged();
 +            }
          }
          var state = GetRenderState();
          LastRender = state;
-@@ -115,8 +132,11 @@ public partial class Main : IAsyncDisposable
+@@ -76,13 +91,13 @@ public partial class Main : IAsyncDisposable
+         finally { DropReference?.Dispose(); }
+     }
+ 
+-    private async Task<bool> ConfirmDiscard() => !HasChanges || await JS.InvokeAsync<bool>("confirm", "Discard changes to the opened save?");
++    private async Task<bool> ConfirmDiscard() => !HasChanges || await JS.InvokeAsync<bool>("confirm", EditorText.Get(Language, "Discard changes to the opened save?"));
+ 
+     private async Task OpenFolder(InputFileChangeEventArgs e)
+     {
+         if (Busy || !await ConfirmDiscard())
+             return;
+-        await RunBusy("Reading save folder…", async () =>
++        await RunBusy(EditorText.Get(Language, "Reading save folder…"), async () =>
+         {
+             var files = e.GetMultipleFiles(SaveArchive.MaximumFiles);
+             SaveArchive.ValidateSize(files.Count, files.Select(z => z.Size));
+@@ -105,7 +120,7 @@ public partial class Main : IAsyncDisposable
+     {
+         if (Busy || !await ConfirmDiscard())
+             return;
+-        await RunBusy("Reading save ZIP…", async () =>
++        await RunBusy(EditorText.Get(Language, "Reading save ZIP…"), async () =>
+         {
+             await using var input = e.File.OpenReadStream(SaveArchive.MaximumTotalSize);
+             using var buffer = new MemoryStream();
+@@ -115,69 +130,119 @@ public partial class Main : IAsyncDisposable
          });
      }
  
@@ -4614,9 +6620,27 @@ index 21b2b98..e3768e9 100644
          SAV = save;
          SaveName = name;
          PlayerName = save.Common.PlayerName;
-@@ -140,37 +160,89 @@ public partial class Main : IAsyncDisposable
+         LifeCoins = save.Common.LifeCoins;
+         Editor_Items = null;
+         Editor_Villagers = null;
+-        Editor_Map = null;
+         Editor_Skills = null;
+         Editor_Reactions = null;
+         Editor_Flags = null;
+-        MapOpened = false;
+         PhotosOpened = false;
+         SelectedTab = "Player";
+         PlayerSection = "Skills";
+-        Status = $"Loaded: {PlayerName}.";
++        Status = EditorText.Format(Language, "Loaded: {0}.", PlayerName);
+     }
+ 
+     private async Task Menu_Export_Click()
+     {
+         if (SAV == null || Busy)
              return;
-         await RunBusy("Verifying and exporting save…", async () =>
+-        await RunBusy("Verifying and exporting save…", async () =>
++        await RunBusy(EditorText.Get(Language, "Verifying and exporting save…"), async () =>
          {
 -            // Validate the name before applying any pending control values.
 -            if (PlayerName != SAV.Common.PlayerName)
@@ -4646,35 +6670,36 @@ index 21b2b98..e3768e9 100644
 -            PlayerSection = section;
 -            MapOpened = tab == "Map";
 -            PhotosOpened = tab == "Photo Ops";
+-            Status = "Exported and verified: PokoHex-edited.zip.";
 +            ReloadKeepingView(files);
-             Status = "Exported and verified: PokoHex-edited.zip.";
-         });
-     }
- 
++            Status = EditorText.Get(Language, "Exported and verified: PokoHex-edited.zip.");
++        });
++    }
++
 +    private async Task Host_Open_Click()
 +    {
 +        if (!HostAvailable || Busy || !await ConfirmDiscard())
 +            return;
-+        await RunBusy($"Reading the {HostName} save…", async () =>
++        await RunBusy(EditorText.Format(Language, "Reading the {0} save…", HostName), async () =>
 +        {
 +            var files = await JS.InvokeAsync<HostFile[]>("pokohex.host.read");
 +            var bags = await JS.InvokeAsync<HostBag[]>("pokohex.host.bags");
 +            LoadSave(SaveArchive.ReadFiles(files.Select(z => new KeyValuePair<string, byte[]>(z.Path, Convert.FromBase64String(z.Data)))), $"{HostName} save", bags);
-+        });
-+    }
-+
+         });
+     }
+ 
 +    private async Task Host_Write_Click()
 +    {
 +        if (!HostAvailable || SAV == null || Busy)
 +            return;
-+        await RunBusy($"Verifying and writing to {HostName}…", async () =>
++        await RunBusy(EditorText.Format(Language, "Verifying and writing to {0}…", HostName), async () =>
 +        {
 +            var files = ApplyChanges();
 +            var hostFiles = files.Select(z => new HostFile(z.Key.Replace('\\', '/'), Convert.ToBase64String(z.Value))).ToArray();
 +            // One argument: an array passed alone would be taken as the params argument list.
 +            var message = await JS.InvokeAsync<string>("pokohex.host.write", new object[] { hostFiles });
 +            ReloadKeepingView(files);
-+            Status = message.Length != 0 ? message : $"Written to {HostName}.";
++            Status = message.Length != 0 ? message : EditorText.Format(Language, "Written to {0}.", HostName);
 +        });
 +    }
 +
@@ -4691,7 +6716,6 @@ index 21b2b98..e3768e9 100644
 +        }
 +        if (SAV.Common.LifeCoinsEditable && LifeCoins != SAV.Common.LifeCoins)
 +            SAV.Common.LifeCoins = LifeCoins;
-+        Editor_Map?.SaveChanges();
 +        Editor_Items?.SaveChanges();
 +        Editor_Villagers?.SaveChanges();
 +        Editor_Skills?.SaveChanges();
@@ -4711,7 +6735,6 @@ index 21b2b98..e3768e9 100644
 +        BagIndex = bag;
 +        SelectedTab = tab;
 +        PlayerSection = section;
-+        MapOpened = tab == "Map";
 +        PhotosOpened = tab == "Photo Ops";
 +    }
 +
@@ -4728,6 +6751,13 @@ index 21b2b98..e3768e9 100644
      private void SelectTab(string tab)
      {
          try
+         {
+             Editor_Flags?.SaveChanges();
+             SelectedTab = tab;
+-            MapOpened |= tab == "Map";
+             PhotosOpened |= tab == "Photo Ops";
+         }
+         catch (ArgumentException ex) { ShowError(ex.Message); }
 diff --git a/PokoHex.Web/PokoHex.Web.csproj b/PokoHex.Web/PokoHex.Web.csproj
 index b6aacd5..497c8b6 100644
 --- a/PokoHex.Web/PokoHex.Web.csproj
@@ -4879,6 +6909,19 @@ index 5d9f0ab..5e8a4f6 100644
      }
  
      public static string GetItemName(ushort id)
+diff --git a/PokoHex.Web/wwwroot/app.css b/PokoHex.Web/wwwroot/app.css
+index e10a397..e6ce1c1 100644
+--- a/PokoHex.Web/wwwroot/app.css
++++ b/PokoHex.Web/wwwroot/app.css
+@@ -64,7 +64,7 @@ p { line-height: 1.6; }
+ .photo-editor .inventory th:nth-child(2) { width: 90px; }
+ .photo-views { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+ .photo-views img { width: 28px; height: 28px; object-fit: contain; }
+-.photo-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); align-content: start; gap: 6px; height: 535px; overflow: auto; }
++.photo-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); align-content: start; gap: 14px 6px; height: 535px; overflow: auto; }
+ .photo-gallery button { padding: 6px; min-width: 0; }
+ .photo-gallery img { display: block; width: 100%; aspect-ratio: 240 / 136; object-fit: contain; }
+ .photo-gallery span { display: block; min-height: 32px; margin-top: 5px; }
 diff --git a/PokoHex.Web/wwwroot/editor.js b/PokoHex.Web/wwwroot/editor.js
 index 2c78ffb..66ea30c 100644
 --- a/PokoHex.Web/wwwroot/editor.js

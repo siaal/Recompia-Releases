@@ -26,6 +26,7 @@
 // estimate was ~2.7 GiB), and the world load then waited on the loading screen for good. Larger render scales are clamped to the
 // same pixel count (the back end still scales the picture to the window).
 #include "render/pkp_gfx_heap.h"
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 
 #include <algorithm>
@@ -43,13 +44,15 @@ namespace {
 
 constexpr const char* kTag = "pkp";
 
-constexpr uint64_t kPassConfig = 0x112f008;     // mid: 0x112ec80 calling the graphics init 0x1793db0 (x1 = sp+8, the config)
-constexpr uint64_t kArenaConfig = 0x112fb08;    // mid: the memory-config callback 0x112fae4 branching on (x3 = the struct)
+constexpr uint64_t kPassConfig = M(0x12754d8);     // mid: 0x112ec80 calling the graphics init 0x1793db0 (x1 = sp+8, the config)
+constexpr uint64_t kArenaConfig = M(0x1275fd8);    // mid: the memory-config callback 0x112fae4 branching on (x3 = the struct)
 constexpr uint64_t kGeneralOff = 0x40, kRtOff = 0xa0;   // from sp at kPassConfig
 constexpr uint64_t kArenaOff = 0x48;                    // from x3 at kArenaConfig
 
 constexpr uint64_t kMiB = 1ull << 20;
-constexpr uint64_t kGeneralPool = 0x14c00000ull, kRtPool = 0xdac00000ull, kArena = 0x137c07008ull;
+// 3.0.0 grew the render-target pool to 3700 MiB (`mov w9, #0xe7400000` at 0x1275400) and the arena by the same 200 MiB
+// (0x144407008 at 0x1275fb4..0x1275fcc); the general pool is unchanged.
+constexpr uint64_t kGeneralPool = 0x14c00000ull, kRtPool = V300(0xe7400000ull, 0xdac00000ull), kArena = V300(0x144407008ull, 0x137c07008ull);
 constexpr uint64_t kPoolCap = 0xfff00000ull;
 constexpr int64_t kConsolePixels = 1920ll * 1080;
 constexpr int64_t kMaxPixels = 3840ll * 2160;       // the largest game target size known to load the world (see the top of this file)

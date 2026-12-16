@@ -18,12 +18,12 @@ namespace nxrt::games::pkp::journal::services {
 
 namespace {
 
-constexpr uint64_t kEntryStage = 0xc81488, kEntryMirror = 0x16f2af8, kEntryOwn = 0x22fef0;   // save root +: the general entries' copies
+constexpr uint64_t kEntryStage = V300(0xca03f8ull, 0xc81488ull), kEntryMirror = V300(0x16c2dc8ull, 0x16f2af8ull), kEntryOwn = 0x22fef0;   // save root +: the general entries' copies
 constexpr uint64_t kEntrySize = 0x30;
 constexpr uint32_t kEntryCharaMax = 0x41a;
-constexpr uint64_t kManager = 0x3565160;       // *(main+...): MU
+constexpr uint64_t kManager = M(0x36e8060);       // *(main+...): MU
 constexpr uint64_t kSlotSize = 16;
-constexpr uint64_t kFriendFrom[] = {0x618710, 0x618758};   // the two calls of 0x619410 in the unique completion 0x618304 (return addresses)
+constexpr uint64_t kFriendFrom[] = {M(0x6909e8), M(0x690b20)};   // the two calls of 0x619410 in the unique completion 0x618304 (return addresses)
 constexpr uint32_t kIdMax = layout::kUniqueRequestCount;
 constexpr size_t kChangeLines = 12;            // more changes than this in one poll (a save load) go out as one list
 constexpr double kPollEvery = 1.0;

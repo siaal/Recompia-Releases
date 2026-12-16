@@ -120,8 +120,8 @@ pub struct Job<'a> {
     pub launcher: &'a Path,
     /// where the new launcher goes: `launcher`, or its own name beside it across the release rename
     pub launcher_to: &'a Path,
-    /// the old pkp_rt.dll of a custom game folder: pkp.exe there loads this copy
-    pub game_dll: Option<PathBuf>,
+    /// the old runtime libraries (pkp_rt.dll, and its 2.0.1a twin when there) of a custom game folder: the exe there loads these copies
+    pub game_dlls: Vec<PathBuf>,
 }
 
 /// A finished swap, which can still be undone.
@@ -186,8 +186,9 @@ fn swap(job: &Job, undo: &mut Vec<Undo>, files: &[PathBuf], report: &mut dyn FnM
         }
         step(&job.package.join(rel), &dst, undo, mover)?;
     }
-    if let Some(dst) = &job.game_dll {
-        let src = crate::host::runtime_lib(job.root);
+    for dst in &job.game_dlls {
+        // the install's file of the same name; a twin the new package lacks leaves the folder's copy alone
+        let src = job.root.join(dst.file_name().unwrap_or_default());
         if src.is_file() {
             // possibly another drive, and the install keeps its own: a copy, with the old file set aside beside it
             let old = with_old(dst);
@@ -290,7 +291,7 @@ mod tests {
         fs::write(&launcher, b"old launcher").unwrap();
         fs::write(install.join("tools/build/pkp_build.py"), b"old tools").unwrap();
         let (root, name) = crate::release_names::find_package(&staged, "0.11.0", crate::release_names::Host::MacOs).unwrap();
-        let job = Job { root: &install, package: &root, work: &work, launcher_name: name, launcher: &launcher, launcher_to: &launcher, game_dll: None };
+        let job = Job { root: &install, package: &root, work: &work, launcher_name: name, launcher: &launcher, launcher_to: &launcher, game_dlls: Vec::new() };
         apply(&job, &mut |_, _, _| {}).unwrap();
         assert_eq!(fs::read(&launcher).unwrap(), b"new launcher", "the launcher is replaced, not left beside a new tools/");
         assert_eq!(fs::read(install.join("tools/build/pkp_build.py")).unwrap(), b"new tools");
@@ -328,7 +329,7 @@ mod tests {
         let (package, name) = crate::release_names::find_package(&work.join("staged"), version, Host::Windows).unwrap();
         let launcher = install.join(running);
         let to = landing(install, &launcher, name, Host::Windows);
-        let job = Job { root: install, package: &package, work, launcher_name: name, launcher: &launcher, launcher_to: &to, game_dll: None };
+        let job = Job { root: install, package: &package, work, launcher_name: name, launcher: &launcher, launcher_to: &to, game_dlls: Vec::new() };
         (apply(&job, &mut |_, _, _| {}).unwrap(), to)
     }
 

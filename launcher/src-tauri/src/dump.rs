@@ -71,6 +71,8 @@ pub struct DumpReport {
     pub aoc_dir: String,
     /// The add-on ids found there (16 hex digits, upper case), sorted.
     pub aoc: Vec<String>,
+    /// The id of the supported build `chosen` is ("300", "201", the `dump_hashes.json` ids); empty without a chosen candidate or without that file.
+    pub build: String,
 }
 
 /// The add-ons in an add-on folder: its subfolders named by a 16-digit hex id that hold a `romfs/` folder (upper case, sorted).
@@ -117,19 +119,51 @@ pub fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// The build this release supports, from `tools/build/dump_hashes.json` next to the launcher: (main build ID, version text).
-/// None in a dev checkout without the file: then any version passes here and the build script still checks the hashes.
-pub(crate) fn supported() -> Option<(String, String)> {
-    let p = crate::paths::exe_dir().join("tools").join("build").join("dump_hashes.json");
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?;
-    Some((v["main_build_id"].as_str()?.to_lowercase(), v["version"].as_str()?.to_string()))
+/// One game build this release supports (an entry of `dump_hashes.json` "builds").
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Build {
+    /// "300" (3.0.0) or "201" (2.0.1a).
+    pub id: String,
+    /// Main build ID, lower-case hex.
+    pub main_build_id: String,
+    /// Player-facing version text, e.g. "3.0.0" or "2.0.1 (update 655360)".
+    pub version: String,
+    pub romfs: RomfsNeed,
 }
 
-/// The romfs size of the supported version, from `dump_hashes.json` "romfs" {files, bytes}; None without it (no check).
-pub(crate) fn supported_romfs() -> Option<RomfsNeed> {
+/// The builds of a `dump_hashes.json` text, the main one (the version to dump) first; None when it has none or an entry is incomplete.
+fn parse_builds(text: &str) -> Option<Vec<Build>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let builds: Vec<Build> = v["builds"]
+        .as_array()?
+        .iter()
+        .map(|b| {
+            Some(Build {
+                id: b["id"].as_str()?.to_string(),
+                main_build_id: b["main_build_id"].as_str()?.to_lowercase(),
+                version: b["version"].as_str()?.to_string(),
+                romfs: RomfsNeed { files: b["romfs"]["files"].as_u64()?, bytes: b["romfs"]["bytes"].as_u64()? },
+            })
+        })
+        .collect::<Option<_>>()?;
+    if builds.is_empty() { None } else { Some(builds) }
+}
+
+/// The builds this release supports, from `tools/build/dump_hashes.json` next to the launcher, the main one first.
+/// None in a dev checkout without the file: then any version passes here and the build script still checks the hashes.
+pub(crate) fn supported() -> Option<Vec<Build>> {
     let p = crate::paths::exe_dir().join("tools").join("build").join("dump_hashes.json");
-    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?;
-    Some(RomfsNeed { files: v["romfs"]["files"].as_u64()?, bytes: v["romfs"]["bytes"].as_u64()? })
+    parse_builds(&fs::read_to_string(p).ok()?)
+}
+
+/// The romfs size of each supported build; empty without the file (no check).
+pub(crate) fn supported_romfs() -> Vec<RomfsNeed> {
+    supported().map(|b| b.into_iter().map(|x| x.romfs).collect()).unwrap_or_default()
+}
+
+/// "3.0.0 or 2.0.1 (update 655360)": every supported version, for player text.
+fn versions_text(builds: &[Build]) -> String {
+    builds.iter().map(|b| b.version.as_str()).collect::<Vec<_>>().join(" or ")
 }
 
 /// Every file below `root` as (path relative to it with '/', size). Unreadable folders count as empty.
@@ -191,8 +225,12 @@ fn dir_has_entries(p: &Path) -> bool {
 }
 
 /// `base_romfs`: the base game's romfs of the same dump (for an update), layered under this romfs when this one alone is incomplete.
-fn check_candidate(kind: &str, version: &str, dir: &Path, want: Option<&(String, String)>, need: Option<RomfsNeed>, base_romfs: Option<&Path>) -> Candidate {
+fn check_candidate(kind: &str, version: &str, dir: &Path, want: Option<&[Build]>, base_romfs: Option<&Path>) -> Candidate {
     let exefs = dir.join("exefs");
+    // the build this exefs is, when it is a supported one: its romfs is held to that build's size. An unknown build is held to the
+    // main one's (its version check fails anyway, and the message names the version).
+    let got = main_build_id(&exefs.join("main"));
+    let need = want.and_then(|b| b.iter().find(|x| Some(&x.main_build_id) == got.as_ref()).or(b.first())).map(|b| b.romfs);
     let romfs = dir.join("romfs");
     let mut romfs_base = String::new();
     let (mut romfs_files_n, mut romfs_bytes_n) = (0u64, 0u64);
@@ -246,11 +284,10 @@ fn check_candidate(kind: &str, version: &str, dir: &Path, want: Option<&(String,
         }
     }
     // the right game version, up front: an older or newer update would otherwise be chosen and fail minutes into Set up
-    if let Some((id, text)) = want {
+    if let Some(builds) = want {
         if exefs.join("main").is_file() {
-            let got = main_build_id(&exefs.join("main"));
-            let ok = got.as_deref() == Some(id.as_str());
-            checks.push(Check { label: format!("version {}", text), ok });
+            let ok = builds.iter().any(|b| Some(&b.main_build_id) == got.as_ref());
+            checks.push(Check { label: format!("version {}", versions_text(builds)), ok });
             if !ok && got.as_deref().map_or(false, |g| g.starts_with(OLDER_MAIN_BUILD)) {
                 checks.push(Check { label: OLDER_LABEL.to_string(), ok: false });
             }
@@ -271,6 +308,21 @@ fn check_candidate(kind: &str, version: &str, dir: &Path, want: Option<&(String,
     }
 }
 
+/// The id of the supported build whose main build ID the `exefs` folder holds; empty when it is none of them (or `want` is None).
+fn build_id_of(exefs: &str, want: Option<&[Build]>) -> String {
+    let got = main_build_id(&Path::new(exefs).join("main"));
+    want.and_then(|b| b.iter().find(|x| Some(&x.main_build_id) == got.as_ref())).map(|b| b.id.clone()).unwrap_or_default()
+}
+
+/// The build id (see `DumpReport::build`) of the dump the launcher has saved; empty when none is saved, it is a bare .nup file, or it is unusable.
+pub fn saved_build(dump_dir: &str) -> String {
+    let p = dump_dir.trim();
+    if p.is_empty() || Path::new(p).is_file() {
+        return String::new();
+    }
+    scan(p).build
+}
+
 /// Newest first: numeric versions by value, then anything non-numeric by name.
 fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u64>(), b.parse::<u64>()) {
@@ -282,7 +334,7 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub fn scan(path: &str) -> DumpReport {
-    scan_need(path, supported(), supported_romfs())
+    scan_need(path, supported())
 }
 
 /// Validates the choice, saves it, and points pkp.ini at its game files.
@@ -304,7 +356,8 @@ pub fn save_choice(game_dir: &Path, cfg: &mut crate::config::Config, path: &str)
     Ok(report)
 }
 
-fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>) -> DumpReport {
+fn scan_need(path: &str, want: Option<Vec<Build>>) -> DumpReport {
+    let want = want.as_deref();
     let root = PathBuf::from(path.trim());
     let mut report = DumpReport {
         path: fwd(&root),
@@ -314,6 +367,7 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
         chosen: None,
         aoc_dir: String::new(),
         aoc: Vec::new(),
+        build: String::new(),
     };
     if path.trim().is_empty() {
         report.errors.push("No folder chosen yet.".to_string());
@@ -335,7 +389,7 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
     };
     if !base.is_dir() && !updates.is_dir() && direct.is_none() {
         report.errors.push(
-            "This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v2.0.1a).".to_string(),
+            "This folder has no base/ or updates/ subfolder, and no exefs/ and romfs/ either. Pick the folder that contains them (for example Game_v3.0.0).".to_string(),
         );
         return report;
     }
@@ -345,7 +399,7 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
         // updates/<version> picked by hand: the base game is at ../../base
         let up = d.parent().filter(|p| p.file_name().map_or(false, |n| n.eq_ignore_ascii_case("updates")));
         let near = up.and_then(|p| p.parent()).map(|p| p.join("base").join("romfs"));
-        report.candidates.push(check_candidate("folder", "", d, want.as_ref(), need, near.as_deref()));
+        report.candidates.push(check_candidate("folder", "", d, want, near.as_deref()));
     }
     if updates.is_dir() {
         let mut versions: Vec<String> = fs::read_dir(&updates)
@@ -358,14 +412,15 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
             .unwrap_or_default();
         versions.sort_by(|a, b| version_order(a, b));
         for v in versions {
-            report.candidates.push(check_candidate("update", &v, &updates.join(&v), want.as_ref(), need, Some(&base_romfs)));
+            report.candidates.push(check_candidate("update", &v, &updates.join(&v), want, Some(&base_romfs)));
         }
     }
     if base.is_dir() {
-        report.candidates.push(check_candidate("base", "", &base, want.as_ref(), need, None));
+        report.candidates.push(check_candidate("base", "", &base, want, None));
     }
 
     report.chosen = report.candidates.iter().find(|c| c.ok).cloned();
+    report.build = report.chosen.as_ref().map(|c| build_id_of(&c.exefs, want)).unwrap_or_default();
     (report.aoc_dir, report.aoc) = add_ons_near(&root);
     if report.chosen.is_none() {
         let failed = |pat: &str| report.candidates.iter().any(|c| c.checks.iter().any(|k| k.label.contains(pat) && !k.ok));
@@ -373,7 +428,12 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
         let bad = |c: &Candidate, pat: &str| c.checks.iter().any(|k| k.label.starts_with(pat) && !k.ok);
         // the right version with game data missing: said before the version messages (the base of a base+update dump never matches)
         let incomplete = report.candidates.iter().find(|c| bad(c, INCOMPLETE_LABEL) && !bad(c, "version ") && !c.checks.iter().any(|k| k.label.contains(TEXT_MODE_LABEL)));
-        if let (Some(n), Some(c)) = (need, incomplete) {
+        // the size that candidate's own build needs (it is one of the supported builds: its version check passed)
+        let need_of = |c: &Candidate| {
+            let id = main_build_id(&Path::new(&c.exefs).join("main"));
+            want.and_then(|b| b.iter().find(|x| Some(&x.main_build_id) == id.as_ref()).or(b.first())).map(|b| b.romfs)
+        };
+        if let (Some(c), Some(n)) = (incomplete, incomplete.and_then(need_of)) {
             msg = format!(
                 "The game data (romfs) in {} is incomplete: {} of {} files, {:.2} of {:.2} GB. This happens when the update is dumped without the \
                  base game's files under it (an update only holds the files it changes), or when copying the romfs folder stopped early. Put the \
@@ -383,8 +443,9 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
             );
         } else if failed(TEXT_MODE_LABEL) {
             msg = "Some game files are shorter than they should be: the dump was copied in text mode, which damages them. Copy the exefs and romfs folders again in binary mode (FileZilla: Transfer > Transfer type > Binary).".to_string();
-        } else if let Some((_, text)) = &want {
-            let version = text.split_whitespace().next().unwrap_or(text);
+        } else if let Some(builds) = want {
+            // the main build (first) is the version to dump; the others still work
+            let version = builds[0].version.split_whitespace().next().unwrap_or(&builds[0].version);
             let update_hint = format!("Update the game on your Switch 2 to {}, then dump again.", version);
             let has_update = report.candidates.iter().any(|c| c.kind == "update");
             if failed(OLDER_LABEL) {
@@ -392,7 +453,7 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
             } else if failed("version ") && !has_update && direct.is_none() {
                 msg = format!("This dump holds the base game only. {}", update_hint);
             } else if failed("version ") {
-                msg = format!("These game files are a different version. This release needs {}.", text);
+                msg = format!("These game files are a different version. This release needs {}.", versions_text(builds));
             }
         }
         if msg.is_empty() && failed("romfs/ ") {
@@ -404,6 +465,64 @@ fn scan_need(path: &str, want: Option<(String, String)>, need: Option<RomfsNeed>
         report.errors.push(msg);
     }
     report
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    const JSON: &str = r#"{"title":"t","program_id":"0400A3A01EE4C000","builds":[
+        {"id":"300","version":"3.0.0","main_build_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","romfs":{"files":2,"bytes":10},"sha256":{}},
+        {"id":"201","version":"2.0.1 (update 655360)","main_build_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","romfs":{"files":1,"bytes":5},"sha256":{}}]}"#;
+
+    /// A dump folder with exefs/ and romfs/ directly in it: a main NSO header whose build ID is `id` (a byte), `files` romfs files.
+    fn dump(name: &str, id: u8, files: usize) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pkp-builds-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("exefs")).unwrap();
+        let mut head = vec![0u8; 0x70];
+        head[..4].copy_from_slice(b"NSO0");
+        head[0x40..0x54].fill(id);
+        for f in EXEFS_FILES {
+            fs::write(root.join("exefs").join(f), &head).unwrap();
+        }
+        let marker = ROMFS_MARKER_DIR.iter().fold(root.join("romfs"), |a, b| a.join(b));
+        fs::create_dir_all(&marker).unwrap();
+        for i in 0..files {
+            fs::write(marker.join(format!("f{i}.bin")), [0u8; 5]).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn both_builds_are_accepted_and_the_main_one_is_named_to_update_to() {
+        let builds = parse_builds(JSON).unwrap();
+        assert_eq!(builds[0].id, "300");
+        assert_eq!(builds[0].main_build_id, "aa".repeat(20),"build IDs are compared lower-case");
+        assert_eq!(builds[1].romfs, RomfsNeed { files: 1, bytes: 5 });
+        assert!(parse_builds(r#"{"builds":[]}"#).is_none() && parse_builds("{}").is_none());
+        let (new, old, other) = (dump("new", 0xaa, 2), dump("old", 0xbb, 1), dump("other", 0xcc, 2));
+        let (rn, ro) = (scan_need(new.to_str().unwrap(), Some(builds.clone())), scan_need(old.to_str().unwrap(), Some(builds.clone())));
+        assert!(rn.chosen.is_some(), "{:?}", rn.errors);
+        assert!(ro.chosen.is_some(), "the smaller 2.0.1a romfs is complete for its own build: {:?}", ro.errors);
+        // 2.0.1a's one file is not enough for 3.0.0: the size is held to the build the exefs is
+        let short = dump("short", 0xaa, 1);
+        assert!(scan_need(short.to_str().unwrap(), Some(builds.clone())).chosen.is_none());
+        let r = scan_need(other.to_str().unwrap(), Some(builds.clone()));
+        assert!(r.chosen.is_none());
+        assert_eq!(r.errors.join(" "), "These game files are a different version. This release needs 3.0.0 or 2.0.1 (update 655360).");
+        // a dump without the update names the main version to update to
+        let base = std::env::temp_dir().join(format!("pkp-builds-baseonly-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::rename(&other, base.join("base")).unwrap();
+        let r = scan_need(base.to_str().unwrap(), Some(builds.clone()));
+        assert_eq!(r.errors.join(" "), "This dump holds the base game only. Update the game on your Switch 2 to 3.0.0, then dump again.");
+        let _ = fs::remove_dir_all(&base);
+        for d in [new, old, short] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
 }
 
 #[cfg(test)]

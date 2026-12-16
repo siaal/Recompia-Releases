@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::download;
-use crate::modtopia_ffi::{self as ffi, GAME_VERSION};
+use crate::modtopia_ffi as ffi;
 
 pub const LIST_URL: &str = "https://raw.githubusercontent.com/Dittobyte/modtopia/main/hub/resolved.json";
 /// The hub's site: its mods page and the way to submit a mod.
@@ -174,10 +174,10 @@ pub fn parse(body: &[u8]) -> Result<Catalog, String> {
     Ok(Catalog { mods })
 }
 
-/// A release made for this game version and a core this launcher has, with code for this platform (or none).
-pub fn fits(e: &Entry) -> bool {
+/// A release made for `game` (`ffi::game_version`) and a core this launcher has, with code for this platform (or none).
+pub fn fits(e: &Entry, game: &str) -> bool {
     e.status == OK
-        && e.game.iter().any(|g| g == GAME_VERSION)
+        && e.game.iter().any(|g| g == game)
         && ffi::version_satisfies(&ffi::core_version(), &e.needs) == Some(true)
         && (e.platforms.is_empty() || e.platforms.iter().any(|p| p == ffi::platform_tag()))
 }
@@ -306,11 +306,16 @@ pub struct CatalogView {
 /// The cards of the mods that fit, and of the listed ones with no release yet, with what is installed (`installed`: id and version of
 /// each installed mod).
 pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> CatalogView {
+    view_for(c, offline, installed, ffi::game_version())
+}
+
+/// `view` for the game version `game`.
+pub fn view_for(c: &Catalog, offline: bool, installed: &[(String, String)], game: &str) -> CatalogView {
     let link = |u: &str| if crate::open::openable_link(u) { u.to_string() } else { String::new() };
     let mods = c
         .mods
         .iter()
-        .filter(|e| e.status == NO_RELEASE || fits(e))
+        .filter(|e| e.status == NO_RELEASE || fits(e, game))
         .map(|e| {
             if e.status == NO_RELEASE {
                 return soon_card(e);
@@ -354,7 +359,7 @@ pub fn view(c: &Catalog, offline: bool, installed: &[(String, String)]) -> Catal
             }
         })
         .collect();
-    CatalogView { offline, game: GAME_VERSION.to_string(), hub: HUB_SITE.to_string(), tags: ffi::known_tags(), mods }
+    CatalogView { offline, game: game.to_string(), hub: HUB_SITE.to_string(), tags: ffi::known_tags(), mods }
 }
 
 /// The card of a mod listed with no release yet: its package fields are the hub's placeholders, so it is named after its repo (and
@@ -453,7 +458,7 @@ pub(crate) mod tests {
     #[test]
     fn shows_what_fits_and_what_is_coming() {
         let c = parse(SAMPLE.as_bytes()).unwrap();
-        let v = view(&c, false, &[("auto_run".into(), "0.9.0".into())]);
+        let v = view_for(&c, false, &[("auto_run".into(), "0.9.0".into())], "2.0.1");
         let keys: Vec<&str> = v.mods.iter().map(|m| m.key.as_str()).collect();
         assert_eq!(keys, ["someone__auto-run", "someone__soon", "someone__soon__part-two-v", "someone__typed"], "another game version, a newer core and another platform are not shown");
         let a = &v.mods[0];
@@ -491,7 +496,7 @@ pub(crate) mod tests {
     fn a_long_description_is_cut_not_dropped() {
         let long = "x".repeat(TEXT_LIMIT + 500);
         let c = list(&[entry("a/b", "a", "1.0.0", &format!(r#""description": "{long}","#))]);
-        assert_eq!(view(&c, false, &[]).mods[0].description.chars().count(), TEXT_LIMIT);
+        assert_eq!(view_for(&c, false, &[], "2.0.1").mods[0].description.chars().count(), TEXT_LIMIT);
     }
 
     #[test]
@@ -569,7 +574,7 @@ pub(crate) mod tests {
             entry("a/legacy_vis", "v", "1.0.0", ""),
             entry("a/legacy_gp", "g", "1.0.0", r#""affects": "gameplay","#).replace(r#""affects": "visual", "status": "ok""#, r#""status": "ok""#),
         ]);
-        let v = view(&c, false, &[]);
+        let v = view_for(&c, false, &[], "2.0.1");
         assert!(!v.tags.is_empty() && v.tags.iter().any(|t| t == "time") && v.tags.iter().any(|t| t == "camera"));
         let by_id = |id: &str| v.mods.iter().find(|m| m.id == id).unwrap();
         let h = by_id("h");

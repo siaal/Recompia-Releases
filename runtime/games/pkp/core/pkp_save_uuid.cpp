@@ -211,6 +211,111 @@ void save_uuid_repair() {
     repair();
 }
 
+bool save_identity(std::string* uuid_hex, std::string* name, std::string* why) {
+    constexpr size_t kUserIdAt = 0x61, kUserNameAt = 0x40, kUserNameSize = 0x21;
+    const stdfs::path p = save_files::account_dir() / "S00" / "SYDAT.BIN";
+    Bytes b;
+    if (!read_all(p, &b)) {
+        *why = "no " + u8(p);
+        return false;
+    }
+    if (b.size() < kUserIdAt + 16) {
+        *why = u8(p) + " is " + std::to_string(b.size()) + " bytes, too short";
+        return false;
+    }
+    static const uint8_t kZero[16] = {};
+    if (std::memcmp(b.data() + kUserIdAt, kZero, 16) == 0) {
+        *why = u8(p) + " has no player UUID (all zero)";
+        return false;
+    }
+    char hex[33];
+    for (size_t i = 0; i < 16; ++i) std::snprintf(hex + 2 * i, 3, "%02x", b[kUserIdAt + i]);
+    *uuid_hex = hex;
+    const char* n = reinterpret_cast<const char*>(b.data() + kUserNameAt);
+    name->assign(n, strnlen(n, kUserNameSize));
+    return true;
+}
+
+namespace {
+
+bool read_cmndat_unpacked(Bytes* raw_out, std::string* why, bool log_src) {
+    // A world client's save holds only S00; the launcher puts the player's own single-player CMNDAT beside it (#1264,
+    // launcher world_server.rs LOOK_SOURCE_DIR), outside account/ so the game never loads it.
+    const stdfs::path own = save_files::account_dir() / "G00" / "CMNDAT.BIN";
+    const stdfs::path copy = save_files::save_dir() / "look-source" / "CMNDAT.BIN";
+    std::error_code ec;
+    const stdfs::path p = stdfs::is_regular_file(own, ec) ? own : copy;
+    Bytes file;
+    if (!read_all(p, &file)) {
+        *why = "no " + u8(own) + " and no " + u8(copy) + " (no single-player save)";
+        return false;
+    }
+    if (log_src)
+        NXLOG_I(kTag, "look: read from %s (%s)", u8(p).c_str(), p == own ? "this launch's own save" : "the launcher's copy of the single-player save");
+    if (file.size() < kCmnHeader || rd32(file, 0) != kCmnMagic) {
+        *why = u8(p) + " is not a game common save";
+        return false;
+    }
+    const uint32_t end = rd32(file, kCmnEndAt);
+    if (end <= kCmnHeader || end > file.size()) {
+        *why = u8(p) + " has a bad compressed size";
+        return false;
+    }
+    size_t raw_n = 0;
+    void* raw_p = tinfl_decompress_mem_to_heap(file.data() + kCmnHeader, end - kCmnHeader, &raw_n, TINFL_FLAG_PARSE_ZLIB_HEADER);
+    if (!raw_p) {
+        *why = u8(p) + " does not decompress";
+        return false;
+    }
+    const uint8_t* raw = static_cast<const uint8_t*>(raw_p);
+    raw_out->assign(raw, raw + raw_n);
+    mz_free(raw_p);
+    return true;
+}
+
+}  // namespace
+
+bool save_look(std::vector<uint8_t>* look, std::string* why) {
+    // m_CharacterCreate[0] in the unpacked CMNDAT of this game version (record 0 = the owner's look).
+    constexpr size_t kLookAt = 0x21ff84, kLookBytes = 12;
+    Bytes raw;
+    if (!read_cmndat_unpacked(&raw, why, true)) return false;
+    if (raw.size() < kLookAt + kLookBytes) {
+        *why = "CMNDAT is too short for the look (" + std::to_string(raw.size()) + " bytes unpacked)";
+        return false;
+    }
+    look->assign(raw.begin() + kLookAt, raw.begin() + kLookAt + kLookBytes);
+    bool sane = (*look)[0] <= 1;   // sex 0 / 1; every part and colour index is small
+    for (uint8_t v : *look) sane = sane && v < 0x80;
+    if (!sane) {
+        *why = "CMNDAT holds no look where this game version keeps it (another save version?)";
+        look->clear();
+        return false;
+    }
+    return true;
+}
+
+bool save_character_name(std::string* name, std::string* why) {
+    // m_PlayerName in unpacked CMNDAT: 9 language slots x 0x19 bytes NUL-ended UTF-8 at 0x46e0cc.
+    constexpr size_t kNameAt = 0x46e0cc, kNameStride = 0x19, kNameLangs = 9;
+    Bytes raw;
+    if (!read_cmndat_unpacked(&raw, why, false)) return false;
+    if (raw.size() < kNameAt + kNameStride * kNameLangs) {
+        *why = "CMNDAT is too short for m_PlayerName (" + std::to_string(raw.size()) + " bytes unpacked)";
+        return false;
+    }
+    for (size_t i = 0; i < kNameLangs; ++i) {
+        const char* p = reinterpret_cast<const char*>(raw.data() + kNameAt + i * kNameStride);
+        const size_t n = strnlen(p, kNameStride);
+        if (n > 0) {
+            name->assign(p, n);
+            return true;
+        }
+    }
+    *why = "m_PlayerName is empty in all 9 language slots";
+    return false;
+}
+
 namespace {
 void install(const FeatureInstall&) { save_uuid_repair(); }
 }  // namespace

@@ -18,6 +18,7 @@ using namespace cfg;
 // ---- the words of the choice keys, indexed by the enum value -------------------------------------------------------------------
 constexpr const char* kHdrModeWords[] = {"off", "auto", "on", "native"};
 constexpr const char* kHdrFormatWords[] = {"auto", "hdr10", "scrgb"};
+constexpr const char* kFrameGenerationWords[] = {"off", "2x", "3x"};
 constexpr const char* kUpscaleWords[] = {"off", "fsr1", "fsr3", "dlss", "xess", "nis", "dlaa", "nearest", "sgsr2"};
 constexpr const char* kUpscaleQualityWords[] = {"native", "quality", "balanced", "performance", "ultra_performance", "custom"};
 constexpr const char* kShadowWords[] = {"default", "high", "very_high", "ultra", "extreme"};   // [display] shadow_quality, indexed by gfx::ShadowQuality
@@ -197,6 +198,17 @@ std::vector<std::string> quality_preset_words() {
     return r;
 }
 
+bool read_frame_generation(const std::string& k, const std::string& v, Settings* s, std::string* msg) {
+    // Older controls.ini files stored the 2x switch as a boolean.
+    bool enabled = false;
+    if (to_bool(v, &enabled)) {
+        s->extras.upscale.frame_generation = enabled ? 1 : 0;
+        return true;
+    }
+    return pick_word(k, v, kFrameGenerationWords, &s->extras.upscale.frame_generation, msg);
+}
+std::string write_frame_generation(const Settings& s) { return kFrameGenerationWords[s.extras.upscale.frame_generation]; }
+
 // [upscale] mode: the modes this build has (extras::upscale_mode_enabled), spatial read as fsr1.
 bool read_upscale_mode(const std::string& k, const std::string& v, Settings* s, std::string* msg) {
     int i = 0;
@@ -318,7 +330,9 @@ const SettingDef kTable[] = {
     {ROW("display", "quality_preset", Custom), CUSTOM(read_quality_preset, write_quality_preset), .word_fn = quality_preset_words, .syntax = "choice",
      .doc = "The set of values last picked on the F1 Graphics page (games with quality hooks); custom after a change by hand."},
     {ROW("display", "fast_gpu_memory", Bool), FLAG(display.fast_gpu_memory), .nxrt_key = "nvn.pool_mirror",
-     .doc = "Device-local copies of the memory pools draws read (up to 2 GiB of video memory). Next start."},
+     .doc = "Keep copies of graphics data in video memory. Next start."},
+    {ROW("display", "gpu_cache_mb", Int), WHOLE(display.gpu_cache_mb), .allowed = kGpuCacheMiB, .auto_word = "auto", .nxrt_key = "nvn.pool_mirror_mb",
+     .doc = "Faster GPU Memory cache limit in MiB. Auto uses the renderer budget. Applies on restart."},
     {ROW("display", "fewer_gpu_waits", Bool), FLAG(display.fewer_gpu_waits), .nxrt_key = "nvn.pass_barriers",
      .doc = "No full barrier after passes that only wrote their attachments. Next start."},
     {ROW("display", "shader_prewarm", Bool), FLAG(display.shader_prewarm), .nxrt_key = "nvn.prewarm",
@@ -354,6 +368,8 @@ const SettingDef kTable[] = {
      .doc = "Upscaler; spatial is read as fsr1, and a mode this build does not have reads as off."},
     {ROW("upscale", "aa", Choice), ENUM(extras.upscale.aa, extras::AaMode), .words = kAaWords, .nxrt_key = "upscale.aa",
      .doc = "Anti-aliasing of the 3D scene: SMAA on the HDR scene before the tone map (the HUD and the menus are not filtered)."},
+    {ROW("upscale", "frame_generation", Custom), CUSTOM(read_frame_generation, write_frame_generation), .words = kFrameGenerationWords, .syntax = "choice",
+     .doc = "NVIDIA DLSS Frame Generation with DLSS or DLAA (restart). 3x falls back to 2x on GPUs without multi-frame support."},
     {ROW("upscale", "quality", Choice), ENUM(extras.upscale.quality, extras::UpscaleQuality), .words = kUpscaleQualityWords,
      .nxrt_key = "upscale.quality", .doc = "The temporal modes' render scale preset."},
     {ROW("upscale", "sharpness", Real), REAL(extras.upscale.sharpness), .lo = 0.0, .hi = 1.0, .ranged = true, .exact = true,
@@ -413,7 +429,7 @@ const SettingDef kTable[] = {
     {ROW("mouse", "alt_camera", Retired)}, {ROW("mouse", "alt_sensitivity", Retired)}, {ROW("mouse", "alt_yaw", Retired)},
     {ROW("mouse", "alt_pitch", Retired)}, {ROW("mouse", "menu_touch", Retired)},
     {ROW("pad", "alt_orbit", Retired)},
-    {ROW("upscale", "xess_dll", Retired)}, {ROW("upscale", "frame_generation", Retired)},
+    {ROW("upscale", "xess_dll", Retired)},
     {ROW("display", "view_distance", Retired)},   // #249: the view distance is the console's
     {ROW("display", "pool_residency", Retired)},  // read only at start: the launcher's [nvn] pool_residency (in pkp.ini) replaced the in-game row
     {ROW("fps", "thermal", Retired)},   // the heat and load lines are part of [fps] detail 2 (Full) on a phone

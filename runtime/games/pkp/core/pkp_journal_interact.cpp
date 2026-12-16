@@ -8,6 +8,7 @@
 // printed raw and read as the position only for placed objects (base vtable 0x32643d0, AREA-GATE-RE).
 #include <cinttypes>
 
+#include "core/pkp_game_version.h"
 #include "core/pkp_guest.h"
 #include "core/pkp_journal.h"
 #include "core/pkp_journal_watch.h"
@@ -34,7 +35,7 @@ void on_interact(::Ctx* c) {
 }
 
 constexpr WatchSite kSites[] = {
-    {{0x313eb4, 0xd63f0100u, false}, &on_interact, "interaction handler call 0x313eb4"},   // blr x8
+    {{M(0x343eb0), 0xd63f0100u, false}, &on_interact, "interaction handler call 0x343eb0"},   // blr x8
 };
 
 }  // namespace

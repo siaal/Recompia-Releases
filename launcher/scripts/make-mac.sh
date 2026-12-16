@@ -23,6 +23,7 @@ name="Recompia-$version"
 [ -x "$here/Recompia" ] || { echo "no launcher binary at $here/Recompia (npm run tauri build -- --no-bundle)" >&2; exit 1; }
 [ -d "$payload/tools/build" ] || { echo "no payload at $payload (launcher/scripts/make-payload.sh)" >&2; exit 1; }
 [ -f "$repo/work/build/rtb/libpkp_rt.dylib" ] || { echo "no runtime dylib at work/build/rtb (cmake --build --target pkp_rt)" >&2; exit 1; }
+[ -f "$repo/work/build/rtb201/libpkp_rt201.dylib" ] || { echo "no 2.0.1a runtime dylib at work/build/rtb201 (-DPKP_GAME_BUILD=201, target pkp_rt)" >&2; exit 1; }
 
 # The layout the launcher expects (paths::exe_dir): tools/ next to the binary, and the runtime dylib twice — beside the binary,
 # as pkp_rt.dll sits beside Recompia.exe on Windows, and in tools/build/sdk, which is where Set up copies it from into the
@@ -38,6 +39,9 @@ cp -R "$payload/." "$root/"
 chmod +x "$root/tools/harness/spirv_harness"
 cp "$repo/work/build/rtb/libpkp_rt.dylib" "$root/libpkp_rt.dylib"
 cp "$repo/work/build/rtb/libpkp_rt.dylib" "$root/tools/build/sdk/libpkp_rt.dylib"
+# the 2.0.1a twin (PKP_GAME_BUILD=201), same two places
+cp "$repo/work/build/rtb201/libpkp_rt201.dylib" "$root/libpkp_rt201.dylib"
+cp "$repo/work/build/rtb201/libpkp_rt201.dylib" "$root/tools/build/sdk/libpkp_rt201.dylib"
 # The fetched per-machine tools (python-build-standalone, lz4, capstone) belong to a game folder: Set up fetches them there. A
 # payload that came back from a build machine that ran the launcher carries one under tools/macos; in the release it is 78 MB
 # that nothing reads (tools_dir_for() is the game folder). Bytecode caches are build leftovers as well.

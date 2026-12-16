@@ -256,7 +256,7 @@ const AT_CLOCK_OFFSET = pkp('time', 'clock_offset');
 const AT_CLOCK_SCOPE = pkp('time', 'clock_scope');
 const AT_EVENT_PRESET = pkp('time', 'event_preset');
 const TIMED_EVENTS = [
-  { id: 'copycat', label: t('Copycat Challenge (April 2, 2026)') },
+  { id: 'copycat', label: t('Copycat Challenge (April 1, 2026)') },
   { id: 'hoppip', label: t('Timed event (March 12, 2026)') },
   { id: 'bulbasaur', label: t('Timed event (April 21, 2026)') },
   { id: 'sableye', label: t('Timed event (May 1, 2026)') },
@@ -352,11 +352,6 @@ const GAMEPLAY = {
     label: t('Item editor (experimental)'),
     after: [{ id: 'item_editor_note', type: 'note', when: isOn('item_editor'), note: () => ({ text: t('Adds an Items tab to the game\'s Settings screen where you change how many of an item in your bag you hold. Off during Link Play. Back up your save first.') }) }],
   },
-  pokemon_cap_50: {
-    label: t('More creatures in town'),
-    after: [{ id: 'pokemon_cap_note', type: 'note', when: isOn('pokemon_cap_50'), note: () => ({ text: t('Experimental. Visitors and temporary spawns share the game\'s 50 slots with your residents, so a high number leaves them less room.') }) }],
-  },
-  pokemon_cap_limit: { label: t('Creatures in town'), options: integerOptions },
 };
 
 const gameplaySchema = () => SCHEMAS.pkp.sections.find((s) => s.name === 'pkp').keys.filter((k) => k.group === 'gameplay');

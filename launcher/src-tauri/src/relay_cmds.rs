@@ -36,30 +36,6 @@ pub fn relay_start(state: RelayArg, port: Option<u16>) -> Result<relay::Status, 
     start_in(&mut state.0.lock().unwrap(), port.filter(|p| *p != 0).unwrap_or(relay::DEFAULT_PORT))
 }
 
-/// A co-op save's relay `addr` (`IPv4[:port]`) that is this PC's own address runs here: started on its port unless it runs there
-/// already (one on another port is moved), and kept running after the game, for the group's other players (#1071). Another PC's
-/// address, or the public relay, is left alone: Ok(false).
-pub fn ensure_own(app: &AppHandle, addr: &str) -> Result<bool, String> {
-    let Some(std::net::SocketAddr::V4(at)) = relay::invite_client::addr(addr) else { return Ok(false) };
-    if !lan::on_this_pc(*at.ip()) {
-        return Ok(false);
-    }
-    let state = app.relay();
-    let mut slot = state.0.lock().unwrap();
-    let running = slot.as_ref().map(|s| s.status().addr);
-    if running.as_deref().and_then(|a| a.rsplit(':').next()).and_then(|p| p.parse::<u16>().ok()) == Some(at.port()) {
-        return Ok(true);
-    }
-    start_in(&mut slot, at.port())?;
-    Ok(true)
-}
-
-/// Relay `addr` (`IPv4[:port]`) takes links: one opens within `timeout` and is closed at once (a relay drops a link that sends no
-/// hello, engine.rs hello_ms).
-pub fn answers(addr: &str, timeout: std::time::Duration) -> bool {
-    relay::invite_client::addr(addr).is_some_and(|at| std::net::TcpStream::connect_timeout(&at, timeout).is_ok())
-}
-
 #[tauri::command]
 pub fn relay_stop(app: AppHandle) {
     stop_relay(&app);

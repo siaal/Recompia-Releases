@@ -6,12 +6,13 @@
 # One zip (release_names.rs in the launcher): Recompia-<v>-windows-x64.zip, folder Recompia-<v>/ with Recompia.exe and the small
 # starter under the old name PokopiaLauncher.exe (launcher/stub), so shortcuts of an install from before the rename keep working.
 #   pwsh game-build\scripts\make-release.ps1 -Version 0.2.0 -Tools work\tools -RtDir game-build\build\rtdll `
-#        -Launcher launcher\src-tauri\target\release\recompia.exe -Stub launcher\stub\target\release\recompia-stub.exe `
+#        -Rt201Dir game-build\build\rtdll201 -Launcher launcher\src-tauri\target\release\recompia.exe -Stub launcher\stub\target\release\recompia-stub.exe `
 #        -Harness work\rel\harness -Crates work\licenses\THIRD_PARTY_CRATES.txt -Out work\rel
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Tools,      # third-party payload folder (fetch-windows-tools.ps1 -Out)
     [Parameter(Mandatory)][string]$RtDir,      # folder with pkp_rt.dll, pkp_rt.lib, libusb-1.0.dll, astcdec-*-shared.dll (game-build, PKP_RT_DLL=ON PKP_RELEASE=ON)
+    [string]$Rt201Dir,                         # folder with pkp_rt201.dll + pkp_rt201.lib (the same build with PKP_GAME_BUILD=201); both must exist when given
     [Parameter(Mandatory)][string]$Launcher,   # recompia.exe (launcher, npm run tauri build)
     [Parameter(Mandatory)][string]$Stub,       # recompia-stub.exe (launcher/stub, cargo build --release): the starter under the old name
     [Parameter(Mandatory)][string]$Harness,    # self-contained spirv_harness publish folder
@@ -59,6 +60,14 @@ function Mirror([string]$from, [string]$to, [string[]]$exclude = @()) {
 # built here
 Put (Join-Path $RtDir 'pkp_rt.dll') 'pkp_rt.dll'
 Put (Join-Path $RtDir 'pkp_rt.lib') 'tools\build\sdk\pkp_rt.lib'
+# the 2.0.1a twin (-DPKP_GAME_BUILD=201): pkp_build.py links a 2.0.1a dump against sdk\pkp_rt201.lib, the exe loads pkp_rt201.dll
+if ($Rt201Dir) {
+    foreach ($f in 'pkp_rt201.dll', 'pkp_rt201.lib') {
+        if (-not (Test-Path (Join-Path $Rt201Dir $f))) { throw "missing $f in -Rt201Dir $Rt201Dir" }
+    }
+    Put (Join-Path $Rt201Dir 'pkp_rt201.dll') 'pkp_rt201.dll'
+    Put (Join-Path $Rt201Dir 'pkp_rt201.lib') 'tools\build\sdk\pkp_rt201.lib'
+}
 # libusb 1.0.30, unchanged official build (runtime/cmake/gfx_deps.cmake copies it next to pkp_rt.dll): SDL loads it by name for
 # controllers it reaches over USB, so it sits next to pkp.exe, ahead of any other libusb-1.0.dll on PATH.
 Put (Join-Path $RtDir 'libusb-1.0.dll') 'libusb-1.0.dll'
@@ -117,7 +126,8 @@ Mirror "$root\runtime\assets\prompts" 'assets\prompts'   # button prompt icon pa
 Put "$root\recomp\LICENSE" 'tools\build\recomp\LICENSE'
 Mirror "$root\recomp\nxrecomp" 'tools\build\recomp\nxrecomp' @('*__pycache__*', '*.pyc')
 Mirror "$root\recomp\include\nxrecomp" 'tools\build\recomp\include\nxrecomp'
-foreach ($f in 'CMakeLists.txt', 'config.py', 'main.sites') { Put "$root\recomp\games\pkp\$f" "tools\build\recomp\games\pkp\$f" }
+# main201.sites: the hook sites of 2.0.1a dumps (config.py for_build)
+foreach ($f in 'CMakeLists.txt', 'config.py', 'main.sites', 'main201.sites') { Put "$root\recomp\games\pkp\$f" "tools\build\recomp\games\pkp\$f" }
 # what the package ships under tools\build\recomp: pkp_build.py stamps a build by these files only, so a file an older release
 # left in an updated install (an update never removes one) does not change the stamp
 $recompDir = Join-Path $pkg 'tools\build\recomp'

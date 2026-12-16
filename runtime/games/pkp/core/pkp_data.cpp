@@ -5,6 +5,7 @@
 
 #include <iterator>
 
+#include "core/pkp_game_version.h"
 #include "core/pkp_settings.h"
 #include "play_types.h"
 
@@ -108,8 +109,11 @@ const game::Info& data_info() {
         g.product = "Recompia";
         g.short_title = "Recompia";
         g.program_id = 0x0400A3A01EE4C000ull;
-        g.version = "2.0.1";
+        // the build this game layer is compiled for (core/pkp_game_version.h); the 2.0.1a twin ships as pkp_rt201 (game-build/CMakeLists.txt)
+        g.version = kGameBuild == 300 ? "3.0.0" : "2.0.1";
         g.main_base = mem::kMainBase;
+        g.main_build = kGameBuild == 300 ? "24b7f2793553d9d274609fdd0db4b90f032c50db" : "76a489f3bd3642fa5e18bd83d32c98bacc5f7d0e";
+        g.main_build_name = kGameBuild == 300 ? "3.0.0" : "2.0.1a";
         // control.nacp is not in the dump yet: every language for now (bits of services::Language)
         g.languages = 0x1ffffu;
         g.platform = game::Platform::Switch2;
@@ -118,9 +122,10 @@ const game::Info& data_info() {
         g.shader_pack = "shader_cache.pkpshc";
         g.save_folder = "PokopiaRecompPC";
         // 2.0.1a (update 655360) merged over the base game: 36 files, 8 folders, 7,246,052,773 bytes in every complete dump seen in the issue
-        // logs (#44, #47, #49, #69, #76, #95, #119). Keep in step with game-build/release_b/dump_hashes.json "romfs".
-        g.romfs_min_files = 36;
-        g.romfs_min_bytes = 7246052773ull;
+        // logs (#44, #47, #49, #69, #76, #95, #119). 3.0.0: those 36 and 9 new ones, 45 files, 8,209,708,666 bytes. Keep in step with
+        // game-build/release_b/dump_hashes.json "romfs".
+        g.romfs_min_files = kGameBuild == 300 ? 45 : 36;
+        g.romfs_min_bytes = kGameBuild == 300 ? 8209708666ull : 7246052773ull;
         g.play_defaults = &game_defaults();
         g.settings_doc = &settings::doc_rows;
         g.player_key = &settings::player_key;

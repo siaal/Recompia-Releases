@@ -20,6 +20,7 @@ Rules:
 | `NXRT_MENUMOUSE_DUMP` | `src/gfx/play/menu_mouse.cpp` | Logs every widget of each older GUI frame (pause screen, options, map) once: type, name, position, size and where the frame's camera puts it. |
 | `memory` | `heap_gb` | `6` | `NXRT_MEMORY_HEAP_GB` | `src/mem/memory.cpp` | Heap section reserve in GiB, from 1 to 1024. Out of range: a warning is logged and 6 is used. Read only when `mem::Config.heap_reserve` is 0. |
 | `memory` | `heap_section` | `auto` | `NXRT_MEMORY_HEAP_SECTION` | `src/mem/memory.cpp` | `auto`: the heap is a pagefile-backed section, except on Linux (natively, or under Wine/Proton on SteamOS), where it is private memory: sections are backed by shared files there (Wine's, and the POSIX shim's memfd) and Linux GPU drivers import only anonymous memory, so with a section no memory pool reached the GPU (every draw read the dummy buffer: a black picture). `1`: always a section. `0`: always private memory (to try the Linux path on Windows). Without a section there are no alias views and no private views: pools import at their own address and `pool_mirror` is off. |
+| `memory` | `lazy_commit` | `auto` | `NXRT_MEMORY_LAZY_COMMIT` | `src/mem/lazy_commit.cpp`, `src/mem/memory.cpp`, `src/mem/write_watch.cpp` | Windows, heap section only. `auto`: on only with `[boot] gfx = null` (a process that renders nothing, such as a world server); `on`: also with a GPU; `off`: never. On: the heap pages the game commits are charged to the system commit on first touch (a fault commits their 64 KiB block) instead of all at once (a Switch 2 title asks for 10+ GiB and touches about half). Host calls into guest memory, alias and private views, pool imports and write-watch arms commit their range first. Every GiB committed on touch is logged; gauges `mem.heap_lazy_pending`, `mem.heap_lazy_faults`. Normal play (`auto` with a GPU) is unchanged. Read once. |
 | `memory` | `zero_reclaim` | phones whose heap is a section `true`, else `false` | `NXRT_MEMORY_ZERO_RECLAIM` | `src/mem/memory.cpp`, `src/core/libc_hle.cpp`, `src/os/os_posix_mem.cpp` | Linux and Android. A zero fill of at least 1 MiB gives the whole host pages inside it back to the system instead of writing zeros into them (a section heap: `MADV_REMOVE`; private memory: `MADV_DONTNEED`, then any page that kept its contents gets the plain zero fill), and decommitted pages leave memory (a later commit reads zeros, as on Windows). The write tracker is told first; the guest sees the same bytes either way. Default on on a phone whose heap is a section (`heap_section`, a memfd or file-backed heap): on a Tensor G2 outdoors no fps or CPU cost and PSS about -150 MB. Every 256 MiB given back is logged. Read once. |
 | `memory` | `app_memory_mb` | `0` (= 3285, 0xCD500000 bytes) | `NXRT_MEMORY_APP_MEMORY_MB` | `src/kernel/svc_info.cpp`, `svc_memory.cpp` | Physical memory the process is told it has: GetInfo TotalMemorySize, and the ceiling of SetHeapSize together with the module images and 64 MiB. |
 | `memory` | `limit_gb` | `8` | `NXRT_MEMORY_LIMIT_GB` | `src/diag/memguard.cpp` | Limit in GB for the process's host memory (private commit without the video memory the process has in use: Windows charges that to the commit too). Zero, negative or non-numeric: 8. |
@@ -403,7 +404,7 @@ Rules:
 | `time` | `log_every` | `0` | `NXRT_TIME_LOG_EVERY` | `src/timestep/timestep.cpp` | One log line of frame statistics every N frames (0 = off). |
 | `time` | `csv` | empty | `NXRT_TIME_CSV` | `src/timestep/timestep.cpp` | Write one line per frame: frame, host time, measured elapsed, step, sum of steps, movie frames delivered, render-timing clock. |
 | `time` | `game_base` | `0x7100000000` | `NXRT_TIME_GAME_BASE` | `src/timestep/timestep.cpp` | Guest address of the main module (the hooks are keyed by it). |
-| `boot` | `gfx` | `window` (`headless` when `[gfx] headless` is set) | `NXRT_BOOT_GFX` | `game-build/src/pkp_main.cpp` | `window`, `headless` or `none`. |
+| `boot` | `gfx` | `window` (`headless` when `[gfx] headless` is set) | `NXRT_BOOT_GFX` | `game-build/src/pkp_main.cpp`, `src/gfx/nvn/nvn_gpu.cpp` | `window`: the game window (Vulkan). `headless`: Vulkan with offscreen images, no window (scripted runs). `null`: no GPU at all, for a dedicated server: no Vulkan instance or device, no window, no overlay, no shader cache. The NVN front end runs with no back end: submissions complete at once, presents draw nothing (they still pace the frame, so `[display] fps_limit` in controls.ini caps the game's frame rate, e.g. `30` for 30 ticks a second; `0` runs as fast as the CPU allows), programs are accepted without shaders, and textures are neither decoded, uploaded nor read back (a CPU read of a render target sees what the game left in its memory). Screenshots (`@shot`) have nothing to save. Pair it with `[audio] sink = null` on a machine without sound. Any other value stops the start with a message. |
 | `boot` | `nvn` | `true` | `NXRT_BOOT_NVN` | `game-build/src/pkp_main.cpp` | `true`: the NVN front end and the graphics device are created. `false` (or `--no-nvn`): neither is. |
 | `boot` | `link` | `rtld` | `NXRT_BOOT_LINK` | `game-build/src/pkp_main.cpp` | `rtld`: the game's own loader relocates every module, as on the console. `host`: the runtime's linker does it instead, as a cross-check. |
 | `boot` | `press` | empty | `NXRT_BOOT_PRESS` | `game-build/src/pkp_main.cpp` | Scripted button presses for player 1, a comma list such as `A@12,A@20:500,PLUS@30,A#1500`. `NAME@seconds` counts from start, `NAME#frame` counts presented frames of the NVN back end, and `:ms` sets the hold (default 300). Names: A, B, X, Y, PLUS, MINUS, UP, DOWN, LEFT, RIGHT, L, R, ZL, ZR. |
@@ -447,7 +448,7 @@ The game's own keys, in the `[pkp]` section of the game ini (`pkp.ini`; `nxrt.in
 | `pkp` | `target_fix` | pc | `screen` | `off` `screen` `all` | `NXRT_PKP_TARGET_FIX` | Render targets made at a literal 1920x1080 follow the render size: screen-relative ones, all, or none. Next start. |
 | `pkp` | `scene_viewport_fix` | pc | `1` | `1` `0` | `NXRT_PKP_SCENE_VIEWPORT_FIX` | Keep the 3D scene's viewport whole when it renders below its targets' size. Next start. |
 | `pkp` | `frame_time_fix` | pc | `1` | `1` `0` | `NXRT_PKP_FRAME_TIME_FIX` | Above 60 fps, the game's 60 Hz steps run at the right speed. Next start. |
-| `pkp` | `event_hold` | pc | `1` | `1` `0` | `NXRT_PKP_EVENT_HOLD` | With frame_time_fix: hold the game at 60 Hz steps while the camera cannot turn (events, loading). Next start. |
+| `pkp` | `event_hold` | pc | `1` | `1` `0` | `NXRT_PKP_EVENT_HOLD` | With frame_time_fix: use 60 Hz steps at startup and during scripted scenes. Next start. |
 | `pkp` | `event_hold_ms` | pc | `1500` | `0` to `10000` (clamped into it) | `NXRT_PKP_EVENT_HOLD_MS` | How long the event hold stays after free play resumes, in ms. Next start. |
 | `pkp` | `mouse_camera` | player | `1` | `1` `0` | `NXRT_PKP_MOUSE_CAMERA` | Turn the follow camera with the raw mouse. Next start. |
 | `pkp` | `game_frame_limit` | pc | `0` | `1` `0` | `NXRT_PKP_GAME_FRAME_LIMIT` | Keep the game's own 60 Hz frame wait. Next start. |
@@ -474,10 +475,6 @@ The game's own keys, in the `[pkp]` section of the game ini (`pkp.ini`; `nxrt.in
 | `pkp` | `quality_probe` | pc | `0` | `1` `0` | `NXRT_PKP_QUALITY_PROBE` | Log what the quality hooks see (diagnostics). Next start. |
 | `pkp` | `game_taa` | pc | `0` | `0` to `2` (clamped into it) | `NXRT_PKP_GAME_TAA` | Experimental: 1 turns on the engine's camera TAA jitter, 2 also its TemporalAA3 pass switch (0: the game's). Next start. |
 | `pkp` | `link_interact_everywhere` | player | `0` | `1` `0` | `NXRT_PKP_LINK_INTERACT_EVERYWHERE` | Experimental: Link Play visitors can interact outside Palette Town. Next start. |
-| `pkp` | `coop` | pc | `0` | `1` `0` | `NXRT_PKP_COOP` | Launcher only: this launch plays a seamless co-op session (with coop_role, coop_group and coop_member). Next start. |
-| `pkp` | `coop_role` | pc | unset | `host` `visit` | `NXRT_PKP_COOP_ROLE` | Launcher only, with coop: host opens the co-op session, visit joins it. Next start. |
-| `pkp` | `coop_group` | pc |  | text | `NXRT_PKP_COOP_GROUP` | Launcher only, with coop: the id of the co-op group this launch plays in. Next start. |
-| `pkp` | `coop_member` | pc |  | text | `NXRT_PKP_COOP_MEMBER` | Launcher only, with coop: this player's member id in the group (32 hex digits). Next start. |
 | `pkp` | `uuid_repair` | pc | `1` | `1` `0` | `NXRT_PKP_UUID_REPAIR` | At start, give a save with the player UUID earlier builds shared a UUID of its own. Next start. |
 | `pkp` | `jump_momentum` | player | `1` | `1` `0` | `NXRT_PKP_JUMP_MOMENTUM` | A running jump keeps the running speed in the air. Next start. |
 | `pkp` | `jump_momentum_strength` | player | `1` | `0` to `1` (clamped into it) | `NXRT_PKP_JUMP_MOMENTUM_STRENGTH` | With jump_momentum: how much of the extra running speed is kept. Next start. |
@@ -492,8 +489,6 @@ The game's own keys, in the `[pkp]` section of the game ini (`pkp.ini`; `nxrt.in
 | `pkp` | `craft_search` | player | `0` | `1` `0` | `NXRT_PKP_CRAFT_SEARCH` | A Search button in the crafting screen's key guide. Next start. |
 | `pkp` | `item_editor` | player | `0` | `1` `0` | `NXRT_PKP_ITEM_EDITOR` | Experimental: an Items tab in the game's Settings screen that changes the count of a stack in the bag. Next start. |
 | `pkp` | `title_quit` | player | `1` | `1` `0` | `NXRT_PKP_TITLE_QUIT` | A Quit Game key guide on the title screen. Next start. |
-| `pkp` | `pokemon_cap_50` | player | `1` | `1` `0` | `NXRT_PKP_POKEMON_CAP_50` | Experimental: more creatures can live in the town than the game's 25 (pokemon_cap_limit). Next start. |
-| `pkp` | `pokemon_cap_limit` | player | `31` | `25` to `50` (clamped into it) | `NXRT_PKP_POKEMON_CAP_LIMIT` | With pokemon_cap_50: how many creatures can live in the town; visitors and spawns share the same room, and the game draws at most 50 creatures. Next start. |
 | `pkp` | `options_menu` | pc | `1` | `1` `0` | `NXRT_PKP_OPTIONS_MENU` | The PC settings as tabs and rows of the game's own Settings screen. Next start. |
 | `pkp` | `events_file` | pc | `pokopia_events.tsv` | text | `NXRT_PKP_EVENTS_FILE` | The Events tab's list: one event per line, start date, end date and name, separated by tabs. No file: the built-in list of the game's events. Next start. |
 | `pkp` | `save_now` | player | `1` | `1` `0` | `NXRT_PKP_SAVE_NOW` | The pause menu's Save prompt and the quick-save key write the save and keep the player in the world. Next start. |
@@ -503,8 +498,20 @@ The game's own keys, in the `[pkp]` section of the game ini (`pkp.ini`; `nxrt.in
 | `pkp` | `dynamic_resolution_mode` | pc | `gpu` | `gpu` `thermal` | `NXRT_PKP_DYNAMIC_RESOLUTION_MODE` | On a phone with Dynamic Resolution: gpu follows the GPU's time per frame; thermal also caps the resolution by the phone's thermal headroom (dynamic_resolution_headroom, same section), so the GPU can run at lower clocks before the phone throttles. |
 | `pkp` | `dynamic_resolution_headroom` | pc | `0.85` | `0.5` to `0.95` (clamped into it) | `NXRT_PKP_DYNAMIC_RESOLUTION_HEADROOM` | With dynamic_resolution_mode = thermal: the thermal headroom to hold (1.0 = the severe throttling status; about 0.033 per degree C); the device's light-throttling threshold minus 0.03 when lower. |
 | `pkp` | `dynamic_resolution_state` | pc |  | text | `NXRT_PKP_DYNAMIC_RESOLUTION_STATE` | Written by a phone's Dynamic Resolution: what it learned (the settled percent, its floor, the thermal cap) for one screen, mode, Resolution, upscaler and frame cap, so the next start begins there. Cleared by deleting it. |
+| `pkp` | `world_mode` | pc | `off` | `off` `server` `client` | `NXRT_PKP_WORLD_MODE` | Launch mode: off plays the game alone, server runs this game as the world server (with [boot] gfx = null: no window), client joins the server at world_connect. Next start. |
+| `pkp` | `world_port` | pc | `47620` | `1` to `65535` (clamped into it) | `NXRT_PKP_WORLD_PORT` | With world_mode = server: the UDP port the world server listens on (clients use it when world_connect names no port). Next start. |
+| `pkp` | `world_connect` | pc |  | text | `NXRT_PKP_WORLD_CONNECT` | With world_mode = client: the world server's address, host or IPv4 with an optional :port. Next start. |
+| `pkp` | `world_password` | pc |  | text | `NXRT_PKP_WORLD_PASSWORD` | With world_mode: the server's password (server: empty lets anyone join; client: the one sent at join). Next start. |
+| `pkp` | `world_max_players` | pc | `4` | `1` to `4` (clamped into it) | `NXRT_PKP_WORLD_MAX_PLAYERS` | With world_mode = server: how many players may be connected at once. Next start. |
+| `pkp` | `world_autosave_minutes` | pc | `10` | `0` to `1440` (clamped into it) | `NXRT_PKP_WORLD_AUTOSAVE_MINUTES` | With world_mode = server: minutes between automatic world saves (0: off). Next start. |
+| `pkp` | `world_backup_every` | pc | `6` | `0` to `1000` (clamped into it) | `NXRT_PKP_WORLD_BACKUP_EVERY` | With world_mode = server: keep a backup of the world folder every N autosaves (0: manual backup only). Next start. |
+| `pkp` | `world_backups_kept` | pc | `10` | `1` to `1000` (clamped into it) | `NXRT_PKP_WORLD_BACKUPS_KEPT` | With world_mode = server: how many world backups to keep under world-server/backups (oldest deleted first). Next start. |
+| `pkp` | `world_relay` | pc |  | text | `NXRT_PKP_WORLD_RELAY` | With world_mode: optional UDP relay address (host[:port], default port 47621) for NAT traversal. Next start. |
+| `pkp` | `world_server_id` | pc |  | text | `NXRT_PKP_WORLD_SERVER_ID` | With world_relay: server id on the relay (1..32 ASCII letters, digits, '-' or '_'). Next start. |
+| `pkp` | `world_import_uuid` | pc |  | text | `NXRT_PKP_WORLD_IMPORT_UUID` | With world_mode = server: 32-hex player UUID that receives the imported single-player save's bag, money and friendships on first boot (empty: read from the save). Next start. |
+| `pkp` | `world_pause_when_empty` | pc | `0` | `1` `0` | `NXRT_PKP_WORLD_PAUSE_WHEN_EMPTY` | With world_mode = server: freeze the world clock, creature AI, and real-time catch-up while zero players are connected. The world date then lags real time permanently by the total time spent paused. Next start. |
 
-Retired keys, read and ignored without a warning (the next save leaves them out): `[pkp]` `link_story_coop`, `coop_members`, `native_touch`.
+Retired keys, read and ignored without a warning (the next save leaves them out): `[pkp]` `link_story_coop`, `coop`, `coop_role`, `coop_group`, `coop_member`, `coop_members`, `native_touch`, `pokemon_cap_50`, `pokemon_cap_limit`.
 
 <!-- end of the generated game ini keys -->
 
@@ -602,7 +609,8 @@ The play-mode settings file `controls.ini` (key `[play] controls`) holds the key
 | `display` | `bloom` | pc | `1` | `1` `0` |  | The game's bloom. |
 | `display` | `chromatic_aberration` | pc | `1` | `1` `0` |  | The game's chromatic aberration. |
 | `display` | `quality_preset` | pc | `switch2` | `switch2` `high` `ultra` `steamdeck` `legion_go_s` `laptop` `desktop` `custom` |  | The set of values last picked on the F1 Graphics page (games with quality hooks); custom after a change by hand. |
-| `display` | `fast_gpu_memory` | pc | `1` | `1` `0` | `[nvn] pool_mirror`, `NXRT_NVN_POOL_MIRROR` | Device-local copies of the memory pools draws read (up to 2 GiB of video memory). Next start. |
+| `display` | `fast_gpu_memory` | pc | `1` | `1` `0` | `[nvn] pool_mirror`, `NXRT_NVN_POOL_MIRROR` | Keep copies of graphics data in video memory. Next start. |
+| `display` | `gpu_cache_mb` | pc | `auto` | `auto`, `0` `512` `1024` `1536` `2048` `2560` `3072` `3584` `4096` `4608` `5120` `5632` `6144` `6656` `7168` `7680` `8192` | `[nvn] pool_mirror_mb`, `NXRT_NVN_POOL_MIRROR_MB` | Faster GPU Memory cache limit in MiB. Auto uses the renderer budget. Applies on restart. |
 | `display` | `fewer_gpu_waits` | pc | `1` | `1` `0` | `[nvn] pass_barriers`, `NXRT_NVN_PASS_BARRIERS` | No full barrier after passes that only wrote their attachments. Next start. |
 | `display` | `shader_prewarm` | pc | `1` | `1` `0` | `[nvn] prewarm`, `NXRT_NVN_PREWARM` | Build the pipelines recorded by earlier runs ahead of the draws. Next start. |
 | `display` | `uniform_snapshot` | pc | `auto` | `auto` `on` `off` | `[nvn] uniform_snapshot`, `NXRT_NVN_UNIFORM_SNAPSHOT` | Shader constants read from video memory: auto (discrete GPUs with under 7 GiB of video memory or without resizable BAR), on or off. Next start. |
@@ -619,6 +627,7 @@ The play-mode settings file `controls.ini` (key `[play] controls`) holds the key
 | `hdr` | `highlight_boost` | pc | `1` | `0` to `2` | `[hdr] highlight_boost`, `NXRT_HDR_HIGHLIGHT_BOOST` | 0 = the game's SDR look up to its own white, 1 = highlights reach the peak. |
 | `upscale` | `mode` | pc | `off` | `off` `fsr1` `fsr3` `dlss` `xess` `nis` `dlaa` `nearest` `sgsr2` | `[upscale] mode`, `NXRT_UPSCALE_MODE` | Upscaler; spatial is read as fsr1, and a mode this build does not have reads as off. |
 | `upscale` | `aa` | pc | `off` | `off` `smaa_low` `smaa_medium` `smaa_high` `smaa_ultra` | `[upscale] aa`, `NXRT_UPSCALE_AA` | Anti-aliasing of the 3D scene: SMAA on the HDR scene before the tone map (the HUD and the menus are not filtered). |
+| `upscale` | `frame_generation` | pc | `off` | `off` `2x` `3x` |  | NVIDIA DLSS Frame Generation with DLSS or DLAA (restart). 3x falls back to 2x on GPUs without multi-frame support. |
 | `upscale` | `quality` | pc | `quality` | `native` `quality` `balanced` `performance` `ultra_performance` `custom` | `[upscale] quality`, `NXRT_UPSCALE_QUALITY` | The temporal modes' render scale preset. |
 | `upscale` | `sharpness` | pc | `0.8` | `0` to `1` | `[upscale] sharpness`, `NXRT_UPSCALE_SHARPNESS` | Sharpening (1 = sharpest). |
 | `upscale` | `scene_scale` | pc | `100` | `25` to `100` | `[upscale] scene_scale`, `NXRT_UPSCALE_SCENE_SCALE` | Percent of the output size the 3D scene is rendered at; HUD and post stay native. |
@@ -643,7 +652,7 @@ The play-mode settings file `controls.ini` (key `[play] controls`) holds the key
 | `quit` | `key` | player | `none` | a keyboard key name (`F2`, `Tab`, `Left Ctrl`) |  | A keyboard key that opens the Close the game prompt; none = off. |
 | `overlay` | `pad` | player | `left_stick+right_stick` | `none` or pad buttons joined by `+` (`back+start`) |  | Pad buttons held together (left_stick+right_stick) that open and close the F1 menu; none = off. One equal to [quit] pad is ignored. |
 
-Retired keys, read and ignored without a warning (the next save leaves them out): `[mouse]` `alt_camera`, `alt_sensitivity`, `alt_yaw`, `alt_pitch`, `menu_touch`; `[tweaks]` `glow_color`, `suit_glow`, `ball_glow`, `gun_glow`, `suit_color`, `gun_color`, `skip_intro`, `skip_boot_logos`, `fast_menus`, `menu_speed`; `[pad]` `alt_orbit`; `[display]` `view_distance`, `pool_residency`; `[upscale]` `xess_dll`, `frame_generation`; `[fps]` `thermal`.
+Retired keys, read and ignored without a warning (the next save leaves them out): `[mouse]` `alt_camera`, `alt_sensitivity`, `alt_yaw`, `alt_pitch`, `menu_touch`; `[tweaks]` `glow_color`, `suit_glow`, `ball_glow`, `gun_glow`, `suit_color`, `gun_color`, `skip_intro`, `skip_boot_logos`, `fast_menus`, `menu_speed`; `[pad]` `alt_orbit`; `[display]` `view_distance`, `pool_residency`; `[upscale]` `xess_dll`; `[fps]` `thermal`.
 
 <!-- end of the generated controls.ini keys -->
 
@@ -733,6 +742,15 @@ These variables are read with `getenv`, outside the key lookup.
 | `NXRT_LOG` | `src/diag/log.cpp` | Log file path. Overrides `[log] path`, `NXRT_LOG_PATH` and the path set in code. |
 | `NXRT_LOG_LEVEL` | `src/diag/log.cpp` | Log level. Overrides `[log] level`. It is also the variable for that key, listed above. |
 | `NXRT_COOP_NO_DNSSD` | `third_party/pokopia-coop/coop_disc.c` | Diagnostic: `1` makes Windows act as if it had no DNS-SD (as on Linux), so `[net] lan_sweep` runs; the sweep then also dials 127.0.0.1 (a host on the same PC). `loopback`: the sweep dials 127.0.0.1 only. Unset or `0`: normal. |
+
+## Recording player and camera movement
+
+With `[diag] hitch_log` enabled, create an empty file beside the runtime log using its name plus `.motion` (normally `pkp.log.motion`) before starting the game.
+The monitor writes for up to five minutes from startup and skips existing nonempty files. To capture again, close the game, rename the previous trace and create a new empty file.
+
+Each row starts with elapsed log seconds, simulation ID (0 if unavailable) and event. Compare the player position at consecutive `step` events against the requested delta and the `tick` frame time.
+In a `movement` row, `ran` is the original camera placement decision before the camera override. The game checks the 120 Hz threshold again on return, so `ran=0` can still coincide with a player position update. The `camera` rows include temporal resets.
+When DLSS Frame Generation is active, `present` includes the counts reported by the driver. These counts do not measure panel scanout.
 
 ## Sample nxrt.ini
 
