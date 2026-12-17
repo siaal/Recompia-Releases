@@ -95,18 +95,17 @@ export const GAMES = [
 
 export const DEFAULT_GAME = GAMES[0].id;
 
-// A stable release (release.yml sets VITE_RECOMPIA_STABLE on a plain v<x.y.z> publish) hides co-op: Recompia: Co-op on the rail and the
-// Link Play page, because co-op on game update 3.0.0 is not ready for every player yet. Only the pages go; the code and the install stay.
-// launcher.json `show_coop` (config.rs) shows them again for testers. Tester, prerelease and dev builds always show them.
+// A stable release (release.yml sets VITE_RECOMPIA_STABLE on a plain v<x.y.z> publish) hides co-op: Recompia: Co-op on the rail (the World
+// Server), because co-op on game update 3.0.0 is not ready for every player yet. Only the game goes; the code and the install stay. Link
+// Play (the game's own local and online play, the Link Play page) is not co-op and is always shown. launcher.json `show_coop` (config.rs)
+// shows co-op again for testers. Tester, prerelease and dev builds always show it.
 const STABLE_BUILD = import.meta.env?.VITE_RECOMPIA_STABLE === '1';   // ?.: the node tests load this file without Vite
 const COOP_GAMES = ['coop'];
-const COOP_PAGES = ['linkplay'];
 
 /** At start, before the rail is drawn: takes co-op out of GAMES and PRODUCTS unless this build or launcher.json shows it. */
 export function applyCoopShown(showCoop) {
   if (!STABLE_BUILD || showCoop) return;
   for (let i = GAMES.length - 1; i >= 0; i--) if (COOP_GAMES.includes(GAMES[i].id)) GAMES.splice(i, 1);
-  for (const g of GAMES) g.pages = g.pages.filter((p) => !COOP_PAGES.includes(p));
   for (const p of PRODUCTS) p.games = p.games.filter((id) => !COOP_GAMES.includes(id));
 }
 

@@ -88,7 +88,7 @@ pub struct Config {
     pub world_servers: Vec<WorldServerEntry>,
     /// Last-used World Server host settings on this PC (world folder, port, password, max players, connection mode).
     pub world_host: WorldHostConfig,
-    /// Shows co-op (Recompia: Co-op and the Link Play page) in a stable release, which hides them (src/games.js applyCoopShown). Only
+    /// Shows co-op (Recompia: Co-op, the World Server) in a stable release, which hides them (src/games.js applyCoopShown). Only
     /// written by hand, for testers; other builds always show co-op.
     pub show_coop: bool,
 }

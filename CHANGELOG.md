@@ -26,6 +26,16 @@
 - Removed all legacy ImGui gameplay screen overlays (`pkp_terminal_ui`, `pkp_world_screens`) and their `Screen*` protocol messages in favor of the game's native UI.
 - Removed legacy client-side repair and replay systems: digest/resync repair (`pkp_world_digest`), craft world-state replay (`pkp_world_craft`), `IntentType::Outcome`, and `PresentType::Ui` / `AnswerType::UiDone`.
 
+## 0.25.6 (build C: Charybdis Hotfix a6)
+
+**Link Play now supports game update 3.0.0.** Play together again, on the same network or over the internet.
+
+**Update:** press **Update** in the launcher (on Android, install the new APK). No Set up again: saves and shaders are kept, no shader is rebuilt.
+
+### Added
+- **Link Play on game update 3.0.0.** The launcher's **Link Play** page, its chip on Home, and the Link Play card in the Android app's **Settings** are back. Pick **Same network** or **Internet**, press **Play**, then in the game open the PC in your first house, **Link Play**, **Local connection**. Everyone in a session needs the same game version (3.0.0 with 3.0.0, or 2.0.1a with 2.0.1a) and this release. Steps: [the Link Play guide](docs/link-play.md).
+- **Still not:** Co-op (Recompia: Co-op, the World Server) stays off in this release. It comes back in a later one.
+
 ## 0.25.5 (build C: Caladrius Hotfix a5)
 
 **Update:** press **Update** in the launcher. On game 2.0.1a, also press **Set up again** once (new hook sites; saves and shaders are kept, no shader is rebuilt).

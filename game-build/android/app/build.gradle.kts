@@ -50,7 +50,7 @@ android {
         // Test entry points (fake builder, "Build from exefs only", shader test size): false here so R8 drops them and the
         // resource shrinker drops their strings; true for debug and internalTest.
         buildConfigField("boolean", "TEST_ENTRY_POINTS", "false")
-        // A stable release (-Precompia.stable=1, build-apk.sh) hides co-op: Home's co-op entry and button and Settings' Link Play card.
+        // A stable release (-Precompia.stable=1, build-apk.sh) hides co-op: Home's co-op entry and button (Settings' Link Play card stays).
         buildConfigField("boolean", "SHOW_COOP", (providers.gradleProperty("recompia.stable").orNull != "1").toString())
         ndk { abiFilters += "arm64-v8a" }
     }

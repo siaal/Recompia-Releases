@@ -102,7 +102,7 @@
 - **One APK for arm64 phones and tablets** (Android 11 or later, Vulkan 1.3). It holds no game files: the game is built on the phone from your own dump, with no PC needed.
 - **Touch controls or a controller.** The touch controls hide by themselves when a USB or Bluetooth controller is connected. Drag on an empty part of the screen to turn the camera.
 - **Phone defaults chosen for you:** the resolution, frame rate limit and memory settings fit the phone's GPU and memory on the first start. You can change them in the app's **Settings**.
-- **Co-op and Link Play** work on the phone too: see [Playing together](#playing-together).
+- **Link Play** works on the phone too: see [Playing together](#playing-together).
 - Set up and play: see [Android](#android).
 
 ### Graphics
@@ -226,7 +226,7 @@ Copy the `save` folder somewhere first if you want a backup. A save that a newer
 ## Playing together
 
 > [!NOTE]
-> **Co-op is off in release 0.25.0.** Co-op on game update 3.0.0 is not good enough yet, so the launcher and the Android app hide co-op and Link Play for now. They come back in a later release.
+> **Link Play supports game update 3.0.0 from release 0.25.6.** The launcher's **Link Play** page and the Android app's Link Play settings are there again. Co-op (Recompia: Co-op, the World Server) is still off: it comes back in a later release.
 
 Link Play puts several players on one island. Everyone in a session needs the same game version: **3.0.0** with 3.0.0, or 2.0.1a with 2.0.1a. Cross-play with players of the parent project works on game version **2.0.1** only, so it needs a 2.0.1a dump. Players on game 1.0.5 cannot join.
 

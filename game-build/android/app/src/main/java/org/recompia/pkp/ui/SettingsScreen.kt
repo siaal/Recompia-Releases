@@ -60,7 +60,7 @@ fun SettingsScreen(onBack: () -> Unit, onUpdate: () -> Unit) {
             groups.take(2).forEach { GroupCard(it, values, set) }
             TouchCard()
             CameraCard()
-            if (BuildConfig.SHOW_COOP) LinkPlayCard()
+            LinkPlayCard()   // Link Play is the game's own play together, shown in every build (SHOW_COOP hides only co-op)
             GpuDriverCard()
             ColoursCard()
             UpdateSettingsCard(onUpdate)
